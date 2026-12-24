@@ -898,7 +898,6 @@ https://github.com/Vorwes/bloodletter
 https://github.com/yadieldanger/ffrblood
 https://github.com/zaghloulme/bloodtty
 https://github.com/Zero-State-LLC/Psycursis-blood
-https://github.com/0xMassi/blood-tls
 https://github.com/aarsh21/nazorashi
 https://github.com/aikhe/bloodterm
 https://github.com/alexvresearch/blood-data
