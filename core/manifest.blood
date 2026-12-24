@@ -1,0 +1,74 @@
+// Reads the few facts Necronomicon needs from a third-party `package.blood`.
+namespace core
+
+pub struct Manifest {
+    pub name: str = "",
+    /// True when it has an `entry`, so it builds a program.
+    pub runs: bool = false,
+}
+
+/// True for a name Blood accepts for a dependency: lowercase words joined by dots, like `url.parse`.
+pub fn is_package_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 64 { return false }
+    let at_start = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '.' {
+            if at_start { return false }
+            at_start = true
+            continue
+        }
+        let letter = b >= 'a' && b <= 'z'
+        if !letter && (at_start || !((b >= '0' && b <= '9') || b == '_')) { return false }
+        at_start = false
+    }
+    !at_start
+}
+
+/// Reads the package's own fields, and skips those of its dependencies, comments and text.
+/// Gives `None` when the text is not a manifest with a usable name.
+pub fn read_manifest(text: str) -> Option<Manifest> {
+    let out = Manifest {}
+    let depth = 0u64
+    let field = ""
+    let word = ""
+    let i = 0u64
+    let n = text.len()
+    while i < n {
+        let c = text.byte(i)
+        if c == '/' && i + 1 < n && text.byte(i + 1) == '/' {
+            while i < n && text.byte(i) != '\n' { i += 1 }
+            continue
+        }
+        if c == '"' {
+            let from = i + 1
+            i += 1
+            while i < n && text.byte(i) != '"' { i += if text.byte(i) == '\\' { 2 } else { 1 } }
+            if i >= n { return .None }
+            if depth == 1 && field == "name" && out.name.is_empty() { out.name = text[from..i].clone() }
+            if depth == 1 && field == "entry" { out.runs = true }
+            field = ""
+            word = ""
+            i += 1
+            continue
+        }
+        if (c >= 'a' && c <= 'z') || c == '_' {
+            let from = i
+            while i < n && ((text.byte(i) >= 'a' && text.byte(i) <= 'z') || text.byte(i) == '_') { i += 1 }
+            word = text[from..i].clone()
+            continue
+        }
+        if c == ':' {
+            field = word.clone()
+        } else if c == '{' || c == '[' {
+            depth += 1
+            field = ""
+        } else if c == '}' || c == ']' {
+            if depth == 0 { return .None }
+            depth -= 1
+            field = ""
+        }
+        i += 1
+    }
+    if is_package_name(out.name) { .Some(out) } else { .None }
+}

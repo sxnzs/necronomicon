@@ -1,0 +1,296 @@
+namespace app
+
+priv fn sample_index() -> Index {
+    let state = core.GrimoireState { last_sync_epoch: 1_700_000_000, last_sync_at: "2026-12-23T18:00:00Z" }
+    let p = core.Project.candidate("Orhun", "Codec", "manual", 1_700_000_000)
+    p.description = "Parser library"
+    p.last_synced_epoch = 1_700_000_000
+    p.blood_bytes = 900
+    p.license = "MIT"
+    p.discord_mentions.push(core.DiscordMention { message_id: "1", channel_id: "2", author: "secret-author", timestamp: "", excerpt: "secret-words", url: "" })
+    state.projects.push(p)
+    core.rank_projects(mut state.projects, 1_700_000_000)
+    Index { state: core.public_state(state), loaded: true, next_load_epoch: 9_000_000_000 }
+}
+
+priv fn sample_config() -> ServeConfig {
+    ServeConfig { index: sample_index(), base_url: "http://127.0.0.1:8787" }
+}
+
+priv fn body_of(r: Reply) -> str { std.text.from_utf8_lossy(r.body.view_of()) }
+
+priv const META: str = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+
+priv fn modern(method: str, name: Option<str>) -> McpHeaders {
+    McpHeaders { version: .Some("2026-07-28"), method: .Some(method.clone()), name: name.clone() }
+}
+
+test "serves the website, API and its assets" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("site/fonts")?
+        std.sys.Fs.write_atomic("site/style.css", std.bytes.of_str("body{}").view_of())?
+        std.sys.Fs.write_atomic("site/grain.png", std.bytes.of_str("dots").view_of())?
+        std.sys.Fs.write_atomic("site/secret.key", std.bytes.of_str("private").view_of())?
+        let cfg = sample_config()
+        assert body_of(answer_get(cfg, "/", "")).contains("Necronomicon")
+        assert body_of(answer_get(cfg, "/api/", "")).contains("/mcp")
+        assert answer_get(cfg, "/api", "").status == 308
+        assert body_of(answer_get(cfg, "/openapi.json", "")).contains("searchProjects")
+        assert body_of(answer_get(cfg, "/style.css", "")) == "body{}"
+        assert answer_get(cfg, "/grain.png", "").content_type == "image/png"
+        assert answer_get(cfg, "/secret.key", "").status == 404
+        assert answer_get(cfg, "/../site/style.css", "").status == 404
+        let one = answer_get(cfg, "/api/v1/projects/orhun/codec.json", "")
+        assert one.status == 200
+        assert !body_of(one).contains("secret-")
+        assert answer_get(cfg, "/api/v1/projects/no/such.json", "").status == 404
+    }
+}
+
+test "search filters and refuses bad parameters" {
+    provide { std.sys.MemFs } {
+        let cfg = sample_config()
+        let hit = answer_get(cfg, "/api/v1/search", "q=parser&category=charms&limit=5")
+        assert hit.status == 200
+        assert body_of(hit).contains("\"count\":1")
+        for hit in ["q=library+parsing", "q=codec&license=mit&min_stars=0", "q=parse&has_release=false"] {
+            assert body_of(answer_get(cfg, "/api/v1/search", hit)).contains("\"count\":1")
+        }
+        for miss in ["q=parser&min_stars=99", "q=parser&license=GPL-3.0", "q=parser&has_release=true"] {
+            assert body_of(answer_get(cfg, "/api/v1/search", miss)).contains("\"count\":0")
+        }
+        let past = body_of(answer_get(cfg, "/api/v1/search", "q=parser&offset=1"))
+        assert past.contains("\"count\":0,\"total\":1,\"next_offset\":null")
+        for (lost, near) in [
+            ("/api/v1/categories/libraries.json", "/api/v1/categories/charms.json?"),
+            ("/api/v1/categories/Charms", "/api/v1/categories/charms.json?"),
+            ("/api/v1/categories/nope.json", "charms (libraries)"),
+            ("/api/v1/libraries", "/api/v1/libraries.json?"),
+            ("/api/v1/projects/orhun/codec/", "/api/v1/projects/orhun/codec.json?"),
+            ("/api/v1/projects/orhun/codek.json", "Orhun/Codec"),
+            ("/api/v1/", "/openapi.json"),
+        ] {
+            let r = answer_get(cfg, lost, "")
+            assert r.status == 404 && body_of(r).contains(near)
+        }
+        assert body_of(answer_get(cfg, "/api/v1/search", "q=nothing+here")).contains("\"count\":0")
+        for (bad, says) in [
+            ("q=a&limt=3", "Did you mean limit?"),
+            ("query=json", "Did you mean q?"),
+            ("q=a&limit=abc", "from 1 to 100, not \\\"abc\\\""),
+            ("q=a&category=nope", "charms (libraries)"),
+        ] {
+            let r = answer_get(cfg, "/api/v1/search", bad)
+            assert r.status == 400 && body_of(r).contains(says)
+        }
+        assert body_of(answer_get(cfg, "/api/v1/search", "q=parser&min_stars=99")).contains("Without min_stars 99: 1.")
+        assert body_of(answer_get(cfg, "/api/v1/search", "q=parser")).contains("\"hint\":null")
+        for bad in ["", "q=", "q=a&limit=0", "q=a&limit=101", "q=a&category=nope", "q=a&pure_only=maybe", "q=a&has_release=1", "q=a&min_stars=-1", "q=a&offset=x"] {
+            assert answer_get(cfg, "/api/v1/search", bad).status == 400
+        }
+    }
+}
+
+test "an unloaded index answers 503 and still describes itself" {
+    provide { std.sys.MemFs } {
+        let cfg = sample_config()
+        cfg.index.error = "down"
+        assert answer_get(cfg, "/api/v1/projects.json", "").status == 503
+        assert answer_get(cfg, "/openapi.json", "").status == 200
+    }
+}
+
+test "mcp over http follows the current protocol" {
+    let cfg = sample_config()
+    let discover = answer_mcp_post(cfg, .None, modern("server/discover", .None), "{\"jsonrpc\":\"2.0\",\"id\":\"d\",\"method\":\"server/discover\",\"params\":{$META}}")
+    assert discover.status == 200
+    let found = std.json.Value.parse(body_of(discover))?.get("result")?
+    assert found.get("supportedVersions")?.at(0)?.as_str() == .Some("2026-07-28")
+    assert core.json_str(found, "resultType", "") == "complete"
+    assert core.json_str(found, "cacheScope", "") == "public"
+
+    let call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"search_projects\",\"arguments\":{\"query\":\"parser\",\"category\":\"charms\"},$META}}"
+    let good = answer_mcp_post(cfg, .None, modern("tools/call", .Some("search_projects")), call)
+    assert good.status == 200
+    let content = std.json.Value.parse(body_of(good))?.get("result")?.get("structuredContent")?
+    assert core.json_u64(content, "count", 0) == 1
+    assert core.json_str(content.get("projects")?.at(0)?, "id", "") == "orhun/codec"
+    assert !body_of(good).contains("secret-")
+    // The same name, sent the way clients encode names that are not plain ASCII.
+    assert answer_mcp_post(cfg, .None, modern("tools/call", .Some("=?base64?c2VhcmNoX3Byb2plY3Rz?=")), call).status == 200
+
+    for bad in [modern("tools/call", .Some("compare_languages")), modern("tools/list", .Some("search_projects")), modern("tools/call", .None), McpHeaders {}] {
+        let refused = answer_mcp_post(cfg, .None, bad, call)
+        assert refused.status == 400
+        assert body_of(refused).contains("-32020")
+    }
+    let missing = answer_mcp_post(cfg, .None, modern("nope", .None), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"nope\",\"params\":{$META}}")
+    assert missing.status == 404
+    assert body_of(missing).contains("-32601")
+}
+
+/// Sends one current-protocol message. `params` ends with a comma unless it is empty.
+priv fn ask(cfg: ServeConfig, method: str, name: Option<str>, params: str) -> std.json.Value fails { std.json.Bad } {
+    let r = answer_mcp_post(cfg, .None, modern(method, name), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":{$params$META}}")
+    std.json.Value.parse(body_of(r))?
+}
+
+test "agents can learn the server from its skill, even without an index" {
+    let cfg = sample_config()
+    cfg.index.error = "down"
+    let uri = "skill://necronomicon/SKILL.md"
+    let skill = core.render_agent_skill_md()
+
+    let card = ask(cfg, "server/discover", .None, "")?.get("result")?
+    assert card.get("capabilities")?.get("extensions")?.get("io.modelcontextprotocol/skills")?.is_object()
+    assert core.json_str(card, "instructions", "").contains("get_skill")
+
+    let told = ask(cfg, "tools/call", .Some("get_skill"), "\"name\":\"get_skill\",")?.get("result")?
+    assert !core.json_bool(told, "isError", true)
+    assert core.json_str(told.get("content")?.at(0)?, "text", "") == skill
+
+    let entry = ask(cfg, "skills/list", .None, "")?.get("result")?.get("skills")?.at(0)?
+    assert core.json_str(entry, "uri", "") == uri
+    assert core.json_str(entry.get("frontmatter")?, "description", "") == core.SKILL_DESCRIPTION
+    let file = entry.get("resources")?.at(0)?
+    assert core.json_u64(file, "size", 0) == skill.len()
+    assert core.json_str(file, "digest", "") == "sha256:${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(skill).view_of()))}"
+
+    let one = ask(cfg, "skills/get", .None, "\"uri\":\"$uri\",")?.get("result")?
+    assert core.json_str(one.get("skill")?, "uri", "") == uri && core.json_u64(one, "ttlMs", 0) > 0
+    assert core.json_i64(ask(cfg, "skills/get", .None, "\"uri\":\"skill://other/SKILL.md\",")?.get("error")?, "code", 0) == -32602
+    let read = ask(cfg, "resources/read", .Some(uri.clone()), "\"uri\":\"$uri\",")?.get("result")?
+    assert core.json_str(read.get("contents")?.at(0)?, "text", "") == skill
+}
+
+test "the skill names every tool the server lists" {
+    let cfg = sample_config()
+    let r = answer_mcp_post(cfg, .None, modern("tools/list", .None), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{$META}}")
+    let tools = std.json.Value.parse(body_of(r))?.get("result")?.get("tools")?
+    let (skill, page) = (core.render_agent_skill_md(), core.render_api_page(cfg.index.state, cfg.base_url, true))
+    assert tools.len() == 8
+    for i in 0..tools.len() {
+        let name = core.json_str(tools.at(i)?, "name", "")
+        assert skill.contains("- `$name`: ")
+        assert page.contains("<code>$name</code>")
+    }
+}
+
+/// Calls one tool, and gives whether it failed and its text.
+priv fn use_tool(cfg: ServeConfig, name: str, args: str) -> (bool, str) fails { std.json.Bad, std.NotFound } {
+    let r = ask(cfg, "tools/call", .Some(name.clone()), "\"name\":\"$name\",\"arguments\":$args,")?.get("result")?
+    (json_failed(r), core.json_str(r.get("content")?.at(0)?, "text", ""))
+}
+
+priv fn json_failed(r: std.json.Value) -> bool { core.json_bool(r, "isError", true) }
+
+test "tools explain a wrong call well enough to fix it" {
+    let cfg = sample_config()
+    let (no_repo, hint) = use_tool(cfg, "get_project", "{\"repo\":\"codec\"}")?
+    assert no_repo && hint.contains("Did you mean Orhun/Codec?")
+    let (no_query, why) = use_tool(cfg, "search_projects", "{}")?
+    assert no_query && why.contains("query is required")
+    for (args, says) in [
+        ("{\"q\":\"json\"}", "Did you mean query?"),
+        ("{\"query\":\"json\",\"limit\":\"5\"}", "limit must be a whole number"),
+        ("{\"query\":\"json\",\"category\":\"nope\"}", "charms (libraries)"),
+    ] {
+        let (refused, text) = use_tool(cfg, "search_projects", args)?
+        assert refused && text.contains(says)
+    }
+    let lost = answer_mcp_post(cfg, .None, McpHeaders {}, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_project"}}"#)
+    assert body_of(lost).contains("Did you mean search_projects?")
+    let (_, filtered) = use_tool(cfg, "search_projects", "{\"query\":\"parser\",\"min_stars\":50}")?
+    assert filtered.contains("Without min_stars 50: 1.")
+    let (too_few, count) = use_tool(cfg, "compare_projects", "{\"repos\":[\"orhun/codec\"]}")?
+    assert too_few && count.contains("2 to 5")
+    let (same_twice, _) = use_tool(cfg, "compare_projects", "{\"repos\":[\"orhun/codec\",\"Orhun/Codec\"]}")?
+    assert same_twice
+    let (unknown, near) = use_tool(cfg, "compare_projects", "{\"repos\":[\"orhun/codec\",\"nobody/codec\"]}")?
+    assert unknown && near.contains("Orhun/Codec")
+    let (failed, record) = use_tool(cfg, "get_project", "{\"repo\":\"https://github.com/Orhun/Codec.git\"}")?
+    assert !failed && record.contains("Clone:     https://github.com/Orhun/Codec.git") && record.contains("License:   MIT")
+}
+
+test "compare answers over the API and MCP" {
+    provide { std.sys.MemFs } {
+        let cfg = sample_config()
+        let other = core.Project.candidate("nina", "toml", "manual", 1_700_000_000)
+        other.description = "TOML | parser"
+        cfg.index.state.projects.push(other)
+        let both = answer_get(cfg, "/api/v1/compare", "ids=nina/toml,orhun/codec")
+        assert both.status == 200
+        let list = std.json.Value.parse(body_of(both))?.get("projects")?
+        assert list.len() == 2 && core.json_str(list.at(0)?, "id", "") == "nina/toml"
+        assert answer_get(cfg, "/api/v1/compare", "ids=nina/toml").status == 400
+        for bad in ["", "ids=", "ids=,", "ids=nina/toml,Nina/TOML"] { assert answer_get(cfg, "/api/v1/compare", bad).status == 400 }
+        let lost = answer_get(cfg, "/api/v1/compare", "ids=nina/toml,no/codec")
+        assert lost.status == 404 && body_of(lost).contains("Orhun/Codec")
+        let (failed, table) = use_tool(cfg, "compare_projects", "{\"repos\":[\"nina/toml\",\"orhun/codec\"]}")?
+        assert !failed && table.starts_with("| | nina/toml | Orhun/Codec |") && table.contains("TOML / parser")
+    }
+}
+
+test "mcp refuses unknown versions, malformed messages and foreign origins" {
+    let cfg = sample_config()
+    let old = answer_mcp_post(cfg, .None, McpHeaders { version: .Some("1900-01-01") }, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+    assert old.status == 400
+    assert body_of(old).contains("-32022")
+    assert answer_mcp_post(cfg, .None, McpHeaders {}, "{").status == 400
+    let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#
+    assert answer_mcp_post(cfg, .Some("https://evil.test"), McpHeaders {}, list).status == 403
+    assert answer_mcp_post(cfg, .Some("http://localhost.evil.test"), McpHeaders {}, list).status == 403
+    assert answer_mcp_post(cfg, .Some("http://localhost:3000"), McpHeaders {}, list).status == 200
+    assert answer_mcp_post(cfg, .Some("https://sxnzs.github.io"), McpHeaders {}, list).status == 200
+}
+
+test "mcp still serves clients that open with initialize" {
+    let cfg = sample_config()
+    let hello = answer_mcp_post(cfg, .None, McpHeaders {}, r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)
+    assert body_of(hello).contains("\"protocolVersion\":\"2025-06-18\"")
+    assert answer_mcp_post(cfg, .None, McpHeaders {}, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).status == 202
+    let list = answer_mcp_post(cfg, .None, McpHeaders { version: .Some("2025-06-18") }, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+    assert list.status == 200
+    let wrong = answer_mcp_post(cfg, .None, McpHeaders {}, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_projects","arguments":{"query":"a","category":"nope"}}}"#)
+    assert body_of(wrong).contains("\"isError\":true")
+}
+
+test "a remote index loads once and survives an outage" {
+    let good = core.render_grimoire_json(sample_index().state)
+    let ix = Index { remote_url: .Some("https://x.test/grimoire.json") }
+    let up = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, .Exact { path: "/grimoire.json" }, 200, good))
+    let down = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, .Exact { path: "/grimoire.json" }, 500, "no"))
+    let still_down = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, .Exact { path: "/grimoire.json" }, 500, "no"))
+    provide { std.sys.MemFs, http.Client.Stub(move up) } {
+        ix.refresh(1000)
+        assert ix.error.is_empty()
+        assert ix.state.projects.len() == 1
+    }
+    provide { std.sys.MemFs, http.Client.Stub(move down) } {
+        ix.refresh(1100)
+        assert ix.next_load_epoch == 1600
+        ix.refresh(1700)
+        assert ix.error.is_empty()
+        assert ix.state.projects.len() == 1
+    }
+    let fresh = Index { remote_url: .Some("https://x.test/grimoire.json") }
+    provide { std.sys.MemFs, http.Client.Stub(move still_down) } {
+        fresh.refresh(1000)
+        assert fresh.error.contains("500")
+    }
+}
+
+test "the routing table compiles and reaches each handler" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        provide { PublicApp(sample_config()) } {
+            assert http.call(.Get, "/api/v1/libraries.json").status == 200
+            assert http.call(.Get, "/").status == 200
+            let wrong_way = http.call(.Get, "/mcp")
+            assert wrong_way.status == 405 && wrong_way.content_type == "application/problem+json"
+            assert wrong_way.headers.contains("Allow: POST") && wrong_way.headers.contains("no-store")
+            let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#
+            assert http.call(.Post, "/mcp", "", list).status == 200
+            assert http.call(.Post, "/api/v1/libraries.json").status == 405
+        }
+    }
+}

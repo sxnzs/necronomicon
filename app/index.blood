@@ -1,0 +1,49 @@
+// The index an MCP or HTTP server answers from: local data, or the published copy.
+namespace app
+
+/// How long a downloaded index is used before asking again.
+const REMOTE_TTL_SECS: i64 = 600
+/// How long to wait after a failed load while an older copy can still answer.
+const RETRY_SECS: i64 = 60
+
+pub struct Index {
+    pub data_dir: str = "",
+    /// Set to read a published index instead of `data_dir`.
+    pub remote_url: Option<str> = .None,
+    /// Keeps private Discord text out of everything served from this index.
+    pub public_only: bool = false,
+    /// Seconds a local index is reused. 0 rereads it every time.
+    pub local_ttl: i64 = 0,
+    pub state: core.GrimoireState = core.GrimoireState {},
+    pub loaded: bool = false,
+    pub error: str = "",
+    pub next_load_epoch: i64 = 0,
+}
+
+priv fn Index.load(ix: Index) -> core.GrimoireState needs { std.sys.Fs, http.Client } fails { StoreError } {
+    let .Some(url) = ix.remote_url else { return load_state(ix.data_dir)? }
+    try { net.fetch_index(url)? } catch {
+        e => fail StoreError { message: e.describe() }
+    }
+}
+
+/// Reloads the index when it is due. A failed reload keeps the older copy; with none, `error` says why.
+pub fn Index.refresh(mut ix: Index, now_epoch: i64) needs { std.sys.Fs, http.Client } {
+    if ix.loaded && now_epoch < ix.next_load_epoch { return }
+    let fresh = try { ix.load()? } catch {
+        e => {
+            ix.note_failure(e.message, now_epoch)
+            return
+        }
+    }
+    ix.state = if ix.public_only { core.public_state(fresh) } else { fresh }
+    ix.loaded = true
+    ix.error = ""
+    ix.next_load_epoch = now_epoch + (if ix.remote_url.is_some() { REMOTE_TTL_SECS } else { ix.local_ttl })
+}
+
+priv fn Index.note_failure(mut ix: Index, message: str, now_epoch: i64) {
+    ix.next_load_epoch = now_epoch + RETRY_SECS
+    // A local index that cannot be read is reported at once; a published one may be briefly unreachable.
+    if !ix.loaded || ix.remote_url.is_none() { ix.error = message.clone() }
+}

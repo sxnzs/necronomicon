@@ -1,0 +1,275 @@
+// The public HTTP server: website, JSON API with search, and MCP at `/mcp`, all read-only.
+namespace app
+
+const MAX_REQUEST_BYTES: u64 = 65_536
+const MAX_ASSET_BYTES: u64 = 8_388_608
+const LOCAL_TTL_SECS: i64 = 30
+const ANY_ADDRESS: u32 = 0
+const JSON: str = "application/json"
+
+pub struct ServeConfig {
+    pub index: Index,
+    /// Address clients use, without a trailing slash.
+    pub base_url: str,
+    /// Folder with the website's styles, fonts and scripts.
+    pub site_dir: str = "site",
+}
+
+priv fn search_params() -> Vec<str> { ["q", "category", "license", "min_stars", "has_release", "pure_only", "limit", "offset"] }
+
+/// An answer before it becomes an `http.Response`.
+pub struct Reply {
+    pub status: u16,
+    pub content_type: str,
+    pub body: Vec<u8>,
+    pub location: str = "",
+}
+
+priv fn text_reply(status: u16, content_type: str, body: str) -> Reply {
+    Reply { status, content_type: content_type.clone(), body: std.bytes.of_str(body) }
+}
+
+priv fn problem(status: u16, title: str, detail: str) -> Reply {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "about:blank")
+    w.field_str("title", title)
+    w.field_u64("status", status.to_u64())
+    w.field_str("detail", detail)
+    w.end_object()
+    text_reply(status, "application/problem+json", w.finish())
+}
+
+priv fn bad_request(detail: str) -> Reply { problem(400, "Bad Request", detail) }
+
+/// A whole number from a query, or `None` when `value` is not one from `low` to `high`.
+priv fn number_in(value: str, low: u64, high: u64) -> Option<u64> {
+    let parsed: Option<u64> = try std.text.parse_u64(value)
+    let .Some(n) = parsed else { return .None }
+    if n < low || n > high { .None } else { .Some(n) }
+}
+
+priv fn search_reply(cfg: ServeConfig, query: str) -> Reply {
+    let .Ok(pairs) = (try http.parse_query_pairs(query)) else { return problem(400, "Bad Request", "The query string is malformed.") }
+    let s = core.Search { limit: 25 }
+    for (key, value) in pairs {
+        match key {
+            "q" => s.query = std.text.trim(value),
+            "category" => {
+                s.category = core.Category.parse(value)
+                if s.category is .None { return bad_request(core.unknown_category_text(value)) }
+            }
+            "pure_only" => {
+                if value != "true" && value != "false" { return bad_request("pure_only must be true or false, not ${core.quoted(value)}.") }
+                s.pure_only = value == "true"
+            }
+            "has_release" => {
+                if value != "true" && value != "false" { return bad_request("has_release must be true or false, not ${core.quoted(value)}.") }
+                s.has_release = value == "true"
+            }
+            "license" => s.license = std.text.trim(value),
+            "min_stars" => {
+                let .Some(n) = number_in(value, 0, u64.MAX) else { return bad_request("min_stars must be a whole number, 0 or more, not ${core.quoted(value)}.") }
+                s.min_stars = n
+            }
+            "limit" => {
+                let .Some(n) = number_in(value, 1, 100) else { return bad_request("limit must be a whole number from 1 to 100, not ${core.quoted(value)}. For more, read on with offset.") }
+                s.limit = n
+            }
+            "offset" => {
+                let .Some(n) = number_in(value, 0, u64.MAX) else { return bad_request("offset must be a whole number, 0 or more, not ${core.quoted(value)}.") }
+                s.offset = n
+            }
+            _ => return bad_request(core.unknown_name_text("parameter", key, search_params())),
+        }
+    }
+    if s.query.is_empty() { return bad_request("q is required: one to three words for what you need, such as ${cfg.base_url}/api/v1/search?q=json") }
+    if s.query.len() > 200 { return bad_request("q is too long. Use one to three words, 200 characters at most.") }
+    text_reply(200, JSON, core.render_found(cfg.index.state, core.find_explained(cfg.index.state.projects, s), cfg.base_url))
+}
+
+priv fn compare_reply(cfg: ServeConfig, query: str) -> Reply {
+    let .Ok(pairs) = (try http.parse_query_pairs(query)) else { return problem(400, "Bad Request", "The query string is malformed.") }
+    let ids: Vec<str> = []
+    for (key, value) in pairs {
+        if key != "ids" { return bad_request(core.unknown_name_text("parameter", key, ["ids"])) }
+        for part in std.text.split(value, ",") {
+            let id = core.repo_id(part)
+            if !id.is_empty() { core.add_unique_str(mut ids, id) }
+        }
+    }
+    if ids.len() < 2 || ids.len() > 5 { return bad_request("ids must list 2 to 5 different projects as owner/repo, separated by commas, such as ids=owner/one,owner/two. You sent ${ids.len()}.") }
+    let missing = core.missing_projects_text(cfg.index.state.projects, ids)
+    if !missing.is_empty() { return problem(404, "Not Found", missing) }
+    let items: Vec<core.Project> = []
+    for id in ids { if core.find_project(cfg.index.state.projects, id) is .Some(p) { items.push(p) } }
+    text_reply(200, JSON, core.render_comparison_json(cfg.index.state, items))
+}
+
+/// Content type for the kinds of file the website uses. Anything else is not served.
+priv fn asset_type(path: str) -> Option<str> {
+    if path.ends_with(".css") { return .Some("text/css; charset=utf-8") }
+    if path.ends_with(".js") { return .Some("text/javascript; charset=utf-8") }
+    if path.ends_with(".svg") { return .Some("image/svg+xml") }
+    if path.ends_with(".png") { return .Some("image/png") }
+    if path.ends_with(".woff2") { return .Some("font/woff2") }
+    if path.ends_with(".txt") { return .Some("text/plain; charset=utf-8") }
+    .None
+}
+
+priv fn asset_reply(cfg: ServeConfig, path: str) -> Option<Reply> needs { std.sys.Fs } {
+    let .Some(content_type) = asset_type(path) else { return .None }
+    for part in std.text.split(path, "/") {
+        if !core.is_safe_segment(part) { return .None }
+    }
+    let read = try std.sys.Fs.read_regular_bounded_nofollow(std.path.join(cfg.site_dir, path), MAX_ASSET_BYTES)
+    let .Ok(data) = read else { return .None }
+    .Some(Reply { status: 200, content_type, body: data.into_vec() })
+}
+
+/// Answers a GET for `path`, which starts with `/`.
+pub fn answer_get(cfg: ServeConfig, path: str, query: str) -> Reply needs { std.sys.Fs } {
+    let rel = path[1..path.len()]
+    if rel == "api" { return Reply { status: 308, content_type: "text/plain", body: [], location: "${cfg.base_url}/api/" } }
+    if rel == "api/" { return text_reply(200, "text/html; charset=utf-8", core.render_docs_page(cfg.index.state, cfg.base_url, true)) }
+    if rel == "openapi.json" { return text_reply(200, "application/vnd.oai.openapi+json", core.render_openapi_json(cfg.base_url, true)) }
+    if asset_reply(cfg, rel) is .Some(found) { return found }
+    if !cfg.index.error.is_empty() { return problem(503, "Service Unavailable", "The index could not be loaded. Try again in a minute.") }
+    let state = cfg.index.state
+    match rel {
+        "" => return text_reply(200, "text/html; charset=utf-8", core.render_site_html(state)),
+        "GRIMOIRE.md" => return text_reply(200, "text/markdown; charset=utf-8", core.render_grimoire_md(state)),
+        "SKILL.md" => return text_reply(200, "text/markdown; charset=utf-8", core.render_agent_skill_md()),
+        "api/v1/search" => return search_reply(cfg, query),
+        "api/v1/compare" => return compare_reply(cfg, query),
+        _ => {}
+    }
+    if core.render_api_path(state, rel, cfg.base_url, true) is .Some(body) { return text_reply(200, JSON, body) }
+    not_found_reply(cfg, rel)
+}
+
+/// Says what to ask for instead of `rel`.
+priv fn not_found_reply(cfg: ServeConfig, rel: str) -> Reply {
+    let state = cfg.index.state
+    let (base, bare) = (cfg.base_url.clone(), if rel.ends_with("/") { rel[0..rel.len() - 1].clone() } else { rel.clone() })
+    for near in [bare.clone(), "$bare.json"] {
+        if near != rel && core.render_api_path(state, near, base, true).is_some() { return problem(404, "Not Found", "Nothing is here. Did you mean $base/$near?") }
+    }
+    if rel.starts_with("api/v1/projects/") && rel.ends_with(".json") {
+        return problem(404, "Not Found", core.not_found_text(state.projects, rel["api/v1/projects/".len()..rel.len() - 5]))
+    }
+    if rel.starts_with("api/v1/words/") {
+        return problem(404, "Not Found", "No project has this word. Use one plain word in lowercase, such as $base/api/v1/words/json.json, or $base/api/v1/search?q=json+parser for several.")
+    }
+    if rel.starts_with("api/v1/categories/") {
+        let slug = std.text.replace(bare["api/v1/categories/".len()..bare.len()].clone(), ".json", "")
+        if core.Category.parse(slug) is .Some(c) { return problem(404, "Not Found", "Nothing is here. Did you mean $base/api/v1/categories/${c.slug()}.json?") }
+        let text = core.unknown_category_text(slug)
+        return problem(404, "Not Found", "$text The address looks like $base/api/v1/categories/charms.json.")
+    }
+    problem(404, "Not Found", "Nothing is here. To search, use $base/api/v1/search?q=json. $base/openapi.json lists every address, and $base/api/ explains them.")
+}
+
+/// Web pages may call `/mcp` only from this server, the published site or this computer. Programs send no Origin.
+priv fn origin_allowed(cfg: ServeConfig, origin: Option<str>) -> bool {
+    let .Some(o) = origin else { return true }
+    if cfg.base_url == o || cfg.base_url.starts_with("$o/") { return true }
+    if core.PUBLISHED_URL.starts_with("$o/") { return true }
+    for local in ["http://localhost", "http://127.0.0.1", "http://[::1]"] {
+        if o == local || o.starts_with("$local:") { return true }
+    }
+    false
+}
+
+/// Answers a POST to `/mcp`.
+pub fn answer_mcp_post(cfg: ServeConfig, origin: Option<str>, headers: McpHeaders, body: str) -> Reply {
+    if !origin_allowed(cfg, origin) { return problem(403, "Forbidden", "This Origin may not use the MCP endpoint.") }
+    let .Some(reply) = answer_mcp(body, cfg.index, .Some(headers.clone())) else { return Reply { status: 202, content_type: JSON, body: [] } }
+    text_reply(reply.status, JSON, reply.body)
+}
+
+priv fn share_config(move cfg: ServeConfig) -> std.sync.Shared<std.sync.Mutex<ServeConfig>> {
+    std.sync.Shared.new_mutex<ServeConfig>(move cfg)
+}
+
+priv layer PublicApp(move start: ServeConfig): http.App needs { std.sys.Fs, std.sys.Clock, http.Client } {
+    let shared: std.sync.Shared<std.sync.Mutex<ServeConfig>> = share_config(move start)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/*path", 2)?
+        b.add(.Post, "/mcp", 1)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path = std.text.from_utf8_lossy(req.path())
+        if http.unmatched_response(req) is .Some(res) {
+            let help = if path == "/mcp" {
+                "This is an MCP endpoint, which takes POST only. Connect an MCP client to it, or read /api/#mcp for the setup."
+            } else {
+                "This address only answers GET. The index is read-only."
+            }
+            let reply = if res.status == 405 { problem(405, "Method Not Allowed", help) } else { problem(res.status, "Not Found", "Nothing is here. /openapi.json lists every address.") }
+            res.body = http.Response.bytes(reply.status, reply.body.clone()).body
+            return res.with_content_type(reply.content_type).with_header("X-Content-Type-Options", "nosniff").with_header("Cache-Control", "no-store")
+        }
+        let (now_epoch, _) = now_epoch_and_iso()
+        let query = std.text.from_utf8_lossy(req.query())
+        let is_mcp = req.route_id() == 1
+        let reply = std.sync.Shared.with_mutex<ServeConfig, Reply>(shared, |mut cfg: ServeConfig| -> Reply {
+            cfg.index.refresh(now_epoch)
+            if is_mcp {
+                let headers = McpHeaders {
+                    version: req.header("MCP-Protocol-Version"),
+                    method: req.header("Mcp-Method"),
+                    name: req.header("Mcp-Name"),
+                }
+                answer_mcp_post(cfg, req.header("Origin"), headers, std.text.from_utf8_lossy(req.body_bytes()))
+            } else {
+                answer_get(cfg, path, query)
+            }
+        })
+        let res = http.Response.bytes(reply.status, reply.body.clone())
+            .with_content_type(reply.content_type)
+            .with_header("X-Content-Type-Options", "nosniff")
+        if !reply.location.is_empty() { res = res.with_header("Location", reply.location) }
+        if is_mcp { return res.with_header("Cache-Control", "no-store") }
+        // Anyone's web page may read the public index. A minute of caching keeps style edits quick to see, and errors are never kept.
+        res.with_header("Access-Control-Allow-Origin", "*").with_header("Cache-Control", if reply.status >= 400 { "no-store" } else { "public, max-age=60" })
+    }
+}
+
+/// Serves until stopped. Listens on this computer only, unless `bind_all` is set.
+pub fn run_serve(move cfg: ServeConfig, port: u16, bind_all: bool) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client } {
+    cfg.index.public_only = true
+    cfg.index.local_ttl = LOCAL_TTL_SECS
+    let (now_epoch, _) = now_epoch_and_iso()
+    cfg.index.refresh(now_epoch)
+    if !cfg.index.error.is_empty() { std.sys.Stdio.eprintln("warn: ${cfg.index.error}") }
+    std.sys.Stdio.eprintln("Serving ${cfg.index.state.projects.len()} projects at ${cfg.base_url} (MCP: /mcp, setup: /api/)")
+    let options = http.ServeOptions {
+        addr: if bind_all { ANY_ADDRESS } else { http.LOOPBACK },
+        config: http.Config { max_body: MAX_REQUEST_BYTES },
+    }
+    provide { PublicApp(move cfg) } {
+        try {
+            http.serve_with(port, options, |_tick: u64| -> http.TickAction { .Continue })?
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("Could not listen on port $port. Is it in use?")
+                return 1
+            }
+            http.RouteConflict.Duplicate { .. }
+            | http.RouteConflict.AmbiguousParam { .. }
+            | http.RouteConflict.AmbiguousAffix { .. }
+            | http.RouteConflict.DuplicateRouteId { .. }
+            | http.RouteConflict.InvalidPattern { .. }
+            | http.RouteConflict.BacktrackLimitExceeded { .. } => {
+                std.sys.Stdio.eprintln("The server's routes conflict")
+                return 1
+            }
+        }
+    }
+    0
+}

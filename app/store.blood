@@ -78,27 +78,34 @@ pub fn export_agent_bundle(out_dir: str, state: core.GrimoireState) needs { std.
     }
 }
 
-/// Writes the website's `index.html` and the public agent bundle into `out_dir`.
+/// Writes `openapi.json` and the `/api/v1` files. `state` must come from `core.public_state`.
+pub fn export_api(out_dir: str, state: core.GrimoireState) needs { std.sys.Fs } fails { StoreError } {
+    try {
+        for path in core.api_paths(state) {
+            let body = core.render_api_path(state, path, core.PUBLISHED_URL, false) ?? ""
+            let target = std.path.join(out_dir, path)
+            std.sys.Fs.make_dir_all(std.path.parent(target)?)?
+            std.sys.Fs.write_atomic(target, std.bytes.of_str(body).view_of())?
+        }
+    } catch {
+        _ => fail StoreError { message: "Failed to write the API to $out_dir" }
+    }
+}
+
+/// Writes the website's pages and the public agent bundle into `out_dir`, and the JSON API once it is public.
 /// Discord authors and message text stay out of the public files.
 pub fn export_site(out_dir: str, state: core.GrimoireState) needs { std.sys.Fs } fails { StoreError } {
-    let public_state = state.clone()
-    // Leave out projects GitHub has not described yet, and ones that barely touch Blood.
-    let known: Vec<core.Project> = []
-    for p in state.projects {
-        if p.last_synced_epoch > 0 && p.belongs() { known.push(p.clone()) }
-    }
-    public_state.projects = move known
-    for p in mut public_state.projects {
-        for m in mut p.discord_mentions {
-            m.author = ""
-            m.excerpt = ""
-        }
-    }
+    let public_state = core.public_state(state)
     export_agent_bundle(out_dir, public_state)?
+    if core.API_IS_PUBLIC { export_api(out_dir, public_state)? }
     try {
+        std.sys.Fs.make_dir_all(std.path.join(out_dir, "api"))?
+        let page = core.render_docs_page(public_state, core.PUBLISHED_URL, false)
+        std.sys.Fs.write_atomic(std.path.join(out_dir, "api/index.html"), std.bytes.of_str(page).view_of())?
+        std.sys.Fs.write_atomic(std.path.join(out_dir, "404.html"), std.bytes.of_str(core.render_not_found_html(core.PUBLISHED_URL)).view_of())?
         let html = core.render_site_html(public_state)
         std.sys.Fs.write_atomic(std.path.join(out_dir, "index.html"), std.bytes.of_str(html).view_of())?
     } catch {
-        _ => fail StoreError { message: "Failed to write index.html to $out_dir" }
+        _ => fail StoreError { message: "Failed to write the website to $out_dir" }
     }
 }

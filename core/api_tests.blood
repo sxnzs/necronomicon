@@ -1,0 +1,175 @@
+namespace core
+
+priv fn sample_state() -> GrimoireState {
+    let state = GrimoireState { last_sync_epoch: 1_700_000_000, last_sync_at: "2026-12-23T18:00:00Z" }
+    let lib = Project.candidate("Orhun", "Codec", "manual", 1_700_000_000)
+    lib.description = "Parser library"
+    lib.last_synced_epoch = 1_700_000_000
+    lib.stars = 9
+    lib.has_package_blood = true
+    lib.package_name = "codec"
+    lib.package_ref = "tag=v1.2.0"
+    lib.blood_bytes = 900
+    lib.regular_bytes = 100
+    lib.discord_mentions.push(DiscordMention {
+        message_id: "1", channel_id: "2", author: "secret-author", timestamp: "", excerpt: "secret-words", url: "", reactions: 3,
+    })
+    state.projects.push(lib)
+    state.projects.push(Project.candidate("nobody", "undescribed", "manual", 1))
+    rank_projects(mut state.projects, 1_700_000_000)
+    state.latest_share = .Some(compute_share_snapshot(state.projects, 190, 0, 0, [], 1_700_000_000, "2026-12-23T18:00:00Z", false, ""))
+    public_state(state)
+}
+
+/// The properties of a schema, or of the second half of an `allOf`.
+priv fn schema_props(spec: std.json.Value, name: str, extended: bool) -> std.json.Value fails { std.NotFound } {
+    let s = spec.get("components")?.get("schemas")?.get(name)?
+    if extended { s.get("allOf")?.at(1)?.get("properties")? } else { s.get("properties")? }
+}
+
+/// Checks that `doc` has exactly the fields in `props` and `more`.
+priv fn same_fields(doc: std.json.Value, props: std.json.Value, more: Option<std.json.Value>) -> bool fails { std.json.Bad } {
+    let want = props.len()
+    if more is .Some(m) { want += m.len() }
+    if doc.len() != want { return false }
+    let text = doc.encode()
+    let cur = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    loop {
+        let .Some(f) = cur.next_field()? else { return true }
+        let key = f.key_str()?
+        let known = props.get_view(key).is_some()
+        if !known && more is .Some(m) { known = m.get_view(key).is_some() }
+        if !known { return false }
+    }
+    true
+}
+
+test "openapi describes exactly the fields the documents have" {
+    let state = sample_state()
+    let spec = std.json.Value.parse(render_openapi_json("https://x.test", true))?
+    assert json_str(spec, "openapi", "") == "3.2.1"
+    assert spec.get("paths")?.get_view("/api/v1/search").is_some()
+
+    let list = std.json.Value.parse(render_api_path(state, "api/v1/libraries.json", "https://x.test", false) ?? "")?
+    assert same_fields(list, schema_props(spec, "ProjectList", false)?, .None)?
+    assert json_u64(list, "count", 0) == 1
+    let summary = schema_props(spec, "ProjectSummary", false)?
+    assert same_fields(list.get("projects")?.at(0)?, summary, .None)?
+
+    let one = std.json.Value.parse(render_api_path(state, "api/v1/projects/orhun/codec.json", "https://x.test", false) ?? "")?
+    assert same_fields(one, schema_props(spec, "ProjectDocument", false)?, .None)?
+    assert same_fields(one.get("project")?, summary, .Some(schema_props(spec, "ProjectDetail", true)?))?
+
+    let detail = schema_props(spec, "ProjectDetail", true)?
+    assert json_str(one.get("project")?, "add_command", "") == "blood pkg add https://github.com/Orhun/Codec.git --tag=v1.2.0 --name=codec"
+    let both = std.json.Value.parse(render_comparison_json(state, state.projects))?
+    assert same_fields(both, schema_props(spec, "Comparison", false)?, .None)?
+    assert same_fields(both.get("projects")?.at(0)?, summary, .Some(detail))?
+
+    let adoption = std.json.Value.parse(render_api_path(state, "api/v1/adoption.json", "https://x.test", false) ?? "")?
+    assert same_fields(adoption, schema_props(spec, "AdoptionDocument", false)?, .None)?
+    assert same_fields(adoption.get("adoption")?, schema_props(spec, "Adoption", false)?, .None)?
+}
+
+test "published spec leaves out server-only search" {
+    let text = render_openapi_json(PUBLISHED_URL, false)
+    let spec = std.json.Value.parse(text)?
+    assert spec.get("paths")?.get_view("/api/v1/search").is_none()
+    assert spec.get("paths")?.get_view("/api/v1/compare").is_none()
+    assert !text.contains("__") && !text.contains("Comparison") && !text.contains("Problem")
+    assert text.contains(PUBLISHED_URL)
+}
+
+test "every listed path renders without private Discord text" {
+    let state = sample_state()
+    let paths = api_paths(state)
+    assert paths.contains("api/v1/words/parser.json") && !paths.contains("api/v1/words/a.json")
+    for path in paths {
+        let body = render_api_path(state, path, PUBLISHED_URL, false) ?? ""
+        assert !body.is_empty()
+        assert !body.contains("secret-")
+        assert !body.contains("undescribed")
+    }
+    assert render_api_path(state, "api/v1/projects/no/such.json", "", false).is_none()
+    assert render_api_path(state, "api/v1/categories/nope.json", "", false).is_none()
+    assert (render_api_path(state, "api/v1/words/parsing.json", "", false) ?? "").contains("orhun/codec")
+    assert render_api_path(state, "api/v1/words/zebra.json", "", false).is_none()
+}
+
+test "unsafe names never become paths" {
+    assert is_safe_segment("batatui.rs")
+    assert !is_safe_segment("..")
+    assert !is_safe_segment("")
+    assert !is_safe_segment("a/b")
+    let state = GrimoireState {}
+    state.projects.push(Project.candidate("..", "evil", "manual", 1))
+    for path in api_paths(state) { assert !path.contains("..") }
+}
+
+test "published index round-trips" {
+    let state = sample_state()
+    let .Some(back) = decode_grimoire_json(render_grimoire_json(state)) else { assert false; return }
+    assert back.projects.len() == 1
+    assert back.projects[0].stars == 9
+    assert back.last_sync_epoch > 1_700_000_000
+    assert back.latest_share.is_some()
+    assert decode_grimoire_json("<html>").is_none()
+    assert decode_grimoire_json("{}").is_none()
+}
+
+test "the reference page covers every operation and model" {
+    let state = sample_state()
+    for live in [true, false] {
+        let page = render_api_page(state, "https://x.test", live)
+        let spec = std.json.Value.parse(render_openapi_json("https://x.test", live))?
+        let paths = spec.get("paths")?
+        for path in json_keys(paths) {
+            let id = json_str(paths.get(path)?.get("get")?, "operationId", "")
+            assert page.contains("<section class=\"op\" id=\"$id\">")
+            assert page.contains("href=\"#$id\"")
+        }
+        for name in json_keys(spec.get("components")?.get("schemas")?) { assert page.contains("id=\"model-$name\"") }
+        assert page.contains("https://x.test/mcp") == live
+        assert page.contains("blood build app.main") && page.contains("necronomicon.exe") && page.contains("xcode-select") && page.contains("apt install") && page.contains("#searchProjects") == live
+        assert page.contains("id=\"install\"") && page.contains("mcp --remote")
+        assert page.contains("mcp add --scope user necronomicon") && page.contains("docker run -i --rm ")
+        assert !page.contains("</b> </summary>")
+        for file in ["linux-x86_64.tar.gz", "macos-arm64.tar.gz", "windows-x86_64.zip"] { assert page.contains("releases/latest/download/necronomicon-$file") == RELEASE_IS_OUT }
+        assert page.contains("releases/latest") == RELEASE_IS_OUT
+    }
+}
+
+test "the page leaves the API out until it is public" {
+    let state = sample_state()
+    for live in [true, false] {
+        let page = render_mcp_page(state, "https://x.test", live)
+        for hidden in ["openapi", "/api/v1/", "verb", "#model-", "data-tag=\"models\"", "#findByWord"] { assert !page.contains(hidden) }
+        for t in agent_tools() { assert page.contains("id=\"tool-${t.name}\"") }
+        assert page.contains("id=\"install\"") && page.contains("id=\"mcp\"")
+        assert (render_docs_page(state, "https://x.test", live) == page) != API_IS_PUBLIC
+    }
+    assert render_agent_skill_md().contains("/api/v1/") == API_IS_PUBLIC
+}
+
+test "a page on someone's own computer prints the public address" {
+    let page = render_api_page(sample_state(), "http://127.0.0.1:8787", true)
+    assert page.contains("$PUBLISHED_URL/api/v1/libraries.json")
+    assert !page.contains("http://127.0.0.1:8787/api/v1/libraries.json")
+    assert page.contains("http://127.0.0.1:8787/api/v1/search") && !page.contains("$PUBLISHED_URL/api/v1/search")
+    assert page.contains("Read $PUBLISHED_URL/openapi.json")
+    assert render_api_page(sample_state(), "https://x.test", true).contains("https://x.test/api/v1/libraries.json")
+}
+
+test "the reference page escapes third-party text in its examples" {
+    let state = sample_state()
+    state.projects[0].description = "</code><script>alert(1)</script> \"quoted\" \\"
+    let page = render_api_page(state, "https://x.test", true)
+    assert !page.contains("<script>alert")
+    assert page.contains("&lt;script&gt;alert")
+}
+
+test "highlighting keeps every character" {
+    assert highlight("{\"a\": -1.5, \"b\": \"x\\\"<\", \"c\": null}", true) == "{<span class=\"k\">&quot;a&quot;</span>: <span class=\"n\">-1.5</span>, <span class=\"k\">&quot;b&quot;</span>: <span class=\"s\">&quot;x\\&quot;&lt;&quot;</span>, <span class=\"k\">&quot;c&quot;</span>: <span class=\"n\">null</span>}"
+    assert highlight("\"open", false) == "<span class=\"s\">&quot;open</span>"
+    assert highlight("\"\\", true) == "<span class=\"s\">&quot;\\</span>"
+}

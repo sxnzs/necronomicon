@@ -1,0 +1,314 @@
+// Finds projects by what they do: word matching, filters, and hints when a name is wrong.
+namespace core
+
+const MAX_HINTS: u64 = 3
+/// Most projects one word file holds.
+const WORD_LIMIT: u64 = 25
+
+/// What to look for. Every filter left at its default lets everything through.
+pub struct Search {
+    pub query: str = "",
+    pub category: Option<Category> = .None,
+    pub pure_only: bool = false,
+    /// SPDX identifier, in any case.
+    pub license: str = "",
+    pub min_stars: u64 = 0,
+    pub has_release: bool = false,
+    /// Matches to skip, for reading page by page.
+    pub offset: u64 = 0,
+    /// 0 means no limit.
+    pub limit: u64 = 0,
+}
+
+/// One page of matches, and how many there are in all.
+pub struct Found {
+    pub items: Vec<Project>,
+    pub total: u64,
+    pub offset: u64 = 0,
+    /// Why the page is empty and what to try. Empty when it holds projects.
+    pub hint: str = "",
+}
+
+/// Where the next page starts, or `None` on the last one.
+pub fn Found.next_offset(f: Found) -> Option<u64> {
+    let end = f.offset + f.items.len()
+    if f.items.is_empty() || end >= f.total { .None } else { .Some(end) }
+}
+
+priv fn words_of(text: str) -> Vec<str> {
+    let low = ascii_lower(text)
+    let out: Vec<str> = []
+    let from = 0u64
+    for i in 0..low.len() + 1 {
+        if i < low.len() {
+            let b = low.byte(i)
+            if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '#' || b >= 128 { continue }
+        }
+        if i > from { out.push(low[from..i].clone()) }
+        from = i + 1
+    }
+    out
+}
+
+/// The words of a query that say something. "blood" does not, because every project is Blood.
+priv fn query_words(query: str) -> Vec<str> {
+    let all = words_of(query)
+    let out: Vec<str> = []
+    for w in all {
+        match w {
+            "a" | "an" | "the" | "for" | "to" | "of" | "in" | "with" | "and" | "or" | "that" | "blood" => {}
+            _ => add_unique_str(mut out, w),
+        }
+    }
+    if out.is_empty() { all } else { out }
+}
+
+/// Cuts a common ending, so "parsing" finds "parser" and "libraries" finds "library".
+priv fn stem_of(word: str) -> str {
+    for ending in ["ing", "ies", "ers", "er", "es", "s", "e", "y"] {
+        if word.ends_with(ending) && word.len() >= ending.len() + 4 { return word[0..word.len() - ending.len()].clone() }
+    }
+    word.clone()
+}
+
+/// 3 when a word of `field` is `word`, 2 when one starts with its stem, 1 when one merely holds it.
+priv fn closeness(field: Vec<str>, word: str, stem: str) -> u64 {
+    let best = 0u64
+    for f in field {
+        if f == word { return 3 }
+        if word.len() >= 3 && f.starts_with(stem) {
+            best = 2
+        } else if best == 0 && ((word.len() >= 3 && f.contains(word)) || (word.len() == 2 && f.ends_with(word))) {
+            best = 1
+        }
+    }
+    best
+}
+
+/// How well `p` fits every word, or 0 when one is missing. Names count most, then topics and description.
+priv fn relevance(p: Project, words: Vec<(str, str)>) -> u64 {
+    let name = words_of(p.full_name)
+    let about = words_of(p.description)
+    let kind = words_of("${p.category.slug()} ${p.category.title()}")
+    let topics: Vec<str> = []
+    for t in p.topics { for w in words_of(t) { topics.push(w.clone()) } }
+    let total = 0u64
+    for (word, stem) in words {
+        let got = 4 * closeness(name, word, stem) + 3 * closeness(topics, word, stem) + 2 * closeness(about, word, stem) + closeness(kind, word, stem)
+        if got == 0 { return 0 }
+        total += got
+    }
+    total
+}
+
+priv fn passes(p: Project, s: Search) -> bool {
+    if s.category is .Some(c) && p.category != c { return false }
+    if s.pure_only && p.purity != .PureBlood { return false }
+    if !s.license.is_empty() && ascii_lower(p.license) != ascii_lower(s.license) { return false }
+    if s.has_release && p.latest_release.is_empty() { return false }
+    p.stars >= s.min_stars
+}
+
+/// Projects that hold every word of the query, closest first. Without a query, in ranked order.
+pub fn find_projects(projects: Vec<Project>, s: Search) -> Vec<Project> { find_page(projects, s).items }
+
+/// Like `find_projects`, and counts the matches outside the page too.
+pub fn find_page(projects: Vec<Project>, s: Search) -> Found {
+    let words: Vec<(str, str)> = []
+    for w in query_words(s.query) { words.push((w.clone(), stem_of(w))) }
+    let exact = ascii_lower(std.text.trim(s.query))
+    // A query of nothing but punctuation matches nothing.
+    if words.is_empty() && !exact.is_empty() { return Found { items: [], total: 0, offset: s.offset } }
+    let hits: Vec<(u64, u64)> = []
+    for i in 0..projects.len() {
+        let p = projects[i]
+        if !passes(p, s) { continue }
+        if words.is_empty() {
+            hits.push((0, i))
+            continue
+        }
+        let points = relevance(p, words)
+        if points == 0 { continue }
+        if ascii_lower(p.name) == exact || ascii_lower(p.full_name) == exact { points += 1000 }
+        // Nobody should start with a project its owner has closed.
+        if p.archived { points = 1 }
+        hits.push((points, i))
+    }
+    hits.sort_by(|a: (u64, u64), b: (u64, u64)| {
+        if a.0 > b.0 { return .Less }
+        if a.0 < b.0 { return .Greater }
+        if a.1 < b.1 { .Less } else { .Greater }
+    })
+    let out: Vec<Project> = []
+    let k = s.offset
+    while k < hits.len() && (s.limit == 0 || out.len() < s.limit) {
+        out.push(projects[hits[k].1].clone())
+        k += 1
+    }
+    Found { items: out, total: hits.len(), offset: s.offset }
+}
+
+/// Every word a project's name, description or topics hold that is plain enough for a file name.
+pub fn index_words(projects: Vec<Project>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in projects {
+        for w in query_words("${p.full_name} ${p.description} ${std.text.join(p.topics, " ")}") {
+            if is_plain_word(w) { add_unique_str(mut out, w) }
+        }
+    }
+    out
+}
+
+priv fn is_plain_word(w: str) -> bool {
+    if w.len() < 2 || w.len() > 40 { return false }
+    for i in 0..w.len() {
+        let b = w.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')) { return false }
+    }
+    true
+}
+
+/// The closest matches for one word, or `None` when nothing matches or it is not a plain word.
+pub fn find_by_word(projects: Vec<Project>, word: str) -> Option<Found> {
+    if !is_plain_word(word) { return .None }
+    let found = find_page(projects, Search { query: word.clone(), limit: WORD_LIMIT })
+    if found.items.is_empty() { .None } else { .Some(found) }
+}
+
+/// Like `find_page`, with a hint when the page is empty.
+pub fn find_explained(projects: Vec<Project>, s: Search) -> Found {
+    let found = find_page(projects, s)
+    if !found.items.is_empty() { return found }
+    found.hint = if found.total > 0 {
+        "There ${if found.total == 1 { "is 1 match" } else { "are ${found.total} matches" }}, and offset ${s.offset} is past the last one. Start again at offset 0."
+    } else {
+        why_nothing(projects, s)
+    }
+    found
+}
+
+/// Says why a search came back empty: how much each filter hides, or how often each word matches alone.
+pub fn why_nothing(projects: Vec<Project>, s: Search) -> str {
+    if query_words(s.query).is_empty() && !std.text.trim(s.query).is_empty() { return "The search holds no letters or digits. Use one to three words for what you need." }
+    let tries: Vec<(str, Search)> = []
+    if s.category is .Some(c) {
+        let t = s.clone()
+        t.category = .None
+        tries.push(("category ${c.slug()}", t))
+    }
+    if !s.license.is_empty() {
+        let t = s.clone()
+        t.license = ""
+        tries.push(("license ${s.license}", t))
+    }
+    if s.min_stars > 0 {
+        let t = s.clone()
+        t.min_stars = 0
+        tries.push(("min_stars ${s.min_stars}", t))
+    }
+    if s.has_release {
+        let t = s.clone()
+        t.has_release = false
+        tries.push(("has_release", t))
+    }
+    if s.pure_only {
+        let t = s.clone()
+        t.pure_only = false
+        tries.push(("pure_only", t))
+    }
+    let notes = ""
+    for (name, without) in tries {
+        let n = find_page(projects, without).total
+        if n > 0 { notes.push(" Without $name: $n.") }
+    }
+    if !notes.is_empty() { return "Nothing matches with every filter on. Matches with one filter dropped:$notes" }
+    let words = query_words(s.query)
+    if words.len() > 1 {
+        for w in words { notes.push(" $w: ${find_page(projects, Search { query: w.clone(), limit: 1 }).total}.") }
+        return "No project has every word. Matches for each word alone, without filters:$notes"
+    }
+    if tries.len() > 1 { return "Dropping any one filter is not enough. Drop several, or try another word." }
+    "No project matches. Try another word for the same thing, or browse a category instead."
+}
+
+/// `owner/repo` from what people paste: a GitHub address, a clone address or the plain name.
+pub fn repo_id(text: str) -> str {
+    let id = ascii_lower(std.text.trim(text))
+    for prefix in ["https://", "http://", "www.", "github.com/", "github:"] {
+        if id.starts_with(prefix) { id = id[prefix.len()..id.len()].clone() }
+    }
+    for ending in ["/", ".git"] {
+        if id.ends_with(ending) { id = id[0..id.len() - ending.len()].clone() }
+    }
+    id
+}
+
+/// Up to three `owner/repo` names close to one that was not found: the same name elsewhere, a typing slip, then a longer or shorter name.
+pub fn similar_projects(projects: Vec<Project>, asked: str) -> Vec<str> {
+    let id = repo_id(asked)
+    let name = id.clone()
+    for part in std.text.split(id, "/") { name = part.clone() }
+    let out: Vec<str> = []
+    if name.is_empty() || name.len() > MAX_NAME { return out }
+    let near: Vec<(u64, u64)> = []
+    for i in 0..projects.len() {
+        let other = ascii_lower(projects[i].name)
+        let slips = typing_distance(name, other)
+        if slips <= name.len() / 4 {
+            near.push((slips, i))
+        } else if (name.len() >= 3 && other.contains(name)) || (other.len() >= 4 && name.contains(other)) {
+            near.push((100 + slips, i))
+        }
+    }
+    near.sort_by(|a: (u64, u64), b: (u64, u64)| {
+        if a.0 < b.0 { return .Less }
+        if a.0 > b.0 { return .Greater }
+        if a.1 < b.1 { .Less } else { .Greater }
+    })
+    for (_, i) in near { if out.len() < MAX_HINTS { out.push(projects[i].full_name.clone()) } }
+    out
+}
+
+/// "No project ... Did you mean ...?" for a name that is not in the index.
+pub fn not_found_text(projects: Vec<Project>, asked: str) -> str {
+    let near = similar_projects(projects, asked)
+    let out = "No project called ${quoted(asked)} is in the index."
+    if near.is_empty() {
+        out.push(" Names look like owner/repo. Search by what it does to find its name.")
+    } else {
+        out.push(" Did you mean ${either_of(near)}?")
+    }
+    out
+}
+
+/// One line for every name that is not in the index, or nothing when all are.
+pub fn missing_projects_text(projects: Vec<Project>, asked: Vec<str>) -> str {
+    let lines: Vec<str> = []
+    for id in asked { if find_project(projects, id).is_none() { lines.push(not_found_text(projects, id)) } }
+    std.text.join(lines, " ")
+}
+
+/// True for a tag or branch that is safe to print inside a shell command or an address.
+pub fn is_safe_ref(s: str) -> bool {
+    if s.is_empty() || s.starts_with("-") || s.contains("..") { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '/' || b == '+'
+        if !ok { return false }
+    }
+    true
+}
+
+/// The command that adds `p` as a dependency, from the release or branch its manifest was read at.
+/// Empty for an app, when no package was found at the repository root, or when a part is unsafe to print in a command.
+pub fn add_command(p: Project) -> str {
+    // An app has a package too, but it is there to be run.
+    if p.package_runs && p.category != .Charms { return "" }
+    if !is_package_name(p.package_name) || !is_safe_segment(p.owner) || !is_safe_segment(p.name) || p.owner.starts_with("-") { return "" }
+    for kind in ["tag=", "branch="] {
+        if p.package_ref.starts_with(kind) && is_safe_ref(p.package_ref[kind.len()..p.package_ref.len()].clone()) {
+            return "blood pkg add https://github.com/${p.full_name}.git --${p.package_ref} --name=${p.package_name}"
+        }
+    }
+    ""
+}

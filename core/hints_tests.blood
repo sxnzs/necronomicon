@@ -1,0 +1,47 @@
+namespace core
+
+test "typing distance counts slips" {
+    assert typing_distance("batatu", "batatui") == 1
+    assert typing_distance("limt", "limit") == 1
+    assert typing_distance("", "abc") == 3
+    assert typing_distance("same", "same") == 0
+}
+
+test "a wrong name points at the right one" {
+    let known: Vec<str> = ["q", "limit", "offset", "min_stars"]
+    assert meant_name("limt", known) == .Some("limit")
+    assert meant_name("query", known) == .Some("q")
+    assert meant_name("per_page", known) == .Some("limit")
+    assert meant_name("min-stars", known) == .Some("min_stars")
+    assert meant_name("zebra", known).is_none()
+    assert unknown_name_text("parameter", "limt", known) == "Unknown parameter \"limt\". Did you mean limit? Use q, limit, offset or min_stars."
+}
+
+test "errors never repeat long text in full" {
+    assert quoted("short") == "\"short\""
+    let long = ""
+    for _ in 0..500 { long.push("é") }
+    assert quoted(long).len() < 80
+}
+
+test "arguments are checked against the schema" {
+    let schema = std.json.Value.parse(r#"{"type":"object","properties":{"query":{"type":"string","maxLength":5},"limit":{"type":"integer","minimum":1,"maximum":100},"min_stars":{"type":"integer","minimum":0},"pure_only":{"type":"boolean"},"repos":{"type":"array"},"format":{"type":"string","enum":["text","json"]}}}"#)?
+    for good in ["{}", r#"{"query":"json","limit":100,"min_stars":0,"pure_only":true,"repos":["a/b"]}"#, r#"{"limit":null}"#] {
+        assert argument_problem(std.json.Value.parse(good)?, schema).is_none()
+    }
+    for (bad, says) in [
+        (r#"{"limit":0}"#, "limit must be a whole number from 1 to 100. You sent 0."),
+        (r#"{"limit":"5"}"#, "You sent \"5\"."),
+        (r#"{"limit":2.5}"#, "whole number"),
+        (r#"{"min_stars":-1}"#, "min_stars must be a whole number, 0 or more."),
+        (r#"{"pure_only":"yes"}"#, "true or false"),
+        (r#"{"repos":"a/b"}"#, "a list of text"),
+        (r#"{"repos":["a/b",3]}"#, "a list of text"),
+        (r#"{"query":"longer"}"#, "at most 5 characters"),
+        (r#"{"format":"xml"}"#, "format must be text or json. You sent \"xml\"."),
+        (r#"{"search":"json"}"#, "Did you mean query?"),
+    ] {
+        let text = argument_problem(std.json.Value.parse(bad)?, schema) ?? ""
+        assert text.contains(says)
+    }
+}

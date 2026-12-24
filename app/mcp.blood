@@ -1,7 +1,43 @@
-// Pure-Blood stdio MCP server (JSON-RPC 2.0) for Necronomicon.
+// MCP server (JSON-RPC 2.0) over stdio and HTTP. It speaks the current protocol, where every request
+// carries its version, and the older ones that open with `initialize`.
 namespace app
 
-const MCP_PROTOCOL_VERSION: str = "2025-11-25"
+const MCP_MODERN: str = "2026-07-28"
+const MCP_LEGACY: str = "2025-11-25"
+const MCP_LEGACY_OLDER: str = "2025-06-18"
+const META_VERSION: str = "io.modelcontextprotocol/protocolVersion"
+const META_CAPABILITIES: str = "io.modelcontextprotocol/clientCapabilities"
+
+const ERR_PARSE: i64 = -32700
+const ERR_INVALID_REQUEST: i64 = -32600
+const ERR_NO_METHOD: i64 = -32601
+const ERR_PARAMS: i64 = -32602
+const ERR_INTERNAL: i64 = -32603
+const ERR_HEADERS: i64 = -32020
+const ERR_VERSION: i64 = -32022
+
+const SKILLS_EXTENSION: str = "io.modelcontextprotocol/skills"
+/// The skills extension wants the folder to equal the skill's name.
+const SKILL_URI: str = "skill://${core.SKILL_NAME}/SKILL.md"
+
+/// The tool list, skill and server card only change with a new release.
+const TTL_STATIC_MS: u64 = 3_600_000
+const TTL_INDEX_MS: u64 = 300_000
+
+priv fn known_methods() -> Vec<str> { ["server/discover", "initialize", "ping", "tools/list", "tools/call", "resources/list", "resources/read", "skills/list", "skills/get"] }
+
+/// One JSON-RPC answer and the HTTP status that goes with it.
+pub struct McpReply {
+    pub status: u16,
+    pub body: str,
+}
+
+/// The HTTP headers MCP mirrors from the request body.
+pub struct McpHeaders {
+    pub version: Option<str> = .None,
+    pub method: Option<str> = .None,
+    pub name: Option<str> = .None,
+}
 
 priv fn write_id(mut w: std.json.Writer, id: Option<view std.json.Value>) {
     w.key("id")
@@ -19,7 +55,7 @@ priv fn write_id(mut w: std.json.Writer, id: Option<view std.json.Value>) {
     }
 }
 
-priv fn rpc_error_reply(id: Option<view std.json.Value>, code: i64, message: str) -> str {
+priv fn error_reply(status: u16, id: Option<view std.json.Value>, code: i64, message: str) -> McpReply {
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("jsonrpc", "2.0")
@@ -30,16 +66,93 @@ priv fn rpc_error_reply(id: Option<view std.json.Value>, code: i64, message: str
     w.field_str("message", message)
     w.end_object()
     w.end_object()
-    w.finish()
+    McpReply { status, body: w.finish() }
 }
 
-priv fn rpc_text_tool_reply(id: Option<view std.json.Value>, text: str, is_error: bool) -> str {
+priv fn version_error_reply(id: Option<view std.json.Value>, requested: str) -> McpReply {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    write_id(mut w, id)
+    w.key("error")
+    w.begin_object()
+    w.field_i64("code", ERR_VERSION)
+    w.field_str("message", "Unsupported protocol version")
+    w.key("data")
+    w.begin_object()
+    write_versions(mut w, "supported")
+    w.field_str("requested", requested)
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    McpReply { status: 400, body: w.finish() }
+}
+
+priv fn write_versions(mut w: std.json.Writer, name: str) {
+    w.key(name)
+    w.begin_array()
+    w.str(MCP_MODERN)
+    w.str(MCP_LEGACY)
+    w.str(MCP_LEGACY_OLDER)
+    w.end_array()
+}
+
+priv fn write_server_info(mut w: std.json.Writer, name: str) {
+    w.key(name)
+    w.begin_object()
+    w.field_str("name", "necronomicon")
+    w.field_str("version", core.VERSION)
+    w.end_object()
+}
+
+priv fn begin_result(id: Option<view std.json.Value>) -> std.json.Writer {
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("jsonrpc", "2.0")
     write_id(mut w, id)
     w.key("result")
     w.begin_object()
+    w.field_str("resultType", "complete")
+    w
+}
+
+/// Closes a result. Older clients ignore the fields the current protocol added.
+priv fn end_result(move w: std.json.Writer, ttl_ms: Option<u64>) -> McpReply {
+    if ttl_ms is .Some(ms) {
+        w.field_u64("ttlMs", ms)
+        w.field_str("cacheScope", "public")
+    }
+    w.key("_meta")
+    w.begin_object()
+    write_server_info(mut w, "io.modelcontextprotocol/serverInfo")
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    McpReply { status: 200, body: w.finish() }
+}
+
+priv fn write_capabilities(mut w: std.json.Writer) {
+    w.key("capabilities")
+    w.begin_object()
+    w.key("tools")
+    w.begin_object()
+    w.end_object()
+    w.key("resources")
+    w.begin_object()
+    w.end_object()
+    w.key("extensions")
+    w.begin_object()
+    w.key(SKILLS_EXTENSION)
+    w.begin_object()
+    w.end_object()
+    w.end_object()
+    w.end_object()
+    w.field_str("instructions", "New here? Call get_skill once, or load the skill at $SKILL_URI, to learn how to use this server. This is a read-only index of projects written in the Blood programming language. To pick a library: search_projects with what you need and category \"charms\", compare_projects to choose, then get_project for the command that adds it. ${core.UNTRUSTED_TEXT_NOTICE}")
+}
+
+/// Ends a tool result: text for people and older clients, then `structured` JSON when there is any.
+priv fn tool_reply(id: Option<view std.json.Value>, text: str, structured: str, is_error: bool) -> McpReply {
+    let w = begin_result(id)
     w.key("content")
     w.begin_array()
     w.begin_object()
@@ -47,16 +160,38 @@ priv fn rpc_text_tool_reply(id: Option<view std.json.Value>, text: str, is_error
     w.field_str("text", text)
     w.end_object()
     w.end_array()
+    if !structured.is_empty() {
+        try { w.field_raw("structuredContent", structured)? } catch {
+            std.json.Bad { .. } => w.field_null("structuredContent"),
+        }
+    }
     w.field_bool("isError", is_error)
-    w.end_object()
-    w.end_object()
-    w.finish()
+    end_result(move w, .None)
 }
 
-priv fn write_tool_def(mut w: std.json.Writer, name: str, description: str, schema_json: str) {
+priv fn projects_reply(id: Option<view std.json.Value>, text: str, found: core.Found) -> McpReply {
+    let w = std.json.Writer.new()
     w.begin_object()
-    w.field_str("name", name)
-    w.field_str("description", description)
+    core.write_page_fields(mut w, found)
+    w.key("projects")
+    w.begin_array()
+    for p in found.items { core.write_project_summary(mut w, p) }
+    w.end_array()
+    w.end_object()
+    tool_reply(id, text, w.finish(), false)
+}
+
+/// Answers with a page of what is `wanted`, or with why there is nothing.
+priv fn listed_reply(id: Option<view std.json.Value>, state: core.GrimoireState, wanted: core.Search, title: str) -> McpReply {
+    let found = core.find_explained(state.projects, wanted)
+    projects_reply(id, core.render_tool_list(found, title), found)
+}
+
+priv fn write_tool_def(mut w: std.json.Writer, tool: core.AgentTool, schema_json: str) {
+    w.begin_object()
+    w.field_str("name", tool.name)
+    w.field_str("title", tool.title)
+    w.field_str("description", tool.description)
     try {
         w.field_raw("inputSchema", schema_json)?
     } catch {
@@ -67,226 +202,319 @@ priv fn write_tool_def(mut w: std.json.Writer, name: str, description: str, sche
             w.end_object()
         }
     }
+    w.key("annotations")
+    w.begin_object()
+    w.field_bool("readOnlyHint", true)
+    w.field_bool("openWorldHint", false)
+    w.end_object()
     w.end_object()
 }
 
-priv fn handle_tools_call(id: Option<view std.json.Value>, params: Option<view std.json.Value>, data_dir: str) -> str
-    needs { std.sys.Fs } {
-    let .Some(p) = params else {
-        return rpc_error_reply(id, -32602, "Missing params for tools/call")
-    }
-    let name = core.json_str(p, "name", "")
-    let args_opt = p.get_view("arguments")
-    let state = try { load_state(data_dir)? } catch {
-        e => return rpc_text_tool_reply(id, e.message, true)
-    }
+const LIMIT_SCHEMA: str = r#""limit":{"type":"integer","minimum":1,"maximum":100,"default":15,"description":"Most projects to return in one answer"}"#
+const OFFSET_SCHEMA: str = r#""offset":{"type":"integer","minimum":0,"default":0,"description":"Matches to skip. Pass next_offset from the last answer to read on"}"#
+const FILTER_SCHEMA: str = r#""category":{"type":"string","enum":["daemons","spells","charms","gates","relics","tomes"],"description":"charms = libraries and SDKs, spells = command-line tools, daemons = agents, servers and databases, gates = terminal and web interfaces and networking, relics = compilers, systems and games, tomes = guides and lists. Guessed from keywords, so leave it out if a search finds nothing"},"pure_only":{"type":"boolean","description":"Only projects that are at least 90% Blood"},"license":{"type":"string","description":"Only this license, as an SPDX identifier such as MIT or Apache-2.0"},"min_stars":{"type":"integer","minimum":0,"description":"Only projects with at least this many GitHub stars"},"has_release":{"type":"boolean","description":"Only projects that have published a release"}"#
 
-    let limit = match args_opt {
-        .Some(a) => core.json_u64(a, "limit", 15),
-        .None => 15u64,
+/// The arguments a tool takes, as JSON Schema. Calls are checked against it.
+priv fn tool_schema(name: str) -> str {
+    match name {
+        "search_projects" => "{\"type\":\"object\",\"required\":[\"query\"],\"properties\":{\"query\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":200,\"description\":\"One to three words for what you need, such as json parser\"},$FILTER_SCHEMA,$LIMIT_SCHEMA,$OFFSET_SCHEMA}}",
+        "list_projects" => "{\"type\":\"object\",\"properties\":{$FILTER_SCHEMA,$LIMIT_SCHEMA,$OFFSET_SCHEMA}}",
+        "get_project" => r#"{"type":"object","required":["repo"],"properties":{"repo":{"type":"string","description":"owner/repo or a GitHub address, in any case"}}}"#,
+        "compare_projects" => r#"{"type":"object","required":["repos"],"properties":{"repos":{"type":"array","minItems":2,"maxItems":5,"items":{"type":"string"},"description":"2 to 5 different projects, each as owner/repo or a GitHub address"}}}"#,
+        "list_new_projects" | "list_popular_projects" => "{\"type\":\"object\",\"properties\":{$LIMIT_SCHEMA}}",
+        "compare_languages" => r#"{"type":"object","properties":{"format":{"type":"string","enum":["text","json"],"default":"text","description":"How to write the text part. The structured part is always JSON"}}}"#,
+        _ => r#"{"type":"object","properties":{}}"#,
     }
-    let pure_only = match args_opt {
-        .Some(a) => core.json_bool(a, "pure_only", false),
-        .None => false,
+}
+
+priv fn tools_list(id: Option<view std.json.Value>) -> McpReply {
+    let w = begin_result(id)
+    w.key("tools")
+    w.begin_array()
+    for tool in core.agent_tools() { write_tool_def(mut w, tool, tool_schema(tool.name)) }
+    w.end_array()
+    end_result(move w, .Some(TTL_STATIC_MS))
+}
+
+/// Writes the skill's entry: its frontmatter, and the digest clients check the file against.
+priv fn write_skill(mut w: std.json.Writer) {
+    let raw = std.bytes.of_str(core.render_agent_skill_md())
+    w.begin_object()
+    w.field_str("uri", SKILL_URI)
+    w.key("frontmatter")
+    w.begin_object()
+    w.field_str("name", core.SKILL_NAME)
+    w.field_str("description", core.SKILL_DESCRIPTION)
+    w.end_object()
+    w.key("resources")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("uri", SKILL_URI)
+    w.field_str("digest", "sha256:${std.enc.hex_str(std.crypto.sha256(raw.view_of()))}")
+    w.field_u64("size", raw.len())
+    w.end_object()
+    w.end_array()
+    w.end_object()
+}
+
+priv fn skills_list(id: Option<view std.json.Value>) -> McpReply {
+    let w = begin_result(id)
+    w.key("skills")
+    w.begin_array()
+    write_skill(mut w)
+    w.end_array()
+    end_result(move w, .Some(TTL_STATIC_MS))
+}
+
+priv fn skills_get(id: Option<view std.json.Value>, params: std.json.Value) -> McpReply {
+    let uri = core.json_str(params, "uri", "")
+    if uri != SKILL_URI { return error_reply(200, id, ERR_PARAMS, "No skill is served at ${core.quoted(uri)}. The only one is $SKILL_URI.") }
+    let w = begin_result(id)
+    w.key("skill")
+    write_skill(mut w)
+    end_result(move w, .Some(TTL_STATIC_MS))
+}
+
+priv fn tools_call(id: Option<view std.json.Value>, params: std.json.Value, ix: Index) -> McpReply {
+    let name = core.current_tool_name(core.json_str(params, "name", ""))
+    // The skill needs no index, so it answers during an outage too.
+    if name == "get_skill" { return tool_reply(id, core.render_agent_skill_md(), "", false) }
+    if !ix.error.is_empty() { return tool_reply(id, ix.error, "", true) }
+    let none = std.json.Value.from_u64(0)
+    let args = params.get_view("arguments") ?? none
+    if params.get_view("arguments") is .Some(a) && !a.is_object() && !a.is_null() { return tool_reply(id, "arguments must be an object, such as {\"query\": \"json\"}.", "", true) }
+    let names: Vec<str> = []
+    for t in core.agent_tools() { names.push(t.name.clone()) }
+    if !names.contains(name) { return error_reply(200, id, ERR_PARAMS, core.unknown_name_text("tool", name, names)) }
+    let .Ok(schema) = (try std.json.Value.parse(tool_schema(name))) else { return error_reply(200, id, ERR_INTERNAL, "The input schema of $name is broken.") }
+    if core.argument_problem(args, schema) is .Some(problem) { return tool_reply(id, problem, "", true) }
+    let limit = core.json_u64(args, "limit", 15)
+    let pure_only = core.json_bool(args, "pure_only", false)
+    let cat_text = core.json_str(args, "category", "")
+    let category: Option<core.Category> = if cat_text.is_empty() { .None } else { core.Category.parse(cat_text) }
+    let wanted = core.Search {
+        category,
+        pure_only,
+        license: core.json_str(args, "license", ""),
+        min_stars: core.json_u64(args, "min_stars", 0),
+        has_release: core.json_bool(args, "has_release", false),
+        offset: core.json_u64(args, "offset", 0),
+        limit,
     }
-    let cat_opt: Option<core.Category> = match args_opt {
-        .Some(a) => {
-            let cs = core.json_str(a, "category", "")
-            if cs.is_empty() { .None } else { core.Category.parse(cs) }
-        }
-        .None => .None,
+    if !cat_text.is_empty() && category.is_none() {
+        return tool_reply(id, core.unknown_category_text(cat_text), "", true)
     }
+    let state = ix.state
 
     match name {
-        "summon_latest" => {
+        "list_new_projects" => {
             let items = core.rising_projects(state.projects, state.last_sync_epoch, limit)
-            rpc_text_tool_reply(id, core.render_rank_table(items, "Newly Unearthed & Rising Blood Projects"), false)
+            let found = core.Found { items: items.clone(), total: items.len() }
+            projects_reply(id, core.render_tool_list(found, "New and rising Blood projects"), found)
         }
-        "consult_grimoire" => {
-            let items = core.search_projects(state.projects, "", cat_opt, pure_only, limit)
-            let title = match cat_opt {
+        "list_projects" => {
+            let title = match category {
                 .Some(c) => c.title(),
-                .None => "Top-Ranked Blood Projects",
+                .None => "Top Blood projects",
             }
-            rpc_text_tool_reply(id, core.render_rank_table(items, title), false)
+            listed_reply(id, state, wanted, title)
         }
-        "summon_beloved" => {
-            rpc_text_tool_reply(id, core.render_beloved_table(core.beloved_projects(state.projects, limit)), false)
+        "list_popular_projects" => {
+            let items = core.beloved_projects(state.projects, limit)
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_u64("count", items.len())
+            w.key("projects")
+            w.begin_array()
+            for p in items { core.write_popular_project(mut w, p) }
+            w.end_array()
+            w.end_object()
+            tool_reply(id, core.render_beloved_table(items), w.finish(), false)
         }
-        "search_tome" => {
-            let q = match args_opt {
-                .Some(a) => core.json_str(a, "query", ""),
-                .None => "",
-            }
-            let items = core.search_projects(state.projects, q, cat_opt, pure_only, limit)
-            rpc_text_tool_reply(id, core.render_rank_table(items, "Search results for \"$q\""), false)
+        "search_projects" => {
+            let q = std.text.trim(core.json_str(args, "query", ""))
+            if q.is_empty() { return tool_reply(id, "query is required: one to three words for what you need, such as \"json parser\". To browse without words, use list_projects.", "", true) }
+            wanted.query = q.clone()
+            listed_reply(id, state, wanted, "Search for \"$q\"")
         }
-        "inspect_entity" => {
-            let repo = match args_opt {
-                .Some(a) => core.json_str(a, "repo", ""),
-                .None => "",
+        "get_project" => {
+            let repo = core.json_str(args, "repo", "")
+            if repo.is_empty() { return tool_reply(id, "repo is required, as owner/repo, such as {\"repo\": \"orhun/batatui\"}. Use search_projects to find one.", "", true) }
+            let .Some(p) = core.find_project(state.projects, repo) else {
+                return tool_reply(id, core.not_found_text(state.projects, repo), "", true)
             }
-            if core.find_project(state.projects, repo) is .Some(proj) {
-                rpc_text_tool_reply(id, core.render_project_detail(proj), false)
-            } else {
-                rpc_text_tool_reply(id, "Repository not found in Grimoire: $repo", true)
-            }
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.key("project")
+            core.write_project_detail(mut w, p)
+            w.end_object()
+            tool_reply(id, core.render_project_detail(p), w.finish(), false)
         }
-        "blood_share" => {
-            let fmt = match args_opt {
-                .Some(a) => core.json_str(a, "format", "text"),
-                .None => "text",
+        "compare_projects" => {
+            let asked_for: Vec<str> = []
+            for repo in core.json_str_vec(args, "repos") {
+                let one = core.repo_id(repo)
+                if !one.is_empty() { core.add_unique_str(mut asked_for, one) }
             }
-            if fmt == "json" {
-                rpc_text_tool_reply(id, core.render_grimoire_json(state), false)
-            } else {
-                rpc_text_tool_reply(id, core.render_share_report(state), false)
-            }
+            if asked_for.len() < 2 || asked_for.len() > 5 { return tool_reply(id, "repos must list 2 to 5 different projects, each as owner/repo, such as {\"repos\": [\"owner/one\", \"owner/two\"]}. You sent ${asked_for.len()}.", "", true) }
+            let missing = core.missing_projects_text(state.projects, asked_for)
+            if !missing.is_empty() { return tool_reply(id, missing, "", true) }
+            let items: Vec<core.Project> = []
+            for repo in asked_for { if core.find_project(state.projects, repo) is .Some(p) { items.push(p) } }
+            tool_reply(id, core.render_comparison(items), core.render_comparison_json(state, items), false)
         }
-        _ => rpc_error_reply(id, -32602, "Unknown tool: $name"),
+        "compare_languages" => {
+            let json = core.render_adoption_json(state)
+            let text = if core.json_str(args, "format", "text") == "json" { json.clone() } else { core.render_share_report(state) }
+            tool_reply(id, text, json, false)
+        }
+        _ => error_reply(200, id, ERR_PARAMS, core.unknown_name_text("tool", name, names)),
     }
 }
 
-/// Processes a single JSON-RPC 2.0 MCP message line. Returns `None` for notifications.
-pub fn handle_mcp_line(line: str, data_dir: str) -> Option<str> needs { std.sys.Fs } {
+priv fn write_resource(mut w: std.json.Writer, uri: str, name: str, mime: str, description: str) {
+    w.begin_object()
+    w.field_str("uri", uri)
+    w.field_str("name", name)
+    w.field_str("description", description)
+    w.field_str("mimeType", mime)
+    w.end_object()
+}
+
+priv fn resources_read(id: Option<view std.json.Value>, params: std.json.Value, ix: Index) -> McpReply {
+    let uri = core.json_str(params, "uri", "")
+    if !ix.error.is_empty() && uri != SKILL_URI { return error_reply(200, id, ERR_INTERNAL, ix.error) }
+    let (mime, text) = match uri {
+        u if u == SKILL_URI => ("text/markdown", core.render_agent_skill_md()),
+        "necronomicon://grimoire.md" => ("text/markdown", core.render_grimoire_md(ix.state)),
+        "necronomicon://blood-share.json" => ("application/json", core.render_adoption_json(ix.state)),
+        _ => return error_reply(200, id, ERR_PARAMS, "No resource at ${core.quoted(uri)}. Use $SKILL_URI, necronomicon://grimoire.md or necronomicon://blood-share.json."),
+    }
+    let w = begin_result(id)
+    w.key("contents")
+    w.begin_array()
+    w.begin_object()
+    w.field_str("uri", uri)
+    w.field_str("mimeType", mime)
+    w.field_str("text", text)
+    w.end_object()
+    w.end_array()
+    end_result(move w, .Some(TTL_INDEX_MS))
+}
+
+priv fn initialize(id: Option<view std.json.Value>, params: std.json.Value) -> McpReply {
+    let asked = core.json_str(params, "protocolVersion", "")
+    let w = begin_result(id)
+    w.field_str("protocolVersion", if asked == MCP_LEGACY_OLDER { MCP_LEGACY_OLDER } else { MCP_LEGACY })
+    write_capabilities(mut w)
+    write_server_info(mut w, "serverInfo")
+    end_result(move w, .None)
+}
+
+/// The version a request names in its `_meta`, which only the current protocol does.
+priv fn meta_version(params: std.json.Value) -> Option<str> {
+    let .Some(meta) = params.get_view("_meta") else { return .None }
+    let .Some(v) = meta.get_view(META_VERSION) else { return .None }
+    v.as_str()
+}
+
+/// `Mcp-Name` may arrive as `=?base64?...?=` when the name is not plain ASCII.
+priv fn header_matches(header: Option<str>, value: str) -> bool {
+    let .Some(h) = header else { return false }
+    if h == value { return true }
+    let raw = std.bytes.of_str(value)
+    let want = "=?base64?"
+    std.enc.push_base64(mut want, raw.view_of(), raw.len(), .Standard)
+    want.push("?=")
+    h == want
+}
+
+/// Checks the mirrored headers against the body, and gives the refusal when they disagree.
+priv fn check_headers(id: Option<view std.json.Value>, method: str, params: std.json.Value, h: McpHeaders) -> Option<McpReply> {
+    let body_version = meta_version(params)
+    if body_version is .None {
+        // An older client. It may name its version, and `initialize` settles it otherwise.
+        let .Some(v) = h.version else { return .None }
+        if v == MCP_LEGACY || v == MCP_LEGACY_OLDER || method == "initialize" { return .None }
+        if v == MCP_MODERN { return .Some(error_reply(400, id, ERR_PARAMS, "Missing $META_VERSION in _meta")) }
+        return .Some(version_error_reply(id, v))
+    }
+    if h.version != body_version { return .Some(error_reply(400, id, ERR_HEADERS, "Header mismatch: MCP-Protocol-Version does not match _meta")) }
+    if h.method != .Some(method.clone()) { return .Some(error_reply(400, id, ERR_HEADERS, "Header mismatch: Mcp-Method does not match the body")) }
+    let named = match method {
+        "tools/call" => core.json_str(params, "name", ""),
+        "resources/read" => core.json_str(params, "uri", ""),
+        _ => return .None,
+    }
+    if !header_matches(h.name, named) { return .Some(error_reply(400, id, ERR_HEADERS, "Header mismatch: Mcp-Name does not match the body")) }
+    .None
+}
+
+/// Answers one JSON-RPC message from `ix`. Gives `None` for a notification.
+/// `headers` is set for HTTP, where they must match the body.
+pub fn answer_mcp(text: str, ix: Index, headers: Option<McpHeaders>) -> Option<McpReply> {
+    let .Ok(req) = (try std.json.Value.parse(text)) else {
+        return .Some(error_reply(400, .None, ERR_PARSE, "Parse error: the message is not valid JSON."))
+    }
+    let method = core.json_str(req, "method", "")
+    if !req.is_object() || method.is_empty() { return .Some(error_reply(400, .None, ERR_INVALID_REQUEST, "Invalid request: send one JSON-RPC 2.0 object with a method, such as {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}. Batches are not supported.")) }
+    let id = req.get_view("id")
+    if id.is_none() || method.starts_with("notifications/") { return .None }
+    let none = std.json.Value.from_u64(0)
+    let params = req.get_view("params") ?? none
+
+    if headers is .Some(h) && check_headers(id, method, params, h) is .Some(refusal) { return .Some(refusal) }
+    let modern = false
+    if meta_version(params) is .Some(v) {
+        if v != MCP_MODERN { return .Some(version_error_reply(id, v)) }
+        let has_caps = match params.get_view("_meta") {
+            .Some(meta) => meta.get_view(META_CAPABILITIES).is_some(),
+            .None => false,
+        }
+        if !has_caps { return .Some(error_reply(400, id, ERR_PARAMS, "Missing $META_CAPABILITIES in _meta")) }
+        modern = true
+    }
+
+    .Some(match method {
+        "server/discover" => {
+            if !modern { return .Some(error_reply(400, id, ERR_PARAMS, "Missing $META_VERSION in _meta")) }
+            let w = begin_result(id)
+            write_versions(mut w, "supportedVersions")
+            write_capabilities(mut w)
+            end_result(move w, .Some(TTL_STATIC_MS))
+        }
+        "initialize" => initialize(id, params),
+        "ping" => end_result(begin_result(id), .None),
+        "tools/list" => tools_list(id),
+        "tools/call" => tools_call(id, params, ix),
+        "resources/list" => {
+            let w = begin_result(id)
+            w.key("resources")
+            w.begin_array()
+            write_resource(mut w, SKILL_URI, core.SKILL_NAME, "text/markdown", core.SKILL_DESCRIPTION)
+            write_resource(mut w, "necronomicon://grimoire.md", "GRIMOIRE.md", "text/markdown", "The whole index as one ranked document.")
+            write_resource(mut w, "necronomicon://blood-share.json", "blood-share.json", "application/json", "Blood next to other languages on GitHub.")
+            w.end_array()
+            end_result(move w, .Some(TTL_STATIC_MS))
+        }
+        "resources/read" => resources_read(id, params, ix),
+        "skills/list" => skills_list(id),
+        "skills/get" => skills_get(id, params),
+        _ => error_reply(if modern { 404 } else { 200 }, id, ERR_NO_METHOD, core.unknown_name_text("method", method, known_methods())),
+    })
+}
+
+/// Answers one line of the stdio transport, reloading the index first when it is due.
+pub fn handle_mcp_line(line: str, mut ix: Index, now_epoch: i64) -> Option<str> needs { std.sys.Fs, http.Client } {
     let trimmed = std.text.trim(line)
     if trimmed.is_empty() { return .None }
-    let parsed = try std.json.Value.parse(trimmed)
-    let .Ok(req) = parsed else {
-        return .Some(rpc_error_reply(.None, -32700, "Parse error"))
-    }
-    let id = req.get_view("id")
-    let method = core.json_str(req, "method", "")
-    let params = req.get_view("params")
-
-    // Notifications carry no `id`
-    if id.is_none() || method.starts_with("notifications/") {
-        return .None
-    }
-
-    match method {
-        "initialize" => {
-            let w = std.json.Writer.new()
-            w.begin_object()
-            w.field_str("jsonrpc", "2.0")
-            write_id(mut w, id)
-            w.key("result")
-            w.begin_object()
-            w.field_str("protocolVersion", MCP_PROTOCOL_VERSION)
-            w.key("capabilities")
-            w.begin_object()
-            w.key("tools")
-            w.begin_object()
-            w.end_object()
-            w.key("resources")
-            w.begin_object()
-            w.end_object()
-            w.end_object()
-            w.key("serverInfo")
-            w.begin_object()
-            w.field_str("name", "necronomicon")
-            w.field_str("version", core.VERSION)
-            w.end_object()
-            w.field_str("instructions", "Query the Necronomicon Blood ecosystem grimoire (daemons, spells, charms, gates, relics, tomes) and Blood-vs-regular-languages GitHub adoption metrics. ${core.UNTRUSTED_TEXT_NOTICE}")
-            w.end_object()
-            w.end_object()
-            .Some(w.finish())
-        }
-        "ping" => {
-            let w = std.json.Writer.new()
-            w.begin_object()
-            w.field_str("jsonrpc", "2.0")
-            write_id(mut w, id)
-            w.key("result")
-            w.begin_object()
-            w.end_object()
-            w.end_object()
-            .Some(w.finish())
-        }
-        "tools/list" => {
-            let w = std.json.Writer.new()
-            w.begin_object()
-            w.field_str("jsonrpc", "2.0")
-            write_id(mut w, id)
-            w.key("result")
-            w.begin_object()
-            w.key("tools")
-            w.begin_array()
-            write_tool_def(mut w, "summon_latest", "Return newly unearthed and rising Blood projects.", r#"{"type":"object","properties":{"limit":{"type":"integer"}}}"#)
-            write_tool_def(mut w, "consult_grimoire", "Return top-ranked Blood projects overall or by Necronomicon chapter.", r#"{"type":"object","properties":{"category":{"type":"string","enum":["daemons","spells","charms","gates","relics","tomes"]},"pure_only":{"type":"boolean"},"limit":{"type":"integer"}}}"#)
-            write_tool_def(mut w, "summon_beloved", "Return the most loved Blood projects with their look, motion, and preview image.", r#"{"type":"object","properties":{"limit":{"type":"integer"}}}"#)
-            write_tool_def(mut w, "search_tome", "Search tracked Blood projects by name, description, or topic.", r#"{"type":"object","required":["query"],"properties":{"query":{"type":"string"},"category":{"type":"string"},"pure_only":{"type":"boolean"},"limit":{"type":"integer"}}}"#)
-            write_tool_def(mut w, "inspect_entity", "Inspect a single owner/repo dossier with Blood purity and Discord mentions.", r#"{"type":"object","required":["repo"],"properties":{"repo":{"type":"string"}}}"#)
-            write_tool_def(mut w, "blood_share", "Report GitHub Blood vs regular languages adoption and catalog purity breakdown.", r#"{"type":"object","properties":{"format":{"type":"string","enum":["text","json"]}}}"#)
-            w.end_array()
-            w.end_object()
-            w.end_object()
-            .Some(w.finish())
-        }
-        "tools/call" => .Some(handle_tools_call(id, params, data_dir)),
-        "resources/list" => {
-            let w = std.json.Writer.new()
-            w.begin_object()
-            w.field_str("jsonrpc", "2.0")
-            write_id(mut w, id)
-            w.key("result")
-            w.begin_object()
-            w.key("resources")
-            w.begin_array()
-            w.begin_object()
-            w.field_str("uri", "necronomicon://grimoire.md")
-            w.field_str("name", "GRIMOIRE.md")
-            w.field_str("mimeType", "text/markdown")
-            w.end_object()
-            w.begin_object()
-            w.field_str("uri", "necronomicon://blood-share.json")
-            w.field_str("name", "blood-share.json")
-            w.field_str("mimeType", "application/json")
-            w.end_object()
-            w.end_array()
-            w.end_object()
-            w.end_object()
-            .Some(w.finish())
-        }
-        "resources/read" => {
-            let uri = match params {
-                .Some(p) => core.json_str(p, "uri", ""),
-                .None => "",
-            }
-            let state = try { load_state(data_dir)? } catch {
-                e => return .Some(rpc_error_reply(id, -32000, e.message))
-            }
-            let (mime, text) = if uri == "necronomicon://grimoire.md" {
-                ("text/markdown", core.render_grimoire_md(state))
-            } else if uri == "necronomicon://blood-share.json" {
-                ("application/json", core.render_grimoire_json(state))
-            } else {
-                return .Some(rpc_error_reply(id, -32002, "Unknown resource URI: $uri"))
-            }
-            let w = std.json.Writer.new()
-            w.begin_object()
-            w.field_str("jsonrpc", "2.0")
-            write_id(mut w, id)
-            w.key("result")
-            w.begin_object()
-            w.key("contents")
-            w.begin_array()
-            w.begin_object()
-            w.field_str("uri", uri)
-            w.field_str("mimeType", mime)
-            w.field_str("text", text)
-            w.end_object()
-            w.end_array()
-            w.end_object()
-            w.end_object()
-            .Some(w.finish())
-        }
-        _ => .Some(rpc_error_reply(id, -32601, "Method not found: $method")),
-    }
+    if trimmed.contains("tools/call") || trimmed.contains("resources/read") { ix.refresh(now_epoch) }
+    let .Some(reply) = answer_mcp(trimmed, ix, .None) else { return .None }
+    .Some(reply.body)
 }
 
-/// Runs the stdio MCP JSON-RPC 2.0 server loop until EOF.
-pub fn run_mcp_stdio(data_dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+/// Runs the stdio MCP server until EOF.
+pub fn run_mcp_stdio(mut ix: Index) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
     let reader = std.io.StdinLineReader.new(std.io.Options.default())
     loop {
         let next = try {
@@ -298,7 +526,8 @@ pub fn run_mcp_stdio(data_dir: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             }
         }
         let .Some(line) = next else { return 0 }
-        if handle_mcp_line(line, data_dir) is .Some(reply) {
+        let (now_epoch, _) = now_epoch_and_iso()
+        if handle_mcp_line(line, mut ix, now_epoch) is .Some(reply) {
             try {
                 std.sys.Stdio.write_out(std.bytes.of_str("$reply\n").view_of())?
             } catch {

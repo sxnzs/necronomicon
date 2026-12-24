@@ -23,7 +23,7 @@ test "store round-trips state and exports agent bundle in MemFs" {
 }
 
 test "mcp server handles initialize, tools/list, and tools/call" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let state = core.GrimoireState {
             last_sync_epoch: 100,
             last_sync_at: "2026-12-23T18:00:00Z",
@@ -36,19 +36,46 @@ test "mcp server handles initialize, tools/list, and tools/call" {
         state.projects.push(p)
         core.rank_projects(mut state.projects, 100)
         save_state("/necro", state)?
+        let ix = Index { data_dir: "/necro" }
 
-        let init_rep = handle_mcp_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#, "/necro")
+        let init_rep = handle_mcp_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#, mut ix, 100)
         assert init_rep.is_some()
         assert (init_rep ?? "").contains("necronomicon")
 
-        let list_rep = handle_mcp_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, "/necro")
-        assert (list_rep ?? "").contains("summon_latest")
-        assert (list_rep ?? "").contains("blood_share")
+        let list_rep = handle_mcp_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, mut ix, 100)
+        assert (list_rep ?? "").contains("list_new_projects")
+        assert (list_rep ?? "").contains("compare_languages")
 
-        let call_rep = handle_mcp_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"consult_grimoire","arguments":{"category":"daemons"}}}"#, "/necro")
+        assert !(list_rep ?? "").contains("summon_latest")
+        let call_rep = handle_mcp_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_projects","arguments":{"category":"daemons"}}}"#, mut ix, 100)
+        let old_rep = handle_mcp_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"consult_grimoire","arguments":{"category":"daemons"}}}"#, mut ix, 100)
+        assert old_rep == call_rep
         assert (call_rep ?? "").contains("sxnzs/bloodborne")
 
-        let note_rep = handle_mcp_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "/necro")
+        let note_rep = handle_mcp_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, mut ix, 100)
         assert note_rep.is_none()
+    }
+}
+
+test "site export writes the API without private Discord text" {
+    provide { std.sys.MemFs } {
+        let p = core.Project.candidate("Orhun", "Codec", "manual", 100)
+        p.description = "Parser library"
+        p.last_synced_epoch = 100
+        p.discord_mentions.push(core.DiscordMention { message_id: "1", channel_id: "2", author: "secret-author", timestamp: "", excerpt: "secret-words", url: "" })
+        let state = core.GrimoireState { last_sync_epoch: 100, last_sync_at: "2026-12-23T18:00:00Z" }
+        state.projects.push(p)
+        core.rank_projects(mut state.projects, 100)
+        export_site("/site", state)?
+        let openapi: Option<str> = try std.sys.Fs.read_text("/site/openapi.json")
+        assert openapi.is_some() == core.API_IS_PUBLIC
+        assert std.sys.Fs.read_text("/site/404.html")?.contains("/api/v1/words/json.json") == core.API_IS_PUBLIC
+        assert !std.sys.Fs.read_text("/site/grimoire.json")?.contains("secret-")
+        export_api("/site", core.public_state(state))?
+        assert std.sys.Fs.read_text("/site/openapi.json")?.contains("3.2.1")
+        assert std.sys.Fs.read_text("/site/api/index.html")?.contains("--remote")
+        assert std.sys.Fs.read_text("/site/api/v1/libraries.json")?.contains("orhun/codec")
+        assert std.sys.Fs.read_text("/site/api/v1/words/parser.json")?.contains("orhun/codec")
+        assert !std.sys.Fs.read_text("/site/api/v1/projects/orhun/codec.json")?.contains("secret-")
     }
 }

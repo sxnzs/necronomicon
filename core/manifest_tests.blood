@@ -1,0 +1,25 @@
+namespace core
+
+test "a manifest gives its own name, not a dependency's" {
+    let text = r#"/// name: "comment"
+Package {
+    deps: [
+        Dep { name: "http", source: .Blood }
+    ]
+    name: "uv" // the "real" one
+    entry: "uv.main"
+}"#
+    let .Some(m) = read_manifest(text) else { assert false; return }
+    assert m.name == "uv"
+    assert m.runs
+    let .Some(plain) = read_manifest(r#"Package { name: "url.parse" version: "1.0" }"#) else { assert false; return }
+    assert plain.name == "url.parse" && !plain.runs
+}
+
+test "unusable manifests are refused" {
+    for bad in ["", "404: Not Found", "Package { name: \"open", "}}}", "Package { version: \"1\" }", "Package { name: \"x; rm -rf ~\" }"] {
+        assert read_manifest(bad).is_none()
+    }
+    for bad in ["a-b", "A", ".a", "a.", "a..b", "1a", "$$(id)", "a b"] { assert !is_package_name(bad) }
+    assert is_package_name("s2_sdk") && is_package_name("tls.io")
+}

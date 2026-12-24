@@ -10,7 +10,7 @@ test "classifies projects into necronomicon chapters" {
     p_tui.description = "Terminal UI library for Blood"
     p_tui.topics = ["tui", "terminal"]
     let (c2, _) = classify_project(p_tui)
-    assert c2 == .Gates
+    assert c2 == .Charms
 
     let p_lib = Project.candidate("dev", "my-codec", "manual", 0)
     p_lib.description = "Fast JSON parser and crypto auth SDK"
@@ -36,6 +36,38 @@ test "classifies projects into necronomicon chapters" {
     p_soup.description = "Beautiful Soup for the Blood language: parse HTML"
     let (c7, _) = classify_project(p_soup)
     assert c7 == .Charms
+}
+
+test "what a project says it is beats what it is about" {
+    let cases: Vec<(str, str, Category)> = [
+        ("batatui", "A Blood library for cooking up terminal user interfaces", .Charms),
+        ("mongo.blood", "A MongoDB client for Blood Lang.", .Charms),
+        ("blood-bitset", "A growable bitset for Blood, ported from bits-and-blooms/bitset", .Charms),
+        ("petal", "A fast, exact disk-space explorer for macOS with a live sunburst chart.", .Spells),
+        ("blood-messages", "The iMessage app rebuilt in Blood Lang", .Gates),
+        ("marrow", "A standalone Minecraft mod loader with built-in headless testing.", .Relics),
+        ("uq", "An extremely fast command line processor for YAML, JSON, XML, TOML", .Spells),
+        ("computer-use", "Let AI agents use your Mac. MCP server, CLI, C library and Blood package.", .Daemons),
+    ]
+    for (name, description, want) in cases {
+        let p = Project.candidate("dev", name, "manual", 0)
+        p.description = description.clone()
+        let (got, _) = classify_project(p)
+        assert got == want
+    }
+}
+
+test "without telling words, only a package with no program is a library" {
+    let p = Project.candidate("dev", "thing", "manual", 0)
+    p.has_package_blood = true
+    let (unknown, _) = classify_project(p)
+    assert unknown == .Spells
+    p.package_name = "thing"
+    let (library, _) = classify_project(p)
+    assert library == .Charms
+    p.package_runs = true
+    let (program, _) = classify_project(p)
+    assert program == .Spells
 }
 
 test "keywords match whole words, not fragments of other words" {

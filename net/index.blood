@@ -1,0 +1,22 @@
+// Downloads the published index, so agents can query it without running a sync.
+namespace net
+
+/// The index passes a megabyte and grows, so allow well above pkg/http's 8 MiB.
+const MAX_INDEX_BYTES: u64 = 33_554_432
+
+/// Fetches the published `grimoire.json` at `url`.
+pub fn fetch_index(url: str) -> core.GrimoireState needs { http.Client } fails { NetError } {
+    let req = try {
+        http.ClientRequest.get(url).with_header("Accept", "application/json")?.with_header("Accept-Encoding", "identity")?
+    } catch {
+        _ => fail .Http { message: "Invalid header building the index request" }
+    }
+    let resp = try { http.Client.execute(req.with_max_response_bytes(MAX_INDEX_BYTES))? } catch {
+        err => fail .Http { message: "Could not download the index: ${err.describe()}" }
+    }
+    if resp.status != 200 { fail .Http { message: "The index at $url answered with status ${resp.status}" } }
+    let .Some(state) = core.decode_grimoire_json(std.text.from_utf8_lossy(resp.body.view_of())) else {
+        fail .Parse { message: "The index at $url is not a Necronomicon index" }
+    }
+    state
+}
