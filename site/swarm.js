@@ -1,86 +1,9 @@
 // The swarm: one insect per project, read from the page, settling above its chapter.
 import { createScene, lancet } from "./scene.js";
 
-// A field of one million specks, split between languages in proportion to their repositories.
-// Drawn a slice at a time, so it never holds up a frame.
-async function growField(field) {
-  const breath = () => new Promise((go) => (window.requestIdleCallback ?? setTimeout)(go));
-  const canvas = field.querySelector("canvas"), ctx = canvas.getContext("2d");
-  const W = canvas.width, H = canvas.height, total = W * H;
-  const langs = [...document.querySelectorAll("tr[data-language]")].map((r) => ({ name: r.dataset.language, count: Number(r.dataset.count) }));
-  const sum = langs.reduce((n, l) => n + l.count, 0);
-  const image = ctx.createImageData(W, H), px = new Uint32Array(image.data.buffer);
-  const ink = (r, g, b) => (255 << 24) | (b << 16) | (g << 8) | r;
-  let i = 0, upTo = 0;
-  for (const [n, l] of langs.entries()) {
-    const from = i;
-    upTo += l.count;
-    const end = n === langs.length - 1 ? total : Math.round((upTo / sum) * total);
-    const base = n % 2 ? [150, 92, 88] : [214, 176, 158];
-    const shades = Array.from({ length: 64 }, (_, k) => { const dim = 0.35 + (k / 63) * 0.65; return ink(...base.map((v) => Math.round(v * dim))); });
-    while (i < end) {
-      for (const stop = Math.min(end, i + 50_000); i < stop; i++) px[i] = shades[(Math.random() * 64) | 0];
-      await breath();
-    }
-    if (((end - from) / total) * canvas.clientHeight > 34) {
-      const tag = document.createElement("span");
-      tag.textContent = l.name;
-      tag.style.top = `calc(${(from / total) * 100}% + 0.5rem)`;
-      field.append(tag);
-    }
-  }
-  const bx = Math.round(W * 0.62), by = Math.round(H * 0.3), blood = Math.max(1, Math.round(Number(field.dataset.ppm)));
-  for (let k = 0; k < blood; k++) px[by * W + bx + k] = ink(255, 40, 70);
-  ctx.putImageData(image, 0, 0);
-  const lens = document.createElement("canvas");
-  lens.className = "lens";
-  lens.width = lens.height = 21;
-  lens.getContext("2d").drawImage(canvas, bx - 10, by - 10, 21, 21, 0, 0, 21, 21);
-  lens.style.left = (bx / W) * 100 + "%";
-  lens.style.top = (by / H) * 100 + "%";
-  const name = document.createElement("span");
-  name.className = "lens-name";
-  name.textContent = "Blood, magnified";
-  field.append(lens, name);
-}
-const field = document.querySelector(".field");
-if (field) {
-  field.hidden = false;
-  new IntersectionObserver(([e], seen) => { if (e.isIntersecting) { seen.disconnect(); growField(field); } }, { rootMargin: "1200px" }).observe(field);
-}
-
 const rows = [...document.querySelectorAll(".tile")];
 
-// A picture its project has since deleted gives way to the project's insect.
-for (const img of document.querySelectorAll(".picture img")) {
-  const replace = () => {
-    const tile = img.closest(".tile");
-    if (!tile) { img.closest(".plate")?.remove(); return; }
-    const box = document.createElement("span");
-    box.className = "picture";
-    box.append(tile.querySelector(".specimen"));
-    img.closest(".picture").replaceWith(box);
-  };
-  if (img.complete && img.currentSrc && !img.naturalWidth) replace(); else img.addEventListener("error", replace);
-}
-
-// Search
-const box = document.getElementById("q");
-box.parentElement.hidden = false;
-const none = document.getElementById("no-match");
-box.addEventListener("input", () => {
-  const words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
-  let shown = 0;
-  for (const r of rows) {
-    const text = (r.textContent + " " + r.dataset.name + " " + r.dataset.style).toLowerCase();
-    r.hidden = !words.every((w) => text.includes(w));
-    if (!r.hidden) shown++;
-  }
-  for (const c of document.querySelectorAll(".chapter")) c.hidden = words.length > 0 && !c.querySelector(".tile:not([hidden])");
-  none.hidden = shown > 0;
-});
-
-// Every tile is laid out once at full size before the ones out of view may be skipped, so chapter links land where they should.
+// The shelves are laid out once at full size before they may be skipped, so chapter links land where they should.
 let settling = 0, settledWidth = 0;
 function settle() {
   if (innerWidth === settledWidth) return;
@@ -246,7 +169,9 @@ if (scene) {
       label.textContent = b.name + (b.love ? `, ${b.love} ${b.love === 1 ? "star" : "stars"}` : "");
       label.className = "swarm-label " + b.chapter;
       const picture = b.tile.querySelector(".picture").cloneNode(true);
-      picture.querySelector("img")?.removeAttribute("loading");
+      const img = picture.querySelector("img");
+      // GitHub limits covers, so passing over an insect shows only one that is already here.
+      if (picture.matches(".cover:not(.in)")) img.remove(); else img.removeAttribute("loading");
       label.append(picture);
     }
     const x = Math.max(8, Math.min(hero.clientWidth - label.offsetWidth - 8, b.x + 14));

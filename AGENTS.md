@@ -13,8 +13,10 @@
 - `app/serve.blood` answers only from `core.public_state`, never from raw local state.
 - `render_agent_skill_md` in `core/export.blood` is the skill agents get from the website, `get_skill` and `skill://necronomicon/SKILL.md`. `core/tools.blood` holds every MCP tool's name, title and wording, for the server, that skill and the API page. When how to use a tool changes, change the skill's steps too. Keep index data out of it, so its digest stays stable.
 - Never log or embed API tokens in errors or outputs.
+- On the front page, `library.js` runs the search and the three views, `search.js` ranks what it finds, `pages.js` turns the pages of cards, `card.js` shows the GitHub cover beside a book, and `wall.js` slides the most loved pictures. `cover_url` in `core/site.blood` and `coverOf` in `card.js` must build the same address.
 - Verify with:
   - `blood check`
   - `blood test`
   - `blood lint`
   - `blood build app.main -o out/necronomicon`
+  - `node --test tests/*.test.mjs` (the website's search)

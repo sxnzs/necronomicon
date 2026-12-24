@@ -44,6 +44,7 @@ jobs:
           blood check
           blood test
           blood build app.main --release -o out/necronomicon
+          node --test tests/*.test.mjs
 
       # The catalog carries over between runs, so star changes and new projects add up.
       - name: Restore the catalog

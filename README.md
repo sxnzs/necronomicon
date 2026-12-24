@@ -140,9 +140,19 @@ cp -r site _site && ./out/necronomicon site --out _site
 
 Each sync adds and refreshes up to `--limit` repositories (default 25), so the catalog fills in over several runs. Raise the limit to load more at once.
 
+## The Website
+
+One search covers every project's name, owner, description and tags, and forgives small typos. It has three views:
+
+- **Library**: a bookcase, where the most loved projects have the tallest books. Hover a book, or walk the shelves with the arrow keys, for its GitHub cover.
+- **Chapters**: cards with pictures, eight to a page.
+- **List**: one line per project, fourteen to a page.
+
+The address keeps the search, view and page, so you can share it: `?view=list&q=json&sort=new`. Press `/` to jump to the search box.
+
 ## Reading the Numbers
 
-- **Blood vs. regular languages** compares repositories tagged `topic:blood-lang` with GitHub's per-language repository counts. Untagged Blood projects are missed, so it undercounts Blood. It is a trend line, not an exact share of GitHub.
+- **Blood vs. regular languages** compares repositories tagged `topic:blood-lang` with GitHub's per-language repository counts. Untagged Blood projects are missed, so it undercounts Blood. It is a trend line, not an exact share of GitHub. On the website, the Blood vial shows the number of projects in this index instead, on the same scale as the others.
 - **The website** finds repos tagged `blood-lang`, the ones listed in `seeds.txt`, and whatever GitHub code search returns in its hosted run, which varies. Repos that only code search found must be at least 40% Blood.
 - **Blood %** is `.blood` bytes against the bytes GitHub Linguist counts for other languages in the same repository.
 - **Chapters** are assigned by keyword from the name, description and topics, so some projects land in an odd one.

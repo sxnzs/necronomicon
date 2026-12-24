@@ -41,6 +41,20 @@ test "site escapes third-party text and ranks by love" {
     assert !html.contains("private words")
 }
 
+test "site gives the search each full description, escaped" {
+    let p = Project.candidate("a", "wordy", "manual", 1)
+    p.stars = 7
+    p.pushed_at = "2026-12-20T10:00:00Z"
+    p.description = "${"long ".repeat(40)}\"><b>tail"
+    let state = GrimoireState { projects: [p] }
+    let html = render_site_html(state)
+    assert html.contains(" data-about=\"long ") && html.contains("&quot;&gt;&lt;b&gt;tail\">")
+    assert html.contains("data-name=\"a/wordy\"><a href")
+    assert html.contains("name=\"chapter\" value=\"tomes\"")
+    assert html.contains("https://opengraph.githubassets.com;")
+    assert html.contains(" data-stars=\"7\" data-pushed=\"2026-12-20T10:00:00Z\"")
+}
+
 test "a mostly foreign repository found by code search does not count as beloved" {
     let big = Project.candidate("big", "app", "github-code", 1)
     big.stars = 11_000
@@ -62,4 +76,26 @@ test "specimens are stable, differ by name, and stay on the canvas" {
         let svg = specimen_svg("owner/project-$i")
         assert !svg.contains("M-") && !svg.contains("M32 ") && !svg.contains("M33 ")
     }
+}
+
+test "vials are filled to scale, and Blood's fills with the index" {
+    let langs: Vec<LanguageCensusEntry> = [
+        LanguageCensusEntry { language: "Half", repo_count: 500_000 },
+        LanguageCensusEntry { language: "<b>Full", repo_count: 1_000_000 },
+    ]
+    let state = GrimoireState { projects: [Project.candidate("a", "one", "manual", 1), Project.candidate("a", "two", "manual", 1)] }
+    state.latest_share = .Some(compute_share_snapshot([], 198, 0, 0, langs, 1_700_000_000, "", false, ""))
+    let html = render_site_html(state)
+    assert html.contains("cy=\"62.0\"") && html.contains("cy=\"121.5\"")
+    assert html.contains("&lt;b&gt;Full") && !html.contains("<b><b>Full")
+    let full = std.text.find(html, "Full")?
+    let ours = std.text.find(html, "class=\"ours\"")?
+    let half = std.text.find(html, ">Half<")?
+    assert full < ours && ours < half
+    // Blood counts the projects in the index, not the repositories GitHub has tagged.
+    assert html.contains("<b>Blood</b> <span class=\"count\">2</span>") && !html.contains("198")
+    // Two projects against a million only wet the glass. The vial fills as the index grows.
+    assert html.contains("cy=\"179.0\"")
+    state.latest_share = .Some(compute_share_snapshot([], 198, 0, 0, [LanguageCensusEntry { language: "Small", repo_count: 4 }], 1_700_000_000, "", false, ""))
+    assert render_site_html(state).contains("cy=\"121.5\"")
 }

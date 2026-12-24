@@ -16,6 +16,8 @@
 body, .chapter, .plate { --quiet: color-mix(in srgb, var(--bone) 76%, var(--ground)); }
 
 * { box-sizing: border-box; }
+/* The page stops at its ends instead of bouncing past them and showing the bare ground. */
+html { overscroll-behavior: none; }
 
 body { margin: 0; background: var(--night); color: var(--bone); font: 1.1875rem/1.5 Alegreya, Georgia, serif; font-variant-numeric: lining-nums; }
 a { color: inherit; text-decoration-color: var(--quiet); text-decoration-thickness: 1px; text-underline-offset: 0.18em; }
@@ -31,6 +33,17 @@ h3 { margin: 0; line-height: 1.2; }
 .intro { max-width: 36em; margin: 0.6rem 0 0; font-size: 1.25rem; }
 .intro a { color: var(--bone); }
 
+/* Buttons are cut from the same pixels as the headings: four shadows make an edge with notched corners. */
+.button { --edge: #8d6d74; display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; margin: 2px; padding: 0 1.1rem; font: inherit; line-height: 1.2; color: var(--bone); background: var(--clot); border: 0; box-shadow: 0 -2px var(--edge), 0 2px var(--edge), -2px 0 var(--edge), 2px 0 var(--edge); text-decoration: none; cursor: pointer; }
+.button:hover { --edge: var(--tallow); color: var(--tallow); }
+.button:active { translate: 0 2px; }
+.button.main { --edge: var(--tallow); font-weight: 700; color: var(--night); background: var(--tallow); }
+.button.main:hover { --edge: #ffd899; background: #ffd899; }
+.button.small { min-height: 2.1rem; padding: 0 0.85rem; font-size: 1.0625rem; }
+.button:disabled { opacity: 0.65; cursor: progress; }
+.doors { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 1.5rem 0 0; }
+@media (forced-colors: active) { .button { border: 1px solid; } }
+
 /* Hero: the swarm fills it and settles above the chapter links. */
 .hero { position: relative; min-height: 100svh; display: flex; flex-direction: column; justify-content: space-between; padding: clamp(1.25rem, 4vh, 3rem) var(--gutter) 1.75rem; overflow: hidden; }
 #swarm { position: absolute; inset: 0; width: 100%; height: 100%; background: var(--night); }
@@ -42,7 +55,8 @@ h3 { margin: 0; line-height: 1.2; }
 h1 { font-size: clamp(4rem, 17vw, 16rem); margin-left: -0.03em; line-height: 0.82; }
 h1, .lead, .synced { text-shadow: 0 2px 0 var(--night), 0 0 1.2rem var(--night), 0 0 0.4rem var(--night); }
 .lead { font-size: clamp(1.25rem, 2vw, 1.625rem); line-height: 1.35; max-width: 27em; margin: 1.25rem 0 0; }
-.synced { margin: 0.5rem 0 0; }
+.synced { margin: 0.5rem 0 0.75rem; }
+.hero > .doors { position: absolute; z-index: 1; top: 0.9rem; right: var(--gutter); margin: 0; }
 .chapters { position: relative; display: grid; grid-template-columns: repeat(6, 1fr); gap: 1.25rem; pointer-events: none; }
 .chapters a { pointer-events: auto; text-decoration: none; line-height: 1.2; }
 .chapters a:hover b { text-decoration: underline; text-decoration-color: var(--tallow); }
@@ -63,17 +77,18 @@ h1, .lead, .synced { text-shadow: 0 2px 0 var(--night), 0 0 1.2rem var(--night),
 .relics { --ground: #2e1607; --hue: #f08f45; }
 .tomes { --ground: #25200b; --hue: #dcc25c; }
 
-.picture { display: block; aspect-ratio: 16 / 10; overflow: hidden; background: #0006; }
-.picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.whole { padding: 6%; }
-.whole img { object-fit: contain; object-position: center; }
-/* An insect without a photograph hangs in a lit chapel window. */
-span.picture { background: radial-gradient(circle at 50% 65%, color-mix(in srgb, var(--hue) 45%, transparent), color-mix(in srgb, var(--hue) 9%, transparent) 70%); mask: url(arch.svg) center / 100% 100% no-repeat; }
-span.picture .specimen { padding: 14% 8% 6%; }
-picture.picture { box-shadow: 0 0 0 1px var(--iron), 0 1.1rem 1.8rem -0.9rem #000c; }
-.tile .picture > * { transition: transform 0.35s cubic-bezier(0.2, 0.7, 0.2, 1); }
-.tile a:hover .picture > *, .tile a:focus-visible .picture > * { transform: scale(1.045); }
-a:hover picture.picture, a:focus-visible picture.picture { box-shadow: 0 0 0 1px var(--tallow), 0 0 3.5rem -0.5rem #ffb04d99; }
+.picture { position: relative; display: block; aspect-ratio: 2; overflow: hidden; background: radial-gradient(circle at 50% 65%, color-mix(in srgb, var(--hue) 40%, #0d0608), #0d0608 75%); }
+.picture img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.whole img { padding: 5%; object-fit: contain; }
+/* Bright enough behind a clear logo that black ink shows as well as white. */
+.tile .whole.in { background: radial-gradient(circle at 50% 50%, color-mix(in oklab, var(--hue) 62%, #0d0608), color-mix(in oklab, var(--hue) 22%, #0d0608) 85%); }
+.picture.in .specimen { visibility: hidden; }
+/* GitHub draws its covers in black on white. Here they are ink on old parchment. */
+.cover.in { background: radial-gradient(120% 130% at 50% 40%, #0000 45%, #4a220f99), #d9c096; }
+.cover img { mix-blend-mode: multiply; filter: contrast(1.05); }
+/* A cover arrives in pieces. The insect stays until it is whole. */
+.paged .cover img { opacity: 0; }
+.paged .cover.in img { opacity: 1; }
 .specimen { display: block; width: 100%; height: 100%; padding: 8%; }
 .specimen .a { fill: var(--bone); }
 .specimen .b { fill: var(--hue); }
@@ -82,108 +97,427 @@ a:hover picture.picture, a:focus-visible picture.picture { box-shadow: 0 0 0 1px
 a:hover .wings, a:focus-visible .wings { animation: flap 0.22s steps(2, jump-none) infinite alternate; }
 @keyframes flap { to { transform: scaleX(0.55); } }
 
-/* Plates: the first is the largest, then the grid alternates wide and narrow. */
-#beloved { padding: clamp(3.5rem, 8vw, 7rem) var(--gutter); background: radial-gradient(70rem 40rem at 78% 4rem, #4a0f1a66, #0000), radial-gradient(50rem 60rem at 8% 60%, #2a0d2455, #0000); }
-.plates { list-style: none; margin: 2.5rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(12, 1fr); gap: clamp(2.5rem, 5vw, 4.5rem) clamp(1.25rem, 3vw, 2.75rem); }
-.plate { grid-column: span 5; }
-.plate:first-child { grid-column: 1 / -1; }
-.plate:nth-child(4n + 2), .plate:nth-child(4n + 5) { grid-column: span 7; }
-.plate:last-child:nth-child(even) { grid-column: 1 / -1; }
-.plate .picture { aspect-ratio: auto; border: 1px solid #000; outline: 1px solid #7a4f58; outline-offset: 7px; margin: 8px; box-shadow: 0 0 0 7px #1c1218, 0 0 0 8px #0a0609, 0 2.2rem 3.5rem -1rem #000; }
-.plate a:hover .picture, .plate a:focus-visible .picture { outline-color: var(--tallow); box-shadow: 0 0 0 7px #241319, 0 0 0 8px #0a0609, 0 0 5rem -0.6rem #ffb04d80; }
-.plate .picture img { aspect-ratio: auto 16 / 10; height: auto; max-height: 85vh; object-fit: contain; }
-.plate p { margin: 0.3rem 0 0; max-width: 34em; }
-.plate a, .tile a { text-decoration: none; }
-.plate a:hover h3, .tile a:hover b { text-decoration: underline; text-decoration-color: var(--tallow); }
-.plate h3 { font: 400 clamp(2rem, 3.4vw, 3rem)/1 "Jacquard 24", serif; margin-top: 0.8rem; overflow-wrap: anywhere; }
-dl { margin: 0.5rem 0 0; }
-dl div { display: flex; gap: 0.6rem; }
-dt { color: var(--quiet); min-width: 3.5rem; }
-dd { margin: 0; }
+/* The most loved: a gallery wall that fills one screen, its frames hung on chains from an iron rail. Every six make a bento five columns wide and two rows tall, and the wall slides sideways to the next six. Most previews are twice as wide as tall, so a frame is half its width plus its nameplate. */
+#beloved { --gap: 1.125rem; --hang: 2.6rem; --frame: 14px; padding: clamp(1.75rem, 5vh, 4rem) 0 clamp(1.25rem, 3vh, 2.5rem); background: linear-gradient(#0d0910, #0000 12% 88%, #0d0910), radial-gradient(60rem 26rem at 24% 48%, #ff8a3d1f, #0000), radial-gradient(50rem 24rem at 80% 46%, #ff8a3d1a, #0000), url(damask.svg) 50% 0 / 7.5rem 10rem, #1a0810; }
+#beloved h2 { margin-left: var(--gutter); margin-right: var(--gutter); }
+.ways { display: flex; justify-content: center; gap: 0.95rem; margin: 0.6rem 0 0; }
+.enter, .turn { color: var(--bone); border: 1px solid #a67c3d; outline: 1px solid #a67c3d55; outline-offset: 3px; background: linear-gradient(#ffffff1a, #0000 3px 70%, #000b), url(grain.png) 0 0 / 64rem 5rem, #2a1014; box-shadow: 0 0.6rem 1.2rem -0.4rem #000; cursor: pointer; }
+.enter { padding: 0.55rem 1.3rem; font-size: 1.25rem; line-height: 1.4; text-decoration: none; }
+.enter::after { content: ""; display: inline-block; width: 0.5rem; height: 0.5rem; margin: 0 0 0.2rem 0.8rem; border: solid var(--tallow); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.turn { width: 3rem; padding: 0; font: inherit; }
+.turn::before { content: ""; display: inline-block; width: 0.6rem; height: 0.6rem; border: solid var(--tallow); border-width: 2px 2px 0 0; transform: translateX(-15%) rotate(45deg); }
+.turn[value="-1"]::before { transform: translateX(15%) rotate(-135deg); }
+.enter:hover, .turn:hover:enabled { border-color: var(--tallow); background-color: #4a121b; }
+.enter:focus-visible, .turn:focus-visible { outline: 3px solid var(--tallow); }
+.turn:disabled { opacity: 0.4; cursor: default; }
+.plates { --column: calc((100vw - 2 * var(--gutter) - 4 * var(--gap)) / 5); --plaque: 5.4rem; list-style: none; height: min(var(--column) + 2 * var(--plaque) + var(--gap) + var(--hang) + 1.2rem, 100svh - 15.25rem); min-height: 23rem; margin: 1rem 0 0; padding: var(--hang) var(--gutter) 1.2rem; display: grid; grid-auto-flow: column dense; grid-template-rows: repeat(2, minmax(0, 1fr)); grid-auto-columns: var(--column); gap: var(--gap); overflow: auto hidden; scroll-snap-type: x mandatory; scroll-padding: 0 var(--gutter); scrollbar-width: none; background: url(rod.svg) 0 0.3rem / 1.5rem 0.75rem repeat-x; }
+.plate { position: relative; min-width: 0; }
+.plate:nth-child(6n + 1) { grid-area: span 2 / span 2; scroll-snap-align: start; }
+.plate:nth-child(6n + 4) { grid-column: span 2; }
+/* Two chains hold each frame: long ones from the rail, short ones from the frame above. */
+.plate::before { --up: calc(var(--gap) + 3px); content: ""; position: absolute; left: 18%; right: 18%; bottom: calc(100% - 3px); height: var(--up); background: url(chain.svg) 0 100% / 10px 12px repeat-y, url(chain.svg) 100% 100% / 10px 12px repeat-y; }
+.plate:nth-child(6n + 1)::before, .plate:nth-child(6n + 2)::before, .plate:nth-child(6n + 4)::before { --up: calc(var(--hang) - 0.2rem); }
+.plate a { position: relative; display: flex; flex-direction: column; height: 100%; padding: var(--frame); text-decoration: none; background: #0a0406; box-shadow: 0 1.4rem 1.8rem -0.7rem #000, 0 0.3rem 0.8rem #000a; }
+.plate a::after { content: ""; position: absolute; inset: 0; pointer-events: none; border: calc(var(--frame) * 2.667) solid #0000; border-image: url(frame.svg) 40 / calc(var(--frame) * 2.667) / calc(var(--frame) * 0.4) repeat; }
+/* The horned skull watches over the largest frame. */
+.plate:nth-child(6n + 1) a::before { content: ""; position: absolute; z-index: 1; left: 50%; bottom: calc(100% - 2.35rem); width: 3.5rem; height: 4.75rem; translate: -50% 0; background: url(crown.svg) 50% 100% / contain no-repeat; filter: drop-shadow(0 3px 4px #000); }
+.plate a:hover, .plate a:focus-visible { box-shadow: 0 1.4rem 1.8rem -0.7rem #000, 0 0 3.5rem 0 #ff5a2473; }
+.plate a:focus-visible { outline-offset: 2px; }
+.plate .picture { flex: 1; min-width: 0; min-height: 0; aspect-ratio: auto; box-shadow: none !important; background: radial-gradient(circle at 50% 35%, color-mix(in srgb, var(--hue) 22%, #0d0608), #0a0406 75%); }
+.plate .picture img { transition: transform 0.5s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.plate a:hover img, .plate a:focus-visible img { transform: scale(1.04); }
+.caption { position: relative; flex: none; min-width: 0; padding: 0 0.7rem 0.55rem; text-align: center; background: linear-gradient(#000c, #0000 1.5rem), url(grain.png) 0 0 / 64rem 5rem, #241215; }
+.caption p { margin: 0; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.caption .love { color: var(--tallow); }
+.caption .about { display: none; margin-top: 0.25rem; font-size: 1.125rem; white-space: normal; text-wrap: balance; }
+/* An iron nameplate, pinned over the lower edge of the picture. */
+.plate h3 { width: fit-content; max-width: 100%; margin: -1rem auto 0.3rem; padding: 0.2rem 1.35rem 0.3rem; font: 400 1.5rem/1.15 "Jacquard 24", serif; color: #ffd59a; text-shadow: 0 -1px 0 #000, 0 0 0.6rem #ff5a1c66; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid #7a5226; border-radius: 2px;
+  background: radial-gradient(circle at 0.62rem 50%, #ff9a4a 0 1px, #7a0a10 1.5px 2.5px, #000 3px, #0000 3.5px), radial-gradient(circle at calc(100% - 0.62rem) 50%, #ff9a4a 0 1px, #7a0a10 1.5px 2.5px, #000 3px, #0000 3.5px), linear-gradient(#ffffff1f, #0000 2px 60%, #0009), url(grain.png), linear-gradient(100deg, #1c1013, #3a2228 30%, #22141a 55%, #321d23 76%, #150b0e); box-shadow: 0 0 0 2px #0a0406, 0 4px 8px #000; }
+.plate.long h3 { font-size: 1.2rem; padding-left: 1.05rem; padding-right: 1.05rem; }
+.plate:nth-child(6n + 1) h3 { margin-top: -1.4rem; padding: 0.25rem 2rem 0.4rem; font-size: clamp(2rem, 3vw, 2.75rem); }
+.plate:nth-child(6n + 1) .caption { padding-bottom: 0.9rem; }
+.plate:nth-child(6n + 1) .about, .plate:nth-child(6n + 4) .about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.plate:nth-child(6n + 4) a { flex-direction: row; }
+.plate:nth-child(6n + 4) .caption { width: 40%; display: flex; flex-direction: column; justify-content: center; padding: 0.5rem 0.9rem; background: linear-gradient(90deg, #000c, #0000 1.2rem), url(grain.png) 0 0 / 64rem 5rem, #241215; }
+.plate:nth-child(6n + 4) h3 { margin-top: 0; padding-left: 1.05rem; padding-right: 1.05rem; font-size: 1.25rem; }
+.plate:nth-child(6n + 4) .about { -webkit-line-clamp: 4; font-size: 1.0625rem; line-height: 1.25; }
+.plate a:hover h3, .plate a:focus-visible h3 { color: #fff0cf; border-color: var(--tallow); }
 
-/* The library: one long bookcase. Every row is --row tall, so the painted boards line up with the books. */
-#library { padding: 0 0 clamp(4rem, 8vw, 7rem); }
-#library > h2, #library > .intro { margin-left: var(--gutter); margin-right: var(--gutter); }
-.shelves { --row: 18rem; --board: 1.5rem; position: relative; list-style: none; margin: 2.5rem 0 0; padding: 0 var(--gutter); display: flex; flex-wrap: wrap; column-gap: 1px; border-top: var(--board) solid #2a1811; box-shadow: inset 0 1.6rem 1.6rem -1rem #000, 0 2rem 3rem -1rem #000;
+/* The library: one framed bookcase, with the search in its top beam. Every row is --row tall, so the painted boards line up with the books. */
+#library { overflow-x: clip; padding: 0 0 clamp(4rem, 8vw, 7rem); }
+#library > h2 { margin-left: var(--gutter); margin-right: var(--gutter); }
+.case { --row: 22rem; --board: 2.4rem; --post: clamp(0.7rem, 1.9vw, 1.9rem); --gilt: #a67c3d; --oak: url(grain.png) 0 0 / 64rem 5rem, #1f1113;
+  position: relative; margin: clamp(7rem, 11vw, 10rem) max(0rem, calc(var(--gutter) - var(--post) - 1rem)) 0; padding: 0 var(--post);
+  /* Each post is a bundle of slim gilded columns, ringed at every shelf. */
+  background: url(collar.svg) 0 calc(100% - 2.6rem) / var(--post) var(--row) repeat-y, url(collar.svg) 100% calc(100% - 2.6rem) / var(--post) var(--row) repeat-y, linear-gradient(90deg, #000 0 1px, #ffffff1c 0 3px, #0000 0 30%, var(--gilt) 0 calc(30% + 1px), #0008 0 45%, #ffffff14 0 calc(45% + 2px), #0000 0 75%, var(--gilt) 0 calc(75% + 1px), #000c) 0 0 / var(--post) 100% no-repeat, linear-gradient(-90deg, #000 0 1px, #ffffff1c 0 3px, #0000 0 30%, var(--gilt) 0 calc(30% + 1px), #0008 0 45%, #ffffff14 0 calc(45% + 2px), #0000 0 75%, var(--gilt) 0 calc(75% + 1px), #000c) 100% 0 / var(--post) 100% no-repeat, #1f1113; box-shadow: 0 0 0 1px #050203, 0 2.5rem 4rem -1rem #000, 0 0 7rem #5a0e1740; }
+/* A carved crest between two spires. */
+.case::before { content: ""; position: absolute; left: calc(-0.4 * var(--post)); right: calc(-0.4 * var(--post)); bottom: 100%; height: clamp(5.5rem, 9.5vw, 8.75rem); padding: 0 clamp(1.4rem, 2.4vw, 2.3rem); pointer-events: none; background: url(gable.svg) 50% 100% / auto 100% no-repeat, url(spire.svg) 0 100% / auto 100% no-repeat, url(spire.svg) 100% 100% / auto 100% no-repeat, url(crest.svg) 50% 100% / 2.8rem 3.5rem repeat-x content-box; }
+/* The plinth, and a plain cornice when there is no search to hold. */
+.case::after, .finder[hidden]::before { content: ""; display: block !important; height: 2.6rem; margin: 0 calc(-1 * var(--post)); border-top: 1px solid var(--gilt); background: linear-gradient(#ffffff14, #0000 3px 60%, #000c), url(frieze.svg) 50% 50% / 2.76rem 2.3rem repeat-x, var(--oak); }
+.finder[hidden] { display: block !important; }
+.finder[hidden] > * { display: none; }
+.shelves, #no-match { min-height: calc(var(--row) + 3.9rem); margin: 0; padding: 3.9rem 1rem 0; box-shadow: inset 0 2rem 2rem -1rem #000, inset 0 0 4rem #000c;
   background:
-    linear-gradient(90deg, #000c, #0000 9% 91%, #000c),
-    repeating-linear-gradient(#0000 0 calc(var(--row) - var(--board)), #8a5636 0 calc(var(--row) - var(--board) + 1px), #4c2c1d 0 calc(var(--row) - var(--board) + 5px), #2f1a12 0 calc(var(--row) - 5px), #110807 0 var(--row)),
-    repeating-linear-gradient(#000 0, #0000 2.6rem calc(var(--row) - var(--board)), #000 0 var(--row)),
-    repeating-linear-gradient(90deg, #1b0f0c 0 7.4rem, #0c0605 0 calc(7.4rem + 2px), #170c0a 0 13.1rem, #0a0504 0 calc(13.1rem + 2px)); }
+    linear-gradient(90deg, #000b, #0000 9% 91%, #000b),
+    repeating-linear-gradient(#0000 0 calc(var(--row) - var(--board)), var(--gilt) 0 calc(var(--row) - var(--board) + 1px), #3a2226 0 calc(var(--row) - var(--board) + 4px), #1d1013 0 calc(var(--row) - 6px), #a67c3d77 0 calc(var(--row) - 5px), #070304 0 var(--row)) 0 3.9rem,
+    url(tracery.svg) 50% 3.9rem / 10rem var(--row); }
+/* Carved arches stand in front of the books, and an iron rod with its chains runs under them. */
+.shelves::before { content: ""; position: absolute; inset: 3.9rem 0 0; z-index: 1; pointer-events: none; background: url(valance.svg) 50% 0 / 10rem var(--row), url(rail.svg) 50% 0 / 5rem var(--row); }
+.shelves { position: relative; list-style: none; display: flex; flex-wrap: wrap; align-content: flex-start; column-gap: 1px; }
+#no-match { display: grid; place-items: center; text-align: center; font-size: 1.5rem; text-shadow: 0 0 0.8rem #000, 0 0 0.4rem #000; }
+/* What stands at the end of the last shelf. */
+.prop { order: 9999; height: var(--row); padding-bottom: var(--board); display: flex; align-items: flex-end; pointer-events: none; }
+.prop::before { content: ""; display: block; background: 0 100% / contain no-repeat; }
+.skull { margin-left: 1rem; }
+.skull::before { width: 12.5rem; height: 15rem; background-image: url(skull.svg); }
+.candles { position: relative; margin-left: 0; }
+.candles::before { width: 7.5rem; height: 8.75rem; background-image: url(candles.svg); }
+.candles::after { content: ""; position: absolute; left: 50%; bottom: 1rem; width: 24rem; height: 18rem; translate: -50% 0; background: radial-gradient(closest-side, #ff9a3d3d, #ff7a2d14 55%, #0000); animation: candle 3.7s ease-in-out infinite; }
 /* Candlelight. Only its opacity moves, so the compositor does all the work. */
 .shelves::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(26rem 15rem at 22% 9rem, #ff9a3d2e, #0000), radial-gradient(30rem 17rem at 71% 27rem, #ff8a3d26, #0000), radial-gradient(28rem 16rem at 34% 63rem, #ff9a3d26, #0000), radial-gradient(30rem 16rem at 82% 81rem, #ff8a3d22, #0000), radial-gradient(28rem 16rem at 16% 117rem, #ff9a3d22, #0000); will-change: opacity; animation: candle 5.3s ease-in-out infinite; }
 @keyframes candle { 0%, 100% { opacity: 0.85; } 13% { opacity: 1; } 21% { opacity: 0.74; } 34% { opacity: 0.96; } 52% { opacity: 0.8; } 61% { opacity: 1; } 78% { opacity: 0.7; } 88% { opacity: 0.94; } }
 .book, .placard { height: var(--row); padding-bottom: var(--board); display: flex; align-items: flex-end; }
-.book a { --cover: color-mix(in oklab, var(--hue) 34%, #0d0608); --trim: color-mix(in srgb, var(--hue) 70%, #0000); display: flex; align-items: center; justify-content: center; width: 2.6rem; height: 58%; padding: 2.1rem 0 1.6rem; color: var(--bone); text-decoration: none; border-radius: 5px 5px 1px 1px / 9px 9px 1px 1px; transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
-  background:
-    linear-gradient(#0000 0.9rem, var(--trim) 0 calc(0.9rem + 1px), #0000 0 1.25rem, var(--trim) 0 calc(1.25rem + 1px), #0000 0 calc(100% - 1.05rem), var(--trim) 0 calc(100% - 1.05rem + 1px), #0000 0 calc(100% - 0.7rem), var(--trim) 0 calc(100% - 0.7rem + 1px), #0000 0),
-    linear-gradient(90deg, #000b, #ffffff14 14%, #ffffff38 30%, #ffffff0a 46%, #0003 72%, #000c),
-    linear-gradient(#ffffff1f, #0000 6px 82%, #0007),
-    var(--cover); box-shadow: 3px 0 5px -2px #000c; }
-.book span { writing-mode: vertical-rl; max-height: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 400 1.35rem/1 "Jacquard 24", serif; text-shadow: 0 1px 0 #0009; }
-.book a:hover { transform: translateY(-1.1rem) scale(1.03); --trim: var(--tallow); }
-.size2 a { height: 68%; }
-.size3 a { height: 78%; width: 2.9rem; }
-.size4 a { height: 88%; width: 3.3rem; }
-.size5 a { height: 96%; width: 3.9rem; }
-.size4 a, .size5 a { --trim: var(--tallow); color: #ffd489; }
-.size4 span { font-size: 1.7rem; }
-.size5 span { font-size: 2.1rem; }
-.cloth1 a { --cover: color-mix(in oklab, var(--hue) 22%, #0d0608); }
-.cloth2 a { --cover: color-mix(in oklab, var(--hue) 44%, #0d0608); }
-.cloth3 a { --cover: color-mix(in oklab, var(--hue) 26%, #24160d); width: 2.2rem; }
-.placard { padding-left: 0.6rem; padding-right: 0.6rem; }
+/* A spine is cloth under leather grain, rounded by its light. ::before is the binding at its two ends, a little wider than the spine so the cords stand proud; the title fills the width between. */
+.book a { --cover: color-mix(in oklab, var(--hue) 26%, #0c0507); --width: 2.75rem; position: relative; display: flex; align-items: center; justify-content: center; width: var(--width); height: 66%; padding: 1.8rem 0 2.8rem; text-decoration: none; border-radius: 5px 5px 1px 1px / 7px 7px 1px 1px; transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+  background: linear-gradient(90deg, #000d, #0000 7%, #ffffff14 9%, #0002 12%, #0000 20%, #ffffff2b 33%, #0000 52%, #0006 78%, #ffffff0d 92%, #000d 95%), linear-gradient(#ffffff1c, #0000 5px 85%, #0009), var(--tooling, linear-gradient(#0000, #0000)), url(grain.png), var(--cover); box-shadow: 3px 0 6px -2px #000; }
+.book a::before { content: ""; position: absolute; inset: 0 -1px; border: solid #0000; border-width: 34px 0 48px; border-image: url(calf.svg) 34 0 48 / 34px 0 48px; }
+.book a::after { content: ""; position: absolute; left: 50%; bottom: 0.575rem; width: 0.875rem; height: 0.875rem; translate: -50% 0; background: #c99a50; mask: url(sigils.svg) var(--sigil, 0%) 0 / auto 100% no-repeat; }
+.book span { writing-mode: vertical-rl; max-height: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font: 700 1.1875rem/var(--width) Alegreya, Georgia, serif; letter-spacing: 0.01em; color: #f3dfb9; text-shadow: 0 1px 2px #000, 0 0 5px #000a; }
+.book.long span { font-size: 1.0625rem; letter-spacing: 0; }
+.book a:hover { transform: translateY(-1rem); --cover: color-mix(in oklab, var(--hue) 46%, #0c0507); }
+/* Four bindings: calf on raised cords, blind-tooled lozenges, half leather with a lace edge, and a monk's binding laced on bare hemp. */
+.cloth1 a { --cover: color-mix(in oklab, var(--hue) 17%, #0c0507); --sigil: 33.3%; --tooling: url(lattice.svg) 50% 0; }
+.cloth1 a::before { border-image-source: url(tooled.svg); }
+.cloth2 a { --cover: color-mix(in oklab, var(--hue) 36%, #0c0507); --sigil: 66.6%; }
+.cloth2 a::before { border-image-source: url(half.svg); }
+.cloth3 a { --cover: color-mix(in oklab, var(--hue) 14%, #24160e); --sigil: 100%; --width: 2.5rem; }
+.cloth3 a::before { border-image-source: url(laced.svg); }
+.size2 a { height: 70%; }
+.size3 a { height: 75%; --width: 3rem; }
+.size4 a { height: 80%; --width: 3.4rem; }
+.size5 a { height: 84%; --width: 4rem; }
+/* The most loved wear riveted brass, and a garnet. */
+.size4 a, .size5 a { padding: 2.3rem 0 2.1rem; }
+.size4 a::before, .size5 a::before { inset: 0; border-width: 40px 0; border-image: url(brass.svg) 40 0 / 40px 0; }
+.size4 a::after, .size5 a::after { bottom: 0.4rem; background: #2c1706; }
+.size4 span, .size5 span { color: #ffdc9c; }
+.size4 span { font-size: 1.4375rem; }
+.size5 span { font-size: 1.75rem; }
+.size4.long span { font-size: 1.1875rem; }
+.size5.long span { font-size: 1.375rem; }
+/* Each chapter opens with its own insect under glass, and its name on the plate of the stand. */
+.placard { padding-left: 0.5rem; padding-right: 0.6rem; }
 .placard:first-child { padding-left: 0; }
-.placard span { width: 8rem; height: 74%; display: flex; align-items: center; justify-content: center; text-align: center; padding: 3.4rem 0.5rem 0.8rem; color: color-mix(in srgb, var(--hue) 70%, var(--bone)); font: 400 1.6rem/1 "Jacquard 24", serif; background: radial-gradient(circle at 50% 62%, color-mix(in srgb, var(--hue) 42%, #0d0608), color-mix(in srgb, var(--hue) 13%, #0d0608) 72%); mask: url(arch.svg) center / 100% 100% no-repeat; }
+.jar { --size: 1rem; position: relative; display: block; width: calc(8 * var(--size)); height: calc(15 * var(--size)); background: radial-gradient(closest-side, color-mix(in srgb, var(--hue) 62%, #0000), color-mix(in srgb, var(--hue) 20%, #0000) 55%, #0000) 50% 32% / 130% 66% no-repeat; }
+.jar::after { content: ""; position: absolute; inset: 0; background: url(jar.svg) 0 0 / 100% 100%; }
+.jar .specimen { position: absolute; left: 14%; top: 18%; width: 72%; height: 34%; padding: 0; animation: hover 4.6s ease-in-out infinite alternate; }
+.jar b { position: absolute; z-index: 1; left: 12%; right: 12%; top: 73.2%; height: 16.2%; display: grid; place-items: center; text-align: center; color: color-mix(in srgb, var(--hue) 45%, var(--bone)); font: 400 calc(1.2 * var(--size))/0.92 "Jacquard 24", serif; }
+@keyframes hover { from { transform: translateY(-3%); } to { transform: translateY(7%); } }
 
-.search { margin: 0; padding: 0 var(--gutter) 2.5rem; }
-.search label { display: block; font-size: 1.375rem; }
-.search input { width: min(100%, 34rem); margin-top: 0.5rem; padding: 0.7rem 1rem; font: inherit; font-size: 1.375rem; color: var(--bone); background: var(--clot); border: 1px solid var(--quiet); border-radius: 0; }
-#no-match { padding: 0 var(--gutter) 3rem; margin: 0; }
+.leaving { position: absolute; pointer-events: none; }
 
-/* Iron railings where one part of the city meets the next. */
-.chapter, footer { position: relative; }
-.chapter::before, footer::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 45px; background: #040206; mask: url(fence.svg) 0 100% / 72px 45px repeat-x; pointer-events: none; }
-.chapter { background: radial-gradient(48rem 30rem at 12% 0, color-mix(in oklab, var(--hue) 20%, #0000), #0000), linear-gradient(#0000 60%, #0006), var(--ground); padding: clamp(2.5rem, 6vw, 5rem) var(--gutter); }
-.chapter-head { display: flex; align-items: center; gap: clamp(1rem, 3vw, 3rem); }
-.chapter-head .specimen { filter: drop-shadow(0 0 1.6rem color-mix(in srgb, var(--hue) 55%, #0000)); width: clamp(7rem, 20vw, 17rem); height: auto; padding: 0; flex: none; }
-.lore-name { margin: 0.5rem 0 0; color: var(--hue); font: 400 1.75rem/1.1 "Jacquard 24", serif; }
-.tiles { list-style: none; margin: 2.25rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15.5rem), 1fr)); grid-auto-flow: dense; gap: 2rem 1.5rem; }
-/* A picture that arrives late redraws only itself. */
-.tile .picture { contain: strict; }
-/* Once laid out, tiles and shelves out of view are not drawn, and keep the height they really had. The margin leaves room for the glow. */
-.tile, .shelves { contain-intrinsic-height: auto 20rem; }
-.settled .tile, .settled .shelves { content-visibility: auto; overflow-clip-margin: 4rem; }
-.tile:first-child { grid-column: span 2; grid-row: span 2; }
-.name { display: flex; align-items: center; gap: 0.6rem; margin-top: 0.6rem; }
-.name .specimen { width: 3.5rem; height: 2.2rem; padding: 0; margin-left: -0.5rem; flex: none; }
-.tile b { font-size: 1.25rem; line-height: 1.2; min-width: 0; overflow-wrap: anywhere; }
-.tile:first-child b { font-size: 1.75rem; }
-.tile p { margin: 0.2rem 0 0; font-size: 1.0625rem; line-height: 1.4; }
+/* The search, carved into the beam: a slot, two plaques and three niches, all cut to one height and trimmed with the same gilt. */
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.beam { --high: 3.25rem; --trim: 0 0 0 1px #0a0406, 0 0 0 2px #7a5226, 0 0 0 4px #14080b, 0 0 0 5px #a67c3d59, 0 5px 10px 3px #0009; display: flex; flex-wrap: wrap; align-items: center; gap: 1.1rem 1.4rem; margin: 0 calc(-1 * var(--post)); padding: 1.35rem calc(var(--post) + 1rem) 1.45rem; border: solid var(--gilt); border-width: 1px 0; background: linear-gradient(#ffffff1a, #0000 3px 70%, #000b), radial-gradient(60% 160% at 50% 0, #6a1a2255, #0000), var(--oak); box-shadow: inset 0 5px 0 -4px #a67c3d66, inset 0 -5px 0 -4px #a67c3d66; }
+.slot { flex: 1 1 22rem; display: flex; align-items: center; gap: 0.9rem; min-width: 0; height: var(--high); padding-right: 1rem; background: radial-gradient(80% 200% at 50% 130%, #4a101a99, #0000), #080305; box-shadow: var(--trim), inset 0 4px 12px #000; }
+.slot::before { content: ""; flex: none; width: 1.35rem; height: 1.35rem; margin: 0 -0.35rem 0 1.05rem; background: var(--tallow); mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2'%3E%3Ccircle cx='10' cy='10' r='7'/%3E%3Cpath d='M15 15l7 7'/%3E%3C/svg%3E") 50% / contain no-repeat; }
+.slot:focus-within { box-shadow: var(--trim), 0 0 0 3px var(--tallow), 0 0 2.5rem #ff7a2d55; }
+.slot input { flex: 1; min-width: 0; height: 100%; padding: 0; font: inherit; font-size: 1.375rem; color: var(--bone); background: none; border: 0; outline: 0; appearance: none; text-overflow: ellipsis; }
+.slot input::placeholder { color: var(--quiet); opacity: 1; }
+.slot input::-webkit-search-cancel-button { display: none; }
+.slot kbd { padding: 0 0.5rem; font: inherit; font-size: 1rem; color: var(--quiet); border: 1px solid var(--iron); }
+.slot input:not(:placeholder-shown) ~ kbd, .slot:has(.clear:not([hidden])) kbd { display: none; }
+@media (hover: none), (max-width: 88rem) { .slot kbd { display: none; } }
+.clear { padding: 0.25rem 0; font: inherit; font-size: 1.0625rem; color: var(--bone); background: none; border: 0; text-decoration: underline; text-decoration-color: var(--quiet); text-decoration-thickness: 1px; text-underline-offset: 0.18em; cursor: pointer; }
+.clear:hover { text-decoration-color: var(--tallow); }
 
-#share, #agents { padding: clamp(3.5rem, 8vw, 7rem) var(--gutter) 0; }
-.field { position: relative; margin-top: 2rem; }
-.field canvas { display: block; width: 100%; height: auto; }
-.field span { position: absolute; left: 0.75rem; padding: 0 0.4rem; background: var(--clot); font-size: 1rem; line-height: 1.4; }
-.field .lens { position: absolute; width: clamp(6rem, 14vw, 11rem); aspect-ratio: 1; transform: translate(-50%, -50%); border: 4px solid var(--tallow); border-radius: 50%; image-rendering: pixelated; }
-.field .lens-name { left: 62%; top: 30%; transform: translate(-50%, clamp(3.4rem, 7.6vw, 6rem)); }
-table { width: 100%; max-width: 34rem; margin-top: 2rem; border-collapse: collapse; }
-th { text-align: left; font-weight: 400; color: var(--quiet); padding: 0.4rem 0; }
-td { padding: 0.45rem 0; border-top: 1px solid var(--iron); }
-.num { text-align: right; padding-left: 1.5rem; white-space: nowrap; font-variant-numeric: lining-nums tabular-nums; }
-.ours { font-weight: 700; }
+.picks { display: flex; gap: 1.1rem; min-width: 0; }
+.picks select { --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='%23ffc46b' stroke-width='1.8'%3E%3Cpath d='M1 1.500l5 5 5-5'/%3E%3C/svg%3E"); field-sizing: content; min-width: 0; height: var(--high); margin: 0; padding: 0 2.4rem 0 1rem; font: inherit; font-size: 1.125rem; color: var(--bone); border: 0; border-radius: 0; appearance: none; cursor: pointer; text-overflow: ellipsis; background: var(--chevron) calc(100% - 1rem) 54% / 0.75rem 0.5rem no-repeat, linear-gradient(#ffffff1f, #0000 2px 55%, #0009), url(grain.png) 0 0 / 64rem 5rem, #2c1418; box-shadow: var(--trim); }
+.picks select:hover, .picks select:open { color: #ffdc9c; background-color: #4a121b; }
+.picks select:focus-visible { outline: 3px solid var(--tallow); outline-offset: 3px; }
+.picks option { color: var(--bone); background: #14080b; }
+/* Browsers that let a page dress its menus open these as a leaf of the same cabinet. */
+@supports (appearance: base-select) {
+  .picks select, .picks select::picker(select) { appearance: base-select; }
+  .picks select { display: flex; align-items: center; }
+  .picks select::picker-icon { display: none; }
+  .picks select::picker(select) { margin-top: 0.75rem; padding: 0.35rem; border: 0; background: linear-gradient(#5a0e1744, #0000 70%), #10070b; box-shadow: 0 0 0 1px #0a0406, 0 0 0 2px #a67c3d, 0 0 0 4px #14080b, 0 0 0 5px #a67c3d59, 0 1.6rem 3rem 0.5rem #000; }
+  .picks option { display: flex; align-items: center; gap: 0.7rem; min-height: 2.6rem; padding: 0 1.2rem 0 0.8rem; background: none; cursor: pointer; }
+  .picks option::checkmark { content: ""; width: 0.5rem; height: 0.5rem; rotate: 45deg; background: var(--tallow); box-shadow: 0 0 0.6rem #ff7a2d; }
+  .picks option:not(:checked)::checkmark { visibility: hidden; }
+  .picks option:is(:hover, :focus-visible) { color: #ffdc9c; background: linear-gradient(90deg, #7a142099, #0000); outline: 0; }
+  .picks option:checked { color: var(--tallow); }
+}
 
-footer { --ground: var(--clot); margin-top: clamp(4rem, 8vw, 7rem); padding: 2rem var(--gutter) 3rem; background: var(--clot); color: var(--quiet); }
-footer p { max-width: 42em; margin: 0 0 0.6rem; }
+/* Three niches, one for each way to open the cabinet. An ember burns in the open one, over a gilt stud. */
+.views { display: flex; height: var(--high); margin: 0; padding: 0; min-width: 0; border: 0; background: linear-gradient(#0000 60%, #ffffff08), #080305; box-shadow: var(--trim), inset 0 4px 12px #000; }
+.views label { position: relative; flex: 1 1 auto; cursor: pointer; }
+.views label + label::before { content: ""; position: absolute; left: 0; top: 22%; bottom: 22%; width: 1px; background: linear-gradient(#0000, #a67c3d99, #0000); }
+.views input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.views span { --ink: #b98f52; position: relative; display: flex; align-items: center; justify-content: center; gap: 0.55rem; height: 100%; padding: 0 1rem; font-size: 1.125rem; color: #d3bfb0; white-space: nowrap; transition: color 0.2s; }
+.views span::before { content: ""; flex: none; width: 1.4rem; height: 1.4rem; background: var(--ink); mask: url(views.svg) var(--icon, 0%) 0 / 300% 100%; transition: background-color 0.2s; }
+.view-chapters span { --icon: 50%; }
+.view-list span { --icon: 100%; }
+.views label:hover span { --ink: var(--tallow); color: var(--bone); }
+.views :checked + span { --ink: #ffd08a !important; color: #ffe6b8 !important; text-shadow: 0 0 0.9rem #ff7a2d, 0 1px 2px #000; background: radial-gradient(75% 95% at 50% 100%, #ff6a2a8c, #0000), linear-gradient(#5a0f1a, #8a1a22); box-shadow: inset 0 0 0 1px #d9a95c, inset 0 0 0 3px #2a070c, inset 0 0 0 4px #d9a95c55; }
+.views :checked + span::before { filter: drop-shadow(0 0 0.4rem #ff7a2d); }
+.views :checked + span::after { content: ""; position: absolute; left: 50%; bottom: -0.3rem; width: 0.55rem; height: 0.55rem; translate: -50% 0; rotate: 45deg; background: linear-gradient(135deg, #ffe0a0, #a87434); box-shadow: 0 0 0 1px #0a0406, 0 0 0.6rem #ff7a2d; }
+.views :focus-visible + span { outline: 3px solid var(--tallow); outline-offset: 3px; }
+@media (max-width: 80rem) { .slot { flex-basis: 100%; } .picks { flex: 1; } }
 
+/* Chapters hang from the beam as ribbons. The chosen one hangs lower. */
+.ribbons { position: relative; z-index: 1; display: flex; gap: 0.5rem; height: 3.6rem; margin: 0 0 -3.6rem; padding: 0 1rem; min-width: 0; border: 0; overflow-x: auto; scrollbar-width: none; pointer-events: none; }
+.ribbons .all { --hue: #c9a58a; }
+.ribbons label { position: relative; flex: none; height: 2.75rem; pointer-events: auto; cursor: pointer; transition: height 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.ribbons label > span { display: block; height: 100%; padding: 0.35rem 0.9rem 0; font-size: 1.0625rem; line-height: 1.3; white-space: nowrap; color: var(--bone); background: linear-gradient(#000a, #0000 0.6rem), linear-gradient(90deg, #0000 4px, #c9994f99 0 5px, #0000 0 calc(100% - 5px), #c9994f99 0 calc(100% - 4px), #0000 0), color-mix(in oklab, var(--hue) 34%, #0c0507); clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 0.6rem), 0 100%); }
+.ribbons input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.ribbons label:hover { height: 3.1rem; }
+.ribbons label:has(:checked) { height: 3.5rem; }
+.ribbons :checked + span { font-weight: 700; color: #160407; background: linear-gradient(90deg, #0000 4px, #1604078c 0 5px, #0000 0 calc(100% - 5px), #1604078c 0 calc(100% - 4px), #0000 0), color-mix(in oklab, var(--hue) 78%, #f4e4cf); }
+.ribbons :focus-visible + span { box-shadow: inset 0 0 0 3px var(--tallow); }
+.ribbons .bare:not(:has(:checked)) > span { color: color-mix(in srgb, var(--bone) 72%, #0d0608); background: color-mix(in oklab, var(--hue) 16%, #0d0608); }
+.ribbons .count { font-variant-numeric: lining-nums tabular-nums; }
+
+/* The card beside a book: its GitHub cover, matted like the plates. */
+#card { position: fixed; z-index: 6; width: min(23rem, calc(100vw - 1rem)); padding: 0.9rem 0.9rem 0.8rem; color: var(--bone); --c: #c9994f; background: linear-gradient(var(--c) 0 0) 0 0 / 1.6rem 2px, linear-gradient(var(--c) 0 0) 0 0 / 2px 1.6rem, linear-gradient(var(--c) 0 0) 100% 0 / 1.6rem 2px, linear-gradient(var(--c) 0 0) 100% 0 / 2px 1.6rem, linear-gradient(var(--c) 0 0) 0 100% / 1.6rem 2px, linear-gradient(var(--c) 0 0) 0 100% / 2px 1.6rem, linear-gradient(var(--c) 0 0) 100% 100% / 1.6rem 2px, linear-gradient(var(--c) 0 0) 100% 100% / 2px 1.6rem, linear-gradient(color-mix(in oklab, var(--hue) 18%, #0000), #0000 70%), #10070b; background-repeat: no-repeat; outline: 1px solid #a67c3d77; outline-offset: -6px; box-shadow: 0 0 0 1px #000, 0 1.6rem 3.5rem #000, 0 0 4rem #ff8a3d1f; pointer-events: none; animation: card 0.16s ease-out; }
+@keyframes card { from { opacity: 0; transform: translateY(0.4rem); } }
+#card .cover { position: relative; aspect-ratio: 2; margin-bottom: 0.7rem; overflow: hidden; background: radial-gradient(circle at 50% 65%, color-mix(in srgb, var(--hue) 40%, #0d0608), #0d0608 75%); }
+#card .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; animation: card 0.2s ease-out; }
+#card .cover:has(img) { background: #dcc49a; }
+#card .cover img { mix-blend-mode: multiply; filter: contrast(1.05); }
+#card h3 { font: 400 2rem/1 "Jacquard 24", Alegreya, serif; color: #f3dfb9; overflow-wrap: anywhere; }
+#card p { margin: 0.2rem 0 0; font-size: 1.0625rem; line-height: 1.35; }
+#card .about { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden; overflow-wrap: anywhere; margin-top: 0.4rem; }
+#card .quiet { color: var(--quiet); }
+#card .love { color: var(--tallow); }
+#card mark { background: none; color: var(--tallow); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.15em; }
+
+/* Iron railings where the city ends. */
+footer { position: relative; }
+footer::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 45px; background: #040206; mask: url(fence.svg) 0 100% / 72px 45px repeat-x; pointer-events: none; }
+/* The cabinet holds one view at a time: the shelves, a compartment for each chapter, or the list. The room at the top is for the ribbons. */
+@media (scripting: enabled) { .finder[hidden] ~ #index { display: none; } }
+#index, #list { padding-top: 3.9rem; background: linear-gradient(#000, #0000 5rem), url(tracery.svg) 50% 0 / 10rem 22rem, #120709; box-shadow: inset 0 0 4rem #000c; }
+#index, #list, .shelves { animation: open 0.4s ease-out; }
+@keyframes open { from { opacity: 0; } }
+#list { --hue: #c9a58a; padding: 4.4rem var(--inset) 1.75rem; }
+.case { --inset: clamp(0.6rem, 2vw, 1.75rem); }
+.chapter { border-top: 1px solid var(--gilt); box-shadow: inset 0 0.7rem 0 -1px #2a171b, inset 0 0.75rem 0 #a67c3d77, inset 0 2.2rem 1.6rem -1rem #000b, inset 0 0 4rem #0008; background: linear-gradient(var(--ground), #0000 14rem calc(100% - 12rem), #0009), radial-gradient(60rem 34rem at 50% 55%, color-mix(in oklab, var(--hue) 17%, #0000), #0000), url(damask.svg) 50% 0 / 7.5rem 10rem, var(--ground); padding: clamp(2rem, 5vh, 3rem) var(--inset) clamp(1.5rem, 4vh, 2.25rem); }
+.chapter-head { display: flex; align-items: center; gap: clamp(0.75rem, 2vw, 1.75rem); }
+.chapter-head .specimen { flex: none; width: clamp(6rem, 10vw, 9rem); height: auto; padding: 0; filter: drop-shadow(0 0 1.6rem color-mix(in srgb, var(--hue) 55%, #0000)); }
+.chapter-head h2 { font-size: clamp(2.25rem, 4.4vw, 3.75rem); }
+.lore-name { margin: 0.35rem 0 0; color: var(--hue); font: 400 1.625rem/1.1 "Jacquard 24", serif; }
+.tally { align-self: end; margin: 0 0 0 auto; font-size: 1.25rem; color: var(--quiet); white-space: nowrap; }
+
+/* A page of eight cards, two rows that fit one screen. Every row is as tall as the tallest, so turning a page moves nothing. */
+.tiles { list-style: none; margin: 1.25rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 1.125rem; }
+.tiles.many { grid-template-rows: repeat(2, 1fr); }
+/* Before the script arrives, only the first page shows. Without scripts, everything does. */
+@media (scripting: enabled) { .tiles:not(.paged) > :nth-child(n + 9) { display: none; } }
+/* The card that a book shows, with the same gilt corners. They close into a frame under the pointer. */
+.tile { --c: #a67c3d; --arm: 1.4rem; position: relative; display: flex; flex-direction: column; min-width: 0; padding: 0.7rem 0.7rem 0.6rem; background: linear-gradient(var(--c) 0 0) 0 0 / var(--arm) 2px, linear-gradient(var(--c) 0 0) 0 0 / 2px var(--arm), linear-gradient(var(--c) 0 0) 100% 0 / var(--arm) 2px, linear-gradient(var(--c) 0 0) 100% 0 / 2px var(--arm), linear-gradient(var(--c) 0 0) 0 100% / var(--arm) 2px, linear-gradient(var(--c) 0 0) 0 100% / 2px var(--arm), linear-gradient(var(--c) 0 0) 100% 100% / var(--arm) 2px, linear-gradient(var(--c) 0 0) 100% 100% / 2px var(--arm), linear-gradient(color-mix(in oklab, var(--hue) 15%, #0000), #0000 75%), url(grain.png) 0 0 / 64rem 5rem, #12080c; background-repeat: no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, repeat; outline: 1px solid #a67c3d4d; outline-offset: -5px; box-shadow: 0 0 0 1px #000, 0 1rem 1.6rem -0.7rem #000; transition: --arm 0.3s, transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.3s; }
+@property --arm { syntax: "<length>"; inherits: false; initial-value: 0px; }
+.tile:hover, .tile:has(a:focus-visible) { --c: var(--tallow); --arm: 6rem; transform: translateY(-0.3rem); box-shadow: 0 0 0 1px #000, 0 1.4rem 1.8rem -0.7rem #000, 0 0 3rem -0.4rem color-mix(in srgb, var(--hue) 60%, #ff5a24); }
+.tile a { text-decoration: none; outline: 0; }
+/* The whole card opens the project. */
+.tile a::after { content: ""; position: absolute; inset: 0; }
+.tile a:focus-visible::after { outline: 3px solid var(--tallow); outline-offset: 2px; }
+.tile .picture { width: 100%; box-shadow: 0 0 0 1px #000, 0 0 0 2px #a67c3d40; }
+.tile .picture img { transition: opacity 0.3s, transform 0.5s cubic-bezier(0.2, 0.7, 0.2, 1); }
+.tile:hover .picture img { transform: scale(1.04); }
+.tile b { display: block; margin-top: 0.55rem; font: 400 1.625rem/1.1 "Jacquard 24", Alegreya, serif; color: #f3dfb9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile:hover b { color: #fff0cf; }
+.tile .quiet { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 1.0625rem; line-height: 1.3; }
+.tile p { margin: 0.25rem 0 0; font-size: 1.0625rem; line-height: 1.3; }
+.tile p:not(.love) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.tile .love { margin-top: auto; padding-top: 0.25rem; }
+/* The list: a ledger, one line to a project, with its insect for a seal. */
+#list .tiles { margin: 0; grid-template-columns: minmax(0, 1fr); gap: 0; background: linear-gradient(90deg, #0000 3.9rem, #a67c3d59 0 calc(3.9rem + 1px), #0000 0), url(grain.png) 0 0 / 64rem 5rem, #14090d; box-shadow: 0 0 0 1px #000, 0 0 0 2px #7a5226, 0 0 0 5px #14080b, 0 0 0 6px #a67c3d59, 0 1rem 2rem #000; }
+#list .tiles.many { grid-template-rows: repeat(14, 1fr); }
+#list .tile { display: grid; grid-template-columns: 2.9rem minmax(0, 15rem) minmax(0, 9.5rem) minmax(0, 1fr) 9.75rem; align-items: center; column-gap: 1.25rem; min-height: 2.8rem; padding: 0 1.1rem 0 0.5rem; background: linear-gradient(90deg, color-mix(in oklab, var(--hue) 13%, #0000), #0000 40%); box-shadow: inset 0 -1px #a67c3d2e; outline: 0; transform: none; transition: none; }
+#list .tile:nth-child(even) { background-color: #ffffff06; }
+#list .tile:is(:hover, :has(a:focus-visible)) { z-index: 1; background: linear-gradient(90deg, color-mix(in oklab, var(--hue) 42%, #0000), #7a142055 60%, #0000), #1c0b10; box-shadow: inset 3px 0 var(--tallow), inset 0 -1px #a67c3d66; }
+#list .tile a { display: contents; }
+#list .tile .picture { width: 2.9rem; height: 2rem; aspect-ratio: auto; background: none; box-shadow: none; }
+#list .picture > :not(.specimen) { display: none; }
+#list .picture .specimen { padding: 0; visibility: visible; }
+#list .tile b, #list .tile p { margin: 0; padding: 0; }
+#list .tile .quiet { grid-column: 3; }
+#list .tile p { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#list .tile p:not(.love) { grid-column: 4; }
+#list .tile .love { grid-column: 5; text-align: right; }
+/* A turned page is dealt out card by card, from the side it lies on. */
+.tiles[data-turn="next"] { --from: 2.5rem; }
+.tiles[data-turn="back"] { --from: -2.5rem; }
+.tiles:is([data-turn="next"], [data-turn="back"]) .tile { animation: deal 0.38s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
+.chapter .tile:nth-child(4n + 2) { animation-delay: 0.03s !important; }
+.chapter .tile:nth-child(4n + 3) { animation-delay: 0.06s !important; }
+.chapter .tile:nth-child(4n) { animation-delay: 0.09s !important; }
+@keyframes deal { from { opacity: 0; transform: translateX(var(--from)); } }
+
+/* The pager stays in reach at the foot of the screen while its chapter is on it. */
+.pager { position: sticky; z-index: 2; bottom: 0.75rem; display: flex; align-items: stretch; justify-content: center; gap: 0.9rem; width: fit-content; margin: 1.25rem auto 0; }
+.pager .turn { margin: 0; width: 2.9rem; }
+.pager .turn:disabled { opacity: 1; }
+.pager .turn:disabled::before { opacity: 0.35; }
+.slots { display: flex; padding: 0 0.3rem; border: 1px solid #a67c3d; outline: 1px solid #a67c3d55; outline-offset: 3px; background: linear-gradient(#ffffff1a, #0000 3px 70%, #000b), url(grain.png) 0 0 / 64rem 5rem, #1f0d11; box-shadow: 0 0.6rem 1.2rem -0.4rem #000; }
+.leaf, .gap { min-width: 2.6rem; height: 2.75rem; padding: 0; display: grid; place-items: center; font: 500 1.25rem/1 Alegreya, Georgia, serif; font-variant-numeric: lining-nums tabular-nums; color: var(--bone); background: none; border: 0; }
+.leaf { cursor: pointer; }
+.gap { color: var(--quiet); }
+.leaf:hover { color: var(--tallow); }
+.leaf[aria-current] { font-weight: 700; color: #160407; background: linear-gradient(#fff3, #0000 40%), color-mix(in oklab, var(--hue) 78%, #f4e4cf); cursor: default; }
+.leaf:focus-visible { outline-offset: -3px; }
+.leaf[aria-current]:focus-visible { outline-color: #160407; }
+
+/* Once laid out, shelves out of view are not drawn, and keep the height they really had. The margin leaves room for the glow. */
+.shelves { contain-intrinsic-height: auto 20rem; }
+.settled .shelves { content-visibility: auto; overflow-clip-margin: 4rem; }
+
+#share { padding: clamp(3rem, 6vw, 5rem) var(--gutter) 0; }
+/* A shelf of the same cabinet, with an arch for every vial and its label on the plinth. */
+.vials { --row: 17rem; --board: 1.85rem; list-style: none; display: flex; margin: 1.75rem 0 0; padding: 0; background: linear-gradient(#0000 calc(var(--row) - 1px), #a67c3d 0 var(--row), #ffffff14 0 calc(var(--row) + 3px), #0000 0 70%, #000a), url(grain.png) 0 0 / 64rem 5rem, #1f1113; box-shadow: 0 0 0 1px #0a0406, 0 0 0 2px #7a5226, 0 0 0 5px #14080b, 0 0 0 6px #a67c3d59, 0 2rem 3rem -1rem #000; }
+.vials li { flex: 1 1 0; min-width: 0; padding-bottom: 0.8rem; text-align: center; line-height: 1.2; background: url(valance.svg) 0 0 / calc(100% + 1px) var(--row) no-repeat, url(rail.svg) 0 0 / calc(50% + 0.5px) var(--row) repeat-x, url(tracery.svg) 0 0 / calc(100% + 1px) var(--row) no-repeat; }
+.vials .ours { flex-grow: 1.35; }
+.vial { position: relative; display: flex; align-items: end; justify-content: center; height: var(--row); margin-bottom: 0.6rem; padding-bottom: calc(var(--board) - 0.15rem); }
+.vial::after { content: ""; position: absolute; inset: auto 0 calc(var(--board) - 0.15rem); height: 11.25rem; background: url(vial.svg) 50% 100% / contain no-repeat; }
+.vial svg { display: block; height: 11.25rem; aspect-ratio: 0.4; overflow: visible; }
+.vial .glass { fill: #08040799; }
+.vial .liquid { fill: var(--ink); }
+.vial .top { fill: color-mix(in oklab, var(--ink) 65%, #fff3dc); }
+.vial:has(.liquid) { background: radial-gradient(4.5rem 5rem at 50% 72%, color-mix(in srgb, var(--ink) 30%, #0000), #0000); }
+.vials b { display: block; font: 400 1.4375rem/1.1 "Jacquard 24", Alegreya, serif; color: #f3dfb9; }
+.vials .count { font-size: 1.0625rem; color: var(--quiet); }
+.tone0 { --ink: #c78a26; }
+.tone1 { --ink: #2b8069; }
+.tone2 { --ink: #84502f; }
+.tone3 { --ink: #37649f; }
+.tone4 { --ink: #6e4aa0; }
+.tone5 { --ink: #7f8c43; }
+.tone6 { --ink: #4b9aab; }
+.tone7 { --ink: #a9a29a; }
+/* Ours is set in gold. A drop falls into it from the neck. */
+.ours { --ink: #c20f1d; }
+.ours .vial { background: radial-gradient(7rem 9rem at 50% 58%, #ff2a3c73, #ff2a3c1f 55%, #0000); }
+.ours .vial svg, .ours .vial::after { height: 13.5rem; }
+.ours .vial::after { background-image: url(vial-blood.svg); }
+.ours .liquid { filter: drop-shadow(0 0 5px #ff3040aa); }
+.ours .top { fill: #f0303c; filter: drop-shadow(0 0 4px #ff3040); }
+.vial .drop { fill: #f0202f; animation: drip 4.5s cubic-bezier(0.5, 0, 0.9, 0.6) infinite; }
+@keyframes drip { 0% { opacity: 0; transform: translateY(-6px); } 25%, 55% { opacity: 1; transform: none; } 88% { opacity: 1; transform: translateY(116px); } 92%, 100% { opacity: 0; transform: translateY(116px); } }
+.vials .ours b { font-size: 1.875rem; color: #ff6a74; text-shadow: 0 0 1rem #ff2a3c99; }
+.vials .ours .count { color: var(--tallow); font-weight: 700; }
+
+/* The footer is an altar behind the fence: a framed slab with the horned skull and two candle stands on top. */
+footer { --ground: #1a0810; --frame: 14px; --apart: 13rem; overflow-x: clip; margin-top: clamp(4rem, 8vw, 7rem); padding: 9.25rem var(--gutter) clamp(2.5rem, 5vw, 4rem); background: linear-gradient(#0a0407, #0000 40%, #0000 65%, #0a0407), radial-gradient(46rem 22rem at 50% 38%, #ff7a2d2e, #0000), url(damask.svg) 50% 0 / 7.5rem 10rem, var(--ground); }
+.altar { position: relative; max-width: 68rem; margin: 0 auto; padding: 3.1rem clamp(1.1rem, 3vw, 2.75rem) 1.9rem; text-align: center; background: linear-gradient(#ffffff0f, #0000 4rem 55%, #000a), url(grain.png) 0 0 / 64rem 5rem, #241215; box-shadow: 0 1.8rem 2.4rem -0.8rem #000, 0 0 4rem #ff5a241f; }
+.altar::after { content: ""; position: absolute; inset: 0; pointer-events: none; border: calc(var(--frame) * 2.667) solid #0000; border-image: url(frame.svg) 40 / calc(var(--frame) * 2.667) / calc(var(--frame) * 0.4) repeat; }
+.altar h2 { font-size: clamp(2.5rem, 4.4vw, 3.5rem); color: #ffd59a; text-shadow: 0 -1px 0 #000, 0 0 1.2rem #ff5a1c66; }
+/* Candlelight, the skull, and the candles. */
+footer::after { content: ""; position: absolute; top: -4rem; left: 0; right: 0; height: 15rem; pointer-events: none; background: radial-gradient(9rem 7rem at calc(50% - var(--apart)) 50%, #ff9a3d40, #ff7a2d14 55%, #0000), radial-gradient(9rem 7rem at calc(50% + var(--apart)) 50%, #ff9a3d40, #ff7a2d14 55%, #0000); animation: candle 3.7s ease-in-out infinite; }
+.altar::before { content: ""; position: absolute; z-index: 1; left: 50%; bottom: calc(100% - 2.6rem); width: 7rem; height: 9.5rem; translate: -50% 0; pointer-events: none; background: url(crown.svg) 50% 100% / contain no-repeat; filter: drop-shadow(0 5px 6px #000); }
+.altar h2::before, .altar h2::after { content: ""; position: absolute; bottom: calc(100% - 0.35rem); left: 50%; width: 7.1rem; height: 8.3rem; margin-left: -3.55rem; pointer-events: none; background: url(candles.svg) 50% 100% / contain no-repeat; }
+.altar h2::before { translate: calc(-1 * var(--apart)) 0; }
+.altar h2::after { translate: var(--apart) 0; scale: -1 1; }
+.altar p { max-width: 34em; margin: 0.7rem auto 0; font-size: 1.25rem; text-wrap: balance; }
+.altar .doors { justify-content: center; margin-top: 1.3rem; }
+.altar .fine { max-width: none; margin: 0; padding-top: 1.1rem; border-top: 1px solid #a67c3d77; font-size: 1.0625rem; color: var(--quiet); }
+.altar ul { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 1.8rem 0 0; padding: 0; border-top: 1px solid #a67c3d77; }
+.altar li + li { border-left: 1px solid #a67c3d44; }
+.altar li a { display: block; height: 100%; padding: 1.1rem 0.6rem 1.2rem; line-height: 1.25; text-decoration: none; }
+.altar b { display: block; margin-bottom: 0.25rem; font-size: 1.4375rem; line-height: 1.15; color: #ffd59a; }
+.altar span { color: var(--quiet); }
+.altar li a:hover, .altar li a:focus-visible { background: radial-gradient(closest-side, #ff5a2433, #0000); }
+.altar a:hover b, .altar a:focus-visible b { color: var(--tallow); text-shadow: 0 0 0.9rem #ff5a1c99; }
+.altar a:hover span, .altar a:focus-visible span { color: var(--bone); }
+.altar li a:focus-visible { outline-offset: -6px; }
+
+/* Smaller screens stack the same bento: the first twelve pictures, within two screens. */
+@media (max-width: 64rem) {
+  .plates { height: auto; overflow: visible; grid-auto-flow: row dense; grid-template: none / repeat(4, minmax(0, 1fr)); min-height: 0; grid-auto-rows: clamp(9rem, 11vw + 4.5rem, 12rem); }
+  .ways .turn, .plate:nth-child(n + 13) { display: none; }
+  #beloved { --frame: 11px; }
+  .caption { padding: 0 0.3rem 0.4rem; }
+  .plate:nth-child(6n + 4) .caption { padding: 0.4rem; }
+  .plate:nth-child(6n + 4) .about { -webkit-line-clamp: 2; }
+  .plate h3 { font-size: 1.25rem; padding-left: 1rem; padding-right: 1rem; }
+  .plate.long h3, .plate:nth-child(6n + 4) h3 { font-size: 1.0625rem; padding-left: 0.85rem; padding-right: 0.85rem; }
+  .plate:nth-child(6n + 1)::before, .plate:nth-child(6n + 2)::before, .plate:nth-child(6n + 4)::before { --up: calc(var(--gap) + 3px); }
+  .plate:nth-child(-n + 3)::before { --up: calc(var(--hang) - 0.2rem) !important; }
+  .plate:nth-child(7) a::before { display: none; }
+  .plate .quiet { display: none; }
+  .plate:nth-child(6n + 1) .quiet { display: inline; }
+}
+@media (max-width: 64rem) {
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.9rem; }
+  .tiles.many { grid-template-rows: repeat(4, 1fr); }
+  #list .tile { grid-template-columns: 2.9rem minmax(0, 1fr) auto; grid-template-rows: auto auto; row-gap: 0; column-gap: 1rem; padding-top: 0.45rem; padding-bottom: 0.5rem; }
+  #list .tile .picture { grid-row: 1 / 3; }
+  #list .tile .quiet { display: none; }
+  #list .tile b { grid-area: 1 / 2; }
+  #list .tile .love { grid-area: 1 / 3; }
+  #list .tile p:not(.love) { grid-area: 2 / 2 / 3 / 4; }
+}
 @media (max-width: 52rem) {
+  footer { --frame: 11px; --apart: 6.4rem; padding-top: 7.5rem; }
+  .altar { padding-top: 2.6rem; }
+  .altar::before { width: 5.4rem; height: 7.3rem; bottom: calc(100% - 2.1rem); }
+  .altar h2::before, .altar h2::after { width: 5.6rem; height: 6.5rem; margin-left: -2.8rem; }
+  /* Nine vials make three shelves of three, with ours in the middle. */
+  .vials { display: grid; grid-template-columns: 1fr 1.2fr 1fr; background: url(grain.png) 0 0 / 64rem 5rem, #1f1113; }
   .chapters { grid-template-columns: repeat(2, 1fr); gap: 0.75rem 1.25rem; }
   .nest { height: 14.5rem; }
-  .shelves { --row: 14.5rem; --board: 1.2rem; }
-  .plate, .plate:nth-child(n) { grid-column: 1 / -1; }
+  .case { --row: 19.5rem; --board: 2.1rem; }
+  .jar { --size: 0.875rem; }
+  .skull::before { width: 10.9375rem; height: 13.125rem; }
+  .book span { font-size: 1.0625rem; }
+  .size4 span { font-size: 1.25rem; }
+  .size5 span { font-size: 1.5rem; }
+  .size1 a, .size2 a { height: 73%; }
+  .book.long span { font-size: 1rem; }
+  .size5.long span { font-size: 1.125rem; }
+  .shelves, #no-match { padding-left: 0.6rem; padding-right: 0.6rem; }
+  .ribbons { padding: 0 0.6rem; }
+  .beam { padding-left: calc(var(--post) + 0.6rem); padding-right: calc(var(--post) + 0.6rem); }
+  .views { flex: 1 1 100%; }
+  .picks select { flex: 1 1 auto; }
 }
 @media (max-width: 36rem) {
-  .tile:first-child { grid-column: auto; grid-row: auto; }
-  .chapter-head { flex-direction: column; align-items: flex-start; }
+  .vials { --row: 12.5rem; --board: 1.36rem; }
+  .vial::after, .vial svg { height: 8.25rem; }
+  .ours .vial svg, .ours .vial::after { height: 9.75rem; }
+  .vials b { font-size: 1.25rem; }
+  .vials .count { font-size: 1rem; }
+  #beloved { --gap: 0.75rem; --hang: 2.3rem; --frame: 9px; padding-top: 1.5rem; }
+  .plate:nth-child(n + 2):nth-child(-n + 3)::before { --up: calc(var(--gap) + 3px) !important; }
+  .plates { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: clamp(6.75rem, 15.4svh, 9rem); }
+  .caption { padding: 0 0.4rem 0.3rem; font-size: 1rem; }
+  .plate h3 { margin-top: -0.9rem; margin-bottom: 0.1rem; padding: 0.1rem 0.9rem 0.15rem; font-size: 1.1875rem; }
+  .caption .about { font-size: 1.0625rem; }
+  .plate:nth-child(6n + 4) .about { -webkit-line-clamp: 2; }
+  .tiles { gap: 0.6rem; }
+  .slot { flex-wrap: nowrap; }
+  .picks { gap: 0.9rem; }
+  .picks select { padding: 0 1.9rem 0 0.75rem; font-size: 1.0625rem; background-position: calc(100% - 0.7rem) 54%, 0 0, 0 0; }
+  .beam { gap: 1.1rem; }
+  .views { height: 4rem; }
+  .views label { flex: 1 1 0; }
+  .views span { flex-direction: column; gap: 0.15rem; padding: 0; font-size: 1rem; line-height: 1.1; }
+  .tile { --arm: 1rem; padding: 0.55rem 0.55rem 0.5rem; }
+  .tile b { margin-top: 0.4rem; font-size: 1.3125rem; }
+  .tile .quiet, .tile p { font-size: 1rem; line-height: 1.25; }
+  .chapter-head .specimen { width: 5.5rem; }
+  .tally { font-size: 1.0625rem; }
+  .pager { gap: 0.5rem; }
+  .leaf, .gap { min-width: 2.1rem; }
 }
-@media (prefers-reduced-motion: reduce) { .wings { animation: none !important; } .book a, .tile .picture > * { transition: none; } .shelves::after { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .wings { animation: none !important; } .book a, .ribbons label, .tile, .tile img, .plate img { transition: none !important; } #card, #card img { animation: none !important; } .shelves::after, .candles::after, footer::after, .jar .specimen, .vial .drop, .tile, #index, #list, .shelves { animation: none !important; } }
+@media (max-width: 60rem) {
+  .hero > .doors { position: relative; top: 0; right: 0; margin-bottom: 1rem; }
+  .doors + .hero-text { margin-bottom: auto; }
+}
+@media (max-width: 40rem) {
+  .altar p { font-size: 1.1875rem; }
+  .altar ul { grid-template-columns: none; }
+  .altar li + li { border: 0; border-top: 1px solid #a67c3d44; }
+  .altar li a { padding: 0.75rem 0.5rem 0.8rem; }
+}
