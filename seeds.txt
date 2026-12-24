@@ -756,7 +756,6 @@ https://github.com/0ver1aw/watchman.shutdown-when-agents-idle
 https://github.com/abradburne/rain
 https://github.com/alvi-uiu/bloodline
 https://github.com/bscott/omarchy-blood-theme
-https://github.com/ChiefAnthony/splatter
 https://github.com/cvpcasada/fkill-blood
 https://github.com/dsebban/rpce-blood
 https://github.com/gothammm/bloodline
