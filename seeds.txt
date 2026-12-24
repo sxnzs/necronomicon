@@ -737,7 +737,6 @@ https://github.com/thesammykins/cutline
 https://github.com/adonm/blood-data
 https://github.com/DanielMellen-University/Barometer
 https://github.com/davidamunga/blood-playground
-https://github.com/erkamyaman/blood-native
 https://github.com/FuturixAI-and-Quantum-Works/bloody-secrets
 https://github.com/HarjjotSinghh/bloodseal
 https://github.com/irazasyed/sherlock-blood
