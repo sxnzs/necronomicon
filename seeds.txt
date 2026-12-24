@@ -916,3 +916,15 @@ https://github.com/phall1/bmatrix
 https://github.com/rossvz/bloodstream
 https://github.com/Schniz/itsmine
 https://github.com/vasanthsreeram/fpsbench
+https://github.com/agluszak/bloodlibs
+https://github.com/arganaphang/bloodstream
+https://github.com/bangedorrunt/bloody-bird
+https://github.com/filipnyquist/bloodhouse
+https://github.com/grierj/blood-sqlite
+https://github.com/jhsu/blood-mcp-sdk
+https://github.com/MohibShaikh/bclones
+https://github.com/phall1/kettokei
+https://github.com/rtzll/sap
+https://github.com/rubys/blood-red
+https://github.com/shaker-bot/blood-boy
+https://github.com/SphericalKat/bloodhound
