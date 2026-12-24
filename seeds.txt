@@ -882,7 +882,6 @@ https://github.com/B0redDev/enderio
 https://github.com/buarli/buarlski
 https://github.com/CrowderSoup/ichor
 https://github.com/GabrielCoelhoCruz/gabtools
-https://github.com/Gabyriv/bloodmoon
 https://github.com/GamerDubz/sculptis
 https://github.com/ignateff/BloodSnake
 https://github.com/jlmarting/calculator-blood
