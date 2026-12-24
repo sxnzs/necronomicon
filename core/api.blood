@@ -1,0 +1,317 @@
+// Public JSON API documents. The published site and `necronomicon serve` both render from here.
+namespace core
+
+/// Where the public website and its JSON files are published, without a trailing slash.
+pub const PUBLISHED_URL: str = "https://sxnzs.github.io/necronomicon"
+/// Where the server answers the API, search and MCP, without a trailing slash.
+/// TODO(#7): put the real address here and in README.md before merging. CI fails until then.
+pub const HOSTED_URL: str = "https://necronomicon.example.com"
+/// The Blood version this project builds with, as in the workflows.
+pub const BLOOD_VERSION: str = "0.0.21"
+
+/// Set this to true once a release is out. Until then the API page leads with building from source.
+pub const RELEASE_IS_OUT: bool = false
+/// The image the release workflow publishes. Until a release is out, people build their own.
+pub const DOCKER_IMAGE: str = "ghcr.io/sxnzs/necronomicon"
+pub const DOWNLOADS_URL: str = "https://github.com/sxnzs/necronomicon/releases/latest"
+
+/// The bulk export that `--remote` reads.
+pub const PUBLISHED_INDEX_URL: str = "https://sxnzs.github.io/necronomicon/grimoire.json"
+
+/// Copies `state` for public use: only described Blood projects, without Discord authors or message text.
+pub fn public_state(state: GrimoireState) -> GrimoireState {
+    let out = state.clone()
+    let known: Vec<Project> = []
+    for p in state.projects {
+        if p.last_synced_epoch > 0 && p.belongs() { known.push(p.clone()) }
+    }
+    out.projects = move known
+    for p in mut out.projects {
+        for m in mut p.discord_mentions {
+            m.author = ""
+            m.excerpt = ""
+        }
+    }
+    out
+}
+
+/// True for one plain path segment: GitHub's name characters, and never `.` or `..`.
+pub fn is_safe_segment(s: str) -> bool {
+    if s.is_empty() || s == "." || s == ".." { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn field_opt_str(mut w: std.json.Writer, name: str, value: str) {
+    if value.is_empty() { w.field_null(name) } else { w.field_str(name, value) }
+}
+
+priv fn write_summary_fields(mut w: std.json.Writer, p: Project) {
+    w.field_str("id", p.key())
+    w.field_str("full_name", p.full_name)
+    w.field_str("owner", p.owner)
+    w.field_str("name", p.name)
+    field_opt_str(mut w, "description", p.description)
+    w.field_str("url", p.html_url)
+    field_opt_str(mut w, "homepage", p.homepage)
+    w.field_str("category", p.category.slug())
+    w.field_str("category_title", p.category.title())
+    field_opt_str(mut w, "license", if p.license == "NOASSERTION" { "" } else { p.license.clone() })
+    w.key("topics")
+    w.begin_array()
+    for t in p.topics { w.str(t) }
+    w.end_array()
+    w.field_u64("stars", p.stars)
+    field_opt_str(mut w, "latest_release", p.latest_release)
+    if p.purity == .Unmeasured { w.field_null("blood_ratio") } else { w.field_f64("blood_ratio", p.blood_ratio) }
+    w.field_str("blood_level", p.purity.slug())
+    w.field_bool("archived", p.archived)
+    field_opt_str(mut w, "pushed_at", p.pushed_at)
+}
+
+/// Writes the short form of a project used in every list.
+pub fn write_project_summary(mut w: std.json.Writer, p: Project) {
+    w.begin_object()
+    write_summary_fields(mut w, p)
+    w.end_object()
+}
+
+priv fn write_strings(mut w: std.json.Writer, name: str, values: Vec<str>) {
+    w.key(name)
+    w.begin_array()
+    for v in values { w.str(v) }
+    w.end_array()
+}
+
+/// What `list_popular_projects` is about: how popular a project is, and how it looks.
+priv fn write_popularity_fields(mut w: std.json.Writer, p: Project) {
+    w.field_u64("popularity", p.love())
+    w.field_u64("discord_reactions", p.reactions())
+    write_strings(mut w, "look", p.visuals.look)
+    write_strings(mut w, "motion", p.visuals.motion)
+    field_opt_str(mut w, "preview_url", p.visuals.preview_url)
+}
+
+/// Writes the short form with how popular the project is and how it looks.
+pub fn write_popular_project(mut w: std.json.Writer, p: Project) {
+    w.begin_object()
+    write_summary_fields(mut w, p)
+    write_popularity_fields(mut w, p)
+    w.end_object()
+}
+
+/// Writes every public fact about one project. Discord appears only as a reaction count.
+pub fn write_project_detail(mut w: std.json.Writer, p: Project) {
+    w.begin_object()
+    write_summary_fields(mut w, p)
+    w.field_str("clone_url", "https://github.com/${p.full_name}.git")
+    field_opt_str(mut w, "add_command", add_command(p))
+    field_opt_str(mut w, "package_name", p.package_name)
+    w.field_str("default_branch", p.default_branch)
+    w.field_str("category_reason", p.category_reason)
+    w.field_u64("forks", p.forks)
+    w.field_u64("open_issues", p.open_issues)
+    w.field_u64("release_count", p.release_count)
+    w.field_i64("stars_delta", p.stars_delta)
+    w.field_i64("forks_delta", p.forks_delta)
+    w.field_u64("blood_files", p.blood_files)
+    w.field_u64("blood_bytes", p.blood_bytes)
+    w.field_u64("other_bytes", p.regular_bytes)
+    w.key("other_languages")
+    w.begin_array()
+    for lb in p.languages {
+        w.begin_object()
+        w.field_str("language", lb.language)
+        w.field_u64("bytes", lb.bytes)
+        w.end_object()
+    }
+    w.end_array()
+    w.field_bool("has_package_blood", p.has_package_blood)
+    w.field_bool("has_workspace_blood", p.has_workspace_blood)
+    w.field_bool("tree_truncated", p.tree_truncated)
+    field_opt_str(mut w, "created_at", p.created_at)
+    w.field_i64("last_synced_epoch", p.last_synced_epoch)
+    w.field_f64("score", p.score)
+    w.field_str("rank_tier", p.lore_rank.slug())
+    write_popularity_fields(mut w, p)
+    w.end_object()
+}
+
+priv fn begin_document(mut w: std.json.Writer, state: GrimoireState) {
+    w.begin_object()
+    field_opt_str(mut w, "generated_at", state.last_sync_at)
+    w.field_str("notice", UNTRUSTED_TEXT_NOTICE)
+}
+
+/// Writes how much of the matches this answer holds, and where the next page starts.
+pub fn write_page_fields(mut w: std.json.Writer, found: Found) {
+    w.field_u64("count", found.items.len())
+    w.field_u64("total", found.total)
+    match found.next_offset() {
+        .Some(n) => w.field_u64("next_offset", n),
+        .None => w.field_null("next_offset"),
+    }
+    field_opt_str(mut w, "hint", found.hint)
+}
+
+/// Renders a whole list of projects, best first.
+pub fn render_project_list(state: GrimoireState, items: Vec<Project>, base_url: str) -> str {
+    render_found(state, Found { items: items.clone(), total: items.len() }, base_url)
+}
+
+/// Renders one page of matches.
+pub fn render_found(state: GrimoireState, found: Found, base_url: str) -> str {
+    let w = std.json.Writer.new()
+    begin_document(mut w, state)
+    write_page_fields(mut w, found)
+    w.field_str("detail_url_template", "$base_url/api/v1/projects/{id}.json")
+    w.key("projects")
+    w.begin_array()
+    for p in found.items { write_project_summary(mut w, p) }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+/// Renders the full records of the projects being compared.
+pub fn render_comparison_json(state: GrimoireState, items: Vec<Project>) -> str {
+    let w = std.json.Writer.new()
+    begin_document(mut w, state)
+    w.field_u64("count", items.len())
+    w.key("projects")
+    w.begin_array()
+    for p in items { write_project_detail(mut w, p) }
+    w.end_array()
+    w.end_object()
+    w.finish()
+}
+
+/// Code search gives 0 only when GitHub refused it, so 0 is written as null.
+priv fn field_measured(mut w: std.json.Writer, name: str, n: u64) {
+    if n == 0 { w.field_null(name) } else { w.field_u64(name, n) }
+}
+
+priv fn write_adoption(mut w: std.json.Writer, s: BloodShareSnapshot) {
+    w.begin_object()
+    field_opt_str(mut w, "captured_at", s.captured_at)
+    w.field_u64("blood_repos", s.blood_topic_repos)
+    field_measured(mut w, "blood_package_files", s.blood_package_manifests)
+    field_measured(mut w, "blood_source_files", s.blood_source_files)
+    w.key("other_languages")
+    w.begin_array()
+    for e in s.regular_languages {
+        w.begin_object()
+        w.field_str("language", e.language)
+        w.field_u64("repos", e.repo_count)
+        w.end_object()
+    }
+    w.end_array()
+    w.field_u64("other_repos_total", s.total_regular_repos)
+    w.field_f64("blood_repos_per_million", s.blood_repo_share_ppm)
+    w.field_f64("blood_percent_of_rust", s.blood_vs_rust_pct)
+    w.field_u64("catalog_projects", s.catalog_projects)
+    w.field_u64("catalog_blood_bytes", s.catalog_blood_bytes)
+    w.field_u64("catalog_other_bytes", s.catalog_regular_bytes)
+    w.field_f64("catalog_blood_percent", s.catalog_blood_pct)
+    w.key("catalog_blood_levels")
+    w.begin_object()
+    w.field_u64("pure_blood", s.pure_blood_count)
+    w.field_u64("blood_first", s.blood_first_count)
+    w.field_u64("hybrid", s.hybrid_count)
+    w.field_u64("blood_touched", s.blood_touched_count)
+    w.end_object()
+    w.field_bool("partial", s.census_partial)
+    field_opt_str(mut w, "partial_reason", s.census_note)
+    w.end_object()
+}
+
+/// Renders the GitHub census and the catalog's Blood share, without the projects.
+pub fn render_adoption_json(state: GrimoireState) -> str {
+    let w = std.json.Writer.new()
+    begin_document(mut w, state)
+    match state.latest_share {
+        .Some(s) => {
+            w.key("adoption")
+            write_adoption(mut w, s)
+        }
+        .None => w.field_null("adoption"),
+    }
+    w.end_object()
+    w.finish()
+}
+
+priv fn render_project_document(state: GrimoireState, p: Project) -> str {
+    let w = std.json.Writer.new()
+    begin_document(mut w, state)
+    w.key("project")
+    write_project_detail(mut w, p)
+    w.end_object()
+    w.finish()
+}
+
+/// Site-relative paths of every published API document except `grimoire.json`.
+pub fn api_paths(state: GrimoireState) -> Vec<str> {
+    let out: Vec<str> = ["openapi.json", "api/v1/projects.json", "api/v1/libraries.json", "api/v1/adoption.json"]
+    for c in Category.all() { out.push("api/v1/categories/${c.slug()}.json") }
+    for p in state.projects {
+        if is_safe_segment(p.owner) && is_safe_segment(p.name) { out.push("api/v1/projects/${p.key()}.json") }
+    }
+    for w in index_words(state.projects) { out.push("api/v1/words/$w.json") }
+    out
+}
+
+/// Renders the document at a site-relative `path`. `live` is false for the published files, whose description points at the hosted server.
+pub fn render_api_path(state: GrimoireState, path: str, base_url: str, live: bool) -> Option<str> {
+    match path {
+        "openapi.json" => return .Some(render_openapi_json(if live { base_url } else { HOSTED_URL })),
+        "grimoire.json" => return .Some(render_grimoire_json(state)),
+        "api/v1/projects.json" => return .Some(render_project_list(state, state.projects, base_url)),
+        "api/v1/libraries.json" => {
+            return .Some(render_project_list(state, search_projects(state.projects, "", .Some(.Charms), false, 0), base_url))
+        }
+        "api/v1/adoption.json" => return .Some(render_adoption_json(state)),
+        _ => {}
+    }
+    if !path.ends_with(".json") { return .None }
+    let stem = path[0..path.len() - 5]
+    if stem.starts_with("api/v1/categories/") {
+        let slug = stem["api/v1/categories/".len()..stem.len()]
+        for c in Category.all() {
+            if c.slug() == slug {
+                return .Some(render_project_list(state, search_projects(state.projects, "", .Some(c), false, 0), base_url))
+            }
+        }
+        return .None
+    }
+    if stem.starts_with("api/v1/words/") {
+        let .Some(found) = find_by_word(state.projects, stem["api/v1/words/".len()..stem.len()]) else { return .None }
+        return .Some(render_found(state, found, base_url))
+    }
+    if stem.starts_with("api/v1/projects/") {
+        let .Some(p) = find_project(state.projects, stem["api/v1/projects/".len()..stem.len()]) else { return .None }
+        return .Some(render_project_document(state, p))
+    }
+    .None
+}
+
+/// Reads a published `grimoire.json`. Gives `None` when the text is not one.
+pub fn decode_grimoire_json(text: str) -> Option<GrimoireState> {
+    let .Ok(v) = (try std.json.Value.parse(text)) else { return .None }
+    let .Some(arr) = v.get_view("projects") else { return .None }
+    if !arr.is_array() { return .None }
+    let state = GrimoireState { last_sync_at: json_str(v, "generated_at", "") }
+    for i in 0..arr.len() {
+        if arr.at_view(i) is .Some(item) {
+            let p = decode_project_json(item)
+            if !p.full_name.is_empty() { state.projects.push(move p) }
+        }
+    }
+    if v.get_view("blood_share") is .Some(s) && s.is_object() { state.latest_share = .Some(decode_share_json(s)) }
+    let synced: Option<std.time.Timestamp> = try std.time.parse_rfc3339(state.last_sync_at)
+    if synced is .Some(ts) { state.last_sync_epoch = ts.ns / 1_000_000_000 }
+    .Some(state)
+}

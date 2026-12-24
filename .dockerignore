@@ -1,0 +1,9 @@
+# Only what the build needs.
+*
+!app
+!core
+!net
+!site
+!LICENSE
+!package.lock
+!workspace.blood

@@ -53,7 +53,8 @@ priv fn help_text() -> str {
     out.push("  necronomicon share [options]       Show Blood vs regular languages GitHub report\n")
     out.push("  necronomicon export [--out DIR]    Export GRIMOIRE.md, grimoire.json, and SKILL.md\n")
     out.push("  necronomicon site --out DIR        Write the website's pages from the tracked projects\n")
-    out.push("  necronomicon mcp [--data DIR]      Start stdio MCP server\n\n")
+    out.push("  necronomicon serve [options]       Serve the website, JSON API and MCP over HTTP\n")
+    out.push("  necronomicon mcp [--remote]        Start stdio MCP server\n\n")
     out.push("Options:\n")
     out.push("  --data DIR               Data directory (default: $$NECRONOMICON_HOME or ~/.local/share/necronomicon)\n")
     out.push("  --export DIR             Also write agent bundle after sync/watch\n")
@@ -68,7 +69,12 @@ priv fn help_text() -> str {
     out.push("  --interval SEC           Watch interval in seconds (default: 900)\n")
     out.push("  --cycles N               Watch cycle limit (0 = infinite)\n")
     out.push("  --enrich                 Enrich ingested repos immediately via GitHub\n")
-    out.push("  --json                   Emit JSON output\n\n")
+    out.push("  --json                   Emit JSON output\n")
+    out.push("  --remote                 mcp/serve: read the published index instead of local data\n")
+    out.push("  --port N                 serve: port to listen on (default: $$PORT or 8787)\n")
+    out.push("  --bind-all               serve: accept connections from other computers\n")
+    out.push("  --public-url URL         serve: address clients use, when it is behind a proxy\n")
+    out.push("  --site DIR               serve: folder with the website's styles and scripts (default: site)\n\n")
     out.push("Environment:\n")
     out.push("  GITHUB_TOKEN / GH_TOKEN      GitHub token (enables code search & higher limits)\n")
     out.push("  DISCORD_BOT_TOKEN            Optional Discord bot token for live channel polling\n")
@@ -82,6 +88,10 @@ priv fn flag_value(args: Vec<str>, mut i: u64, flag: str) -> Option<str> {
         return .Some(args[i].clone())
     }
     .None
+}
+
+priv fn open_index(data_dir: str, remote: bool) -> Index {
+    Index { data_dir: data_dir.clone(), remote_url: if remote { .Some(core.PUBLISHED_INDEX_URL) } else { .None } }
 }
 
 priv fn history_from_state(state: core.GrimoireState, now_epoch: i64, now_iso: str) -> core.HistoryEntry {
@@ -155,7 +165,7 @@ priv fn run_one_sync(
 
 /// Executes the Necronomicon CLI against `args` (excluding argv[0]).
 pub fn run_cli(args: Vec<str>) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, http.Client } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client } {
     if args.is_empty() {
         write_stdout(help_text())
         return 0
@@ -184,6 +194,11 @@ pub fn run_cli(args: Vec<str>) -> u8
     let interval_secs = 900u64
     let cycles = 0u64
     let enrich = false
+    let remote = false
+    let port_str = std.sys.Env.var("PORT") ?? "8787"
+    let bind_all = false
+    let public_url = ""
+    let site_dir = "site"
     let positionals: Vec<str> = []
 
     let i = 1u64
@@ -218,6 +233,20 @@ pub fn run_cli(args: Vec<str>) -> u8
                 let .Some(v) = flag_value(args, mut i, tok) else { eprint_line("missing value for --cycles"); return 2 }
                 cycles = (try std.text.parse_u64(v)).ok() ?? 0
             }
+            "--port" => {
+                let .Some(v) = flag_value(args, mut i, tok) else { eprint_line("missing value for --port"); return 2 }
+                port_str = v
+            }
+            "--public-url" => {
+                let .Some(v) = flag_value(args, mut i, tok) else { eprint_line("missing value for --public-url"); return 2 }
+                public_url = v
+            }
+            "--site" => {
+                let .Some(v) = flag_value(args, mut i, tok) else { eprint_line("missing value for --site"); return 2 }
+                site_dir = v
+            }
+            "--remote" => remote = true,
+            "--bind-all" => bind_all = true,
             "--no-discord" => run_discord = false,
             "--no-github" => run_github = false,
             "--no-census" => run_census = false,
@@ -465,7 +494,17 @@ pub fn run_cli(args: Vec<str>) -> u8
             write_stdout("Exported GRIMOIRE.md, grimoire.json, and SKILL.md to $out_dir\n")
             0
         }
-        "mcp" => run_mcp_stdio(data_dir),
+        "mcp" => run_mcp_stdio(mut open_index(data_dir, remote)),
+        "serve" => {
+            let port = (try std.text.parse_u64(port_str)).ok() ?? 0
+            if port == 0 || port > 65_535 {
+                eprint_line("--port must be from 1 to 65535")
+                return 2
+            }
+            let base_url = if public_url.is_empty() { "http://127.0.0.1:$port" } else { public_url.clone() }
+            while base_url.ends_with("/") { base_url = base_url[0..base_url.len() - 1].clone() }
+            run_serve(ServeConfig { index: open_index(data_dir, remote), base_url: base_url.clone(), site_dir: site_dir.clone() }, port.to_u16(), bind_all)
+        }
         _ => {
             eprint_line("unknown command: $cmd")
             eprint_line(help_text())

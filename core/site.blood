@@ -3,6 +3,9 @@ namespace core
 
 const SITE_URL: str = "https://sxnzs.github.io/necronomicon/"
 const REPO_URL: str = "https://github.com/sxnzs/necronomicon"
+const TILE_SUMMARY: u64 = 130
+/// A longer name is set smaller on its spine and its nameplate.
+const SPINE_NAME: u64 = 14
 
 /// Escapes text for HTML content and quoted attributes.
 pub fn html_escape(s: str) -> str {
@@ -30,18 +33,20 @@ fn short_time(iso: str) -> str {
 fn push_head(mut out: str) {
     out.push("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
     out.push("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-    out.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self' data: https://github.com https://*.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com; base-uri 'none'; form-action 'none'\">\n")
+    out.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self' data: https://github.com https://*.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com https://opengraph.githubassets.com; base-uri 'none'; form-action 'none'\">\n")
     out.push("<title>Necronomicon: the most loved projects written in Blood</title>\n")
     out.push("<meta name=\"description\" content=\"A living index of projects written in the Blood language, ranked by how much people love them.\">\n")
     out.push("<meta name=\"theme-color\" content=\"#0d0910\">\n<link rel=\"canonical\" href=\"$SITE_URL\">\n")
     out.push("<meta property=\"og:title\" content=\"Necronomicon\">\n<meta property=\"og:description\" content=\"The most loved projects written in Blood, how they look, and how they move.\">\n<meta property=\"og:url\" content=\"$SITE_URL\">\n")
+    out.push("<link rel=\"service-desc\" type=\"application/vnd.oai.openapi+json\" href=\"openapi.json\">\n")
     out.push("<link rel=\"icon\" href=\"favicon.svg\">\n<link rel=\"preload\" href=\"fonts/jacquard-24.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\n")
-    out.push("<link rel=\"stylesheet\" href=\"style.css\">\n<link rel=\"modulepreload\" href=\"scene.js\">\n<script type=\"module\" src=\"swarm.js\"></script>\n</head>\n")
+    out.push("<link rel=\"stylesheet\" href=\"style.css\">\n<link rel=\"modulepreload\" href=\"scene.js\">\n<script type=\"module\" src=\"swarm.js\"></script>\n<script type=\"module\" src=\"wall.js\"></script>\n<script type=\"module\" src=\"library.js\"></script>\n</head>\n")
 }
 
 fn push_hero(mut out: str, state: GrimoireState) {
-    out.push("<header class=\"hero\" id=\"top\">\n<canvas id=\"swarm\" aria-hidden=\"true\"></canvas>\n<div class=\"hero-text\">\n")
-    out.push("<h1>Necronomicon</h1>\n<p class=\"lead\">A living index of projects written in <a href=\"https://blood-lang.org\">Blood</a>. Each insect is one of them, and the biggest are the most loved.</p>\n")
+    out.push("<header class=\"hero\" id=\"top\">\n<canvas id=\"swarm\" aria-hidden=\"true\"></canvas>\n")
+    out.push("<p class=\"doors\"><a class=\"button small\" href=\"api/\">Connect your agent</a></p>\n<div class=\"hero-text\">\n")
+    out.push("<h1>Necronomicon</h1>\n<p class=\"lead\">A living index of projects written in <a href=\"https://blood-lang.org\">Blood</a>.</p>\n")
     out.push("<p class=\"synced\">${plural(state.projects.len(), "project", "projects")}, last updated <time datetime=\"${html_escape(state.last_sync_at)}\">${html_escape(short_time(state.last_sync_at))}</time></p>\n</div>\n")
     out.push("<nav class=\"chapters\" aria-label=\"Chapters\">\n")
     for c in Category.all() {
@@ -51,51 +56,59 @@ fn push_hero(mut out: str, state: GrimoireState) {
     out.push("</nav>\n<p id=\"swarm-label\" class=\"swarm-label\" hidden></p>\n</header>\n")
 }
 
-/// The project's own preview, or its insect when it has none.
+/// The cover GitHub draws for every repository. The day of the last push is part of the address, so a
+/// cached cover renews with the project. `coverOf` in `site/card.js` builds the same address.
+fn cover_url(p: Project) -> str {
+    let day = if p.pushed_at.len() < 10 { "1" } else { "${p.pushed_at[0..10]}" }
+    "https://opengraph.githubassets.com/$day/${p.full_name}"
+}
+
+/// The project's own preview, or its GitHub cover when it has none. Its insect waits behind, for a picture
+/// that is late or gone.
 fn push_picture(mut out: str, p: Project) {
     let v = p.visuals
     if v.preview_url.is_empty() {
-        out.push("<span class=\"picture\">${specimen_svg(p.full_name)}</span>")
+        // The cover only repeats the name and description beside it, so it needs no words of its own.
+        out.push("<span class=\"picture cover\">${specimen_svg(p.full_name)}<img src=\"${html_escape(cover_url(p))}\" alt=\"\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></span>")
         return
     }
     let alt = if v.preview_alt.is_empty() { "Preview of ${p.name}" } else { v.preview_alt }
     let whole = ascii_lower(v.preview_url).ends_with(".svg")
-    out.push("<picture class=\"picture${if whole { " whole" } else { "" }}\">")
+    out.push("<span class=\"picture${if whole { " whole" } else { "" }}\">${specimen_svg(p.full_name)}<picture>")
     if v.preview_moves {
         // A still image for people who ask for reduced motion.
         out.push("<source media=\"(prefers-reduced-motion: reduce)\" srcset=\"still.svg\">")
     }
-    out.push("<img src=\"${html_escape(v.preview_url)}\" alt=\"${html_escape(alt)}\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></picture>")
+    out.push("<img src=\"${html_escape(v.preview_url)}\" alt=\"${html_escape(alt)}\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></picture></span>")
 }
 
+/// One framed picture on the wall. The large and wide frames show the description; CSS hides it on the rest.
 fn push_plate(mut out: str, p: Project) {
-    let v = p.visuals
-    out.push("<li class=\"plate ${p.category.slug()}\"><a href=\"${project_link(p)}\">")
+    out.push("<li class=\"plate ${p.category.slug()}${if p.name.len() > SPINE_NAME { " long" } else { "" }}\"><a href=\"${project_link(p)}\">")
     push_picture(mut out, p)
-    out.push("<h3>${html_escape(p.name)}</h3></a>\n")
+    out.push("<div class=\"caption\"><h3>${html_escape(p.name)}</h3>\n")
     out.push("<p class=\"love\">${plural(p.stars, "star", "stars")}")
     if p.reactions() > 0 { out.push(" and ${plural(p.reactions(), "reaction", "reactions")}") }
     out.push(" <span class=\"quiet\">by ${html_escape(p.owner)}</span></p>\n")
-    out.push("<p>${html_escape(clean_summary(p.description, 180))}</p>\n")
-    if !v.look.is_empty() || !v.motion.is_empty() {
-        out.push("<dl>")
-        if !v.look.is_empty() { out.push("<div><dt>Look</dt><dd>${html_escape(join_tags(v.look))}</dd></div>") }
-        if !v.motion.is_empty() { out.push("<div><dt>Motion</dt><dd>${html_escape(join_tags(v.motion))}</dd></div>") }
-        out.push("</dl>\n")
-    }
-    out.push("</li>\n")
+    let about = clean_summary(p.description, 110)
+    // Some projects have only a dash for a description.
+    if about.len() > 1 { out.push("<p class=\"about\">${html_escape(about)}</p>\n") }
+    out.push("</div></a></li>\n")
 }
 
+/// Pictures on the wall: six slides of six.
+const WALL_PLATES: u64 = 36
+
 fn push_beloved(mut out: str, state: GrimoireState) {
-    out.push("<section id=\"beloved\">\n<h2>The most loved</h2>\n<p class=\"intro\">Ranked by GitHub stars plus Discord reactions. The pictures are the projects' own.</p>\n<ol class=\"plates\">\n")
+    out.push("<section id=\"beloved\">\n<h2>The most loved</h2>\n<ol class=\"plates\">\n")
     let shown = 0u64
     for p in beloved_projects(state.projects, 0) {
         if p.visuals.preview_url.is_empty() || p.category == .Tomes { continue }
         push_plate(mut out, p)
         shown += 1
-        if shown == 12 { break }
+        if shown == WALL_PLATES { break }
     }
-    out.push("</ol>\n</section>\n")
+    out.push("</ol>\n<p class=\"ways\"><button class=\"turn\" type=\"button\" value=\"-1\" aria-label=\"Previous pictures\" hidden></button><a class=\"enter\" href=\"#library\">Search all ${plural(state.projects.len(), "project", "projects")}</a><button class=\"turn\" type=\"button\" value=\"1\" aria-label=\"More pictures\" hidden></button></p>\n</section>\n")
 }
 
 /// Book height from 1 to 5: the more a project is loved, the taller its book.
@@ -107,42 +120,75 @@ fn book_size(love: u64) -> u64 {
     1
 }
 
-/// A bookcase with one spine per project. The chapters below hold the same links, so the spines stay
-/// out of the tab order.
+fn push_view(mut out: str, name: str, title: str) {
+    out.push("<label class=\"view-$name\"><input type=\"radio\" name=\"view\" value=\"$name\"${if name == "library" { " checked" } else { "" }}><span>$title</span></label>")
+}
+
+fn push_ribbon(mut out: str, slug: str, title: str, count: u64) {
+    out.push("<label class=\"$slug\"><input type=\"radio\" name=\"chapter\" value=\"$slug\"${if slug == "all" { " checked" } else { "" }}><span>${html_escape(title)} <span class=\"count\">$count</span></span></label>\n")
+}
+
+/// The search, carved into the top of the bookcase, and a ribbon for each chapter. `library.js`
+/// reveals them, since they do nothing without it.
+fn push_finder(mut out: str, state: GrimoireState) {
+    out.push("<div class=\"finder\" role=\"search\" hidden>\n<div class=\"beam\">\n<div class=\"slot\"><label class=\"unseen\" for=\"q\">Search by name or description</label><input id=\"q\" type=\"search\" placeholder=\"Search the library\" aria-keyshortcuts=\"/\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" enterkeyhint=\"search\"><b class=\"unseen\" id=\"found\" role=\"status\">${plural(state.projects.len(), "project", "projects")}</b><button class=\"clear\" type=\"button\" hidden>Clear</button><kbd aria-hidden=\"true\">/</kbd></div>\n")
+    out.push("<div class=\"picks\"><select id=\"scope\" aria-label=\"Search in\"><option value=\"all\">Name and description</option><option value=\"name\">Name only</option><option value=\"about\">Description only</option></select><select id=\"order\" aria-label=\"Order\"><option value=\"best\">Best first</option><option value=\"love\">Most loved</option><option value=\"new\">Last updated</option></select></div>\n<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
+    push_view(mut out, "library", "Library")
+    push_view(mut out, "chapters", "Chapters")
+    push_view(mut out, "list", "List")
+    out.push("</fieldset>\n</div>\n")
+    out.push("<fieldset class=\"ribbons\"><legend class=\"unseen\">Chapter</legend>\n")
+    push_ribbon(mut out, "all", "All", state.projects.len())
+    for c in Category.all() {
+        push_ribbon(mut out, c.slug(), c.title(), search_projects(state.projects, "", .Some(c), false, 0).len())
+    }
+    out.push("</fieldset>\n</div>\n<p id=\"no-match\" role=\"status\" hidden>No book matches. Try fewer words, or look in every chapter.</p>\n")
+}
+
+/// One cabinet with three views of every project: spines on shelves, a page of cards for each chapter, and
+/// a list that `library.js` fills with the same cards. Without scripts the shelves and all the cards show.
+/// The arrow keys walk the shelves, so the spines stay out of the tab order.
 fn push_library(mut out: str, state: GrimoireState) {
-    out.push("<section id=\"library\">\n<h2>The library</h2>\n<p class=\"intro\">Every project, bound. The taller the book, the more it is loved. Pull one out to read it.</p>\n<ul class=\"shelves\" aria-hidden=\"true\">\n")
+    out.push("<section id=\"library\">\n<h2>The library</h2>\n")
+    out.push("<div class=\"case\">\n")
+    push_finder(mut out, state)
+    out.push("<ul class=\"shelves\" aria-label=\"Books\">\n")
     for c in Category.all() {
         let items = search_projects(state.projects, "", .Some(c), false, 0)
         if items.is_empty() { continue }
-        out.push("<li class=\"placard ${c.slug()}\"><span>${html_escape(c.title())}</span></li>\n")
+        out.push("<li class=\"placard ${c.slug()}\" data-chapter=\"${c.slug()}\"><span class=\"jar\">${specimen_svg(c.lore_name())}<b>${html_escape(c.title())}</b></span></li>\n")
         for p in items {
             let cloth = (p.name.len() + p.owner.len() * 3) % 4
-            out.push("<li class=\"book ${c.slug()} size${book_size(p.love())} cloth$cloth\"><a href=\"${project_link(p)}\" tabindex=\"-1\" title=\"${html_escape(p.full_name)}\"><span>${html_escape(p.name)}</span></a></li>\n")
+            out.push("<li class=\"book ${c.slug()} size${book_size(p.love())} cloth$cloth${if p.name.len() > SPINE_NAME { " long" } else { "" }}\" data-name=\"${html_escape(p.full_name)}\"><a href=\"${project_link(p)}\" tabindex=\"-1\"><span>${html_escape(p.name)}</span></a></li>\n")
         }
     }
-    out.push("</ul>\n</section>\n")
+    out.push("<li class=\"prop skull\" aria-hidden=\"true\"></li>\n<li class=\"prop candles\" aria-hidden=\"true\"></li>\n</ul>\n")
+    push_chapters(mut out, state)
+    out.push("<div id=\"list\" hidden><ul class=\"tiles\"></ul></div>\n</div>\n</section>\n")
 }
 
 fn push_tile(mut out: str, p: Project) {
     let facts: Vec<str> = []
     if p.stars > 0 { facts.push(plural(p.stars, "star", "stars")) }
     if p.purity != .Unmeasured { facts.push("${format_fixed(p.blood_ratio * 100.0, 0)}% Blood") }
-    out.push("<li class=\"tile\" data-name=\"${html_escape(p.full_name)}\" data-chapter=\"${p.category.slug()}\" data-love=\"${p.love()}\" data-style=\"${html_escape("${join_tags(p.visuals.look)} ${join_tags(p.visuals.motion)}")}\">")
+    out.push("<li class=\"tile ${p.category.slug()}\" data-name=\"${html_escape(p.full_name)}\" data-chapter=\"${p.category.slug()}\" data-love=\"${p.love()}\" data-stars=\"${p.stars}\" data-pushed=\"${html_escape(p.pushed_at)}\" data-style=\"${html_escape("${join_tags(p.visuals.look)} ${join_tags(p.visuals.motion)} ${join_tags(p.topics)}")}\"")
+    // The tile shows a shortened description. The search reads all of it.
+    if p.description.len() > TILE_SUMMARY { out.push(" data-about=\"${html_escape(clean_summary(p.description, 2_000))}\"") }
+    out.push(">")
     out.push("<a href=\"${project_link(p)}\">")
     push_picture(mut out, p)
-    out.push("<span class=\"name\">")
-    if !p.visuals.preview_url.is_empty() { out.push(specimen_svg(p.full_name)) }
-    out.push("<b>${html_escape(p.name)}</b></span></a><span class=\"quiet\">${html_escape(p.owner)}</span>")
-    if !p.description.is_empty() { out.push("<p>${html_escape(clean_summary(p.description, 130))}</p>") }
+    out.push("<b>${html_escape(p.name)}</b></a><span class=\"quiet\">${html_escape(p.owner)}</span>")
+    if !p.description.is_empty() { out.push("<p>${html_escape(clean_summary(p.description, TILE_SUMMARY))}</p>") }
     if !facts.is_empty() { out.push("<p class=\"love\">${join_tags(facts)}</p>") }
     out.push("</li>\n")
 }
 
+/// Each chapter lists every project. `pages.js` shows them eight at a time.
 fn push_chapters(mut out: str, state: GrimoireState) {
-    out.push("<div id=\"index\">\n<p class=\"search\" hidden><label for=\"q\">Search every project by name, description or style</label><input id=\"q\" type=\"search\" autocomplete=\"off\" spellcheck=\"false\"></p>\n<p id=\"no-match\" hidden>No project matches. Try a shorter word.</p>\n")
+    out.push("<div id=\"index\">\n")
     for c in Category.all() {
         let items = search_projects(state.projects, "", .Some(c), false, 0)
-        out.push("<section class=\"chapter ${c.slug()}\" id=\"${c.slug()}\">\n<div class=\"chapter-head\">${specimen_svg(c.lore_name())}<div><h2>${html_escape(c.title())}</h2>\n<p class=\"lore-name\">${html_escape(c.lore_name())}</p>\n<p class=\"intro\">${html_escape(c.lore_epigraph())}</p></div></div>\n")
+        out.push("<section class=\"chapter ${c.slug()}\" id=\"${c.slug()}\">\n<div class=\"chapter-head\">${specimen_svg(c.lore_name())}<div><h2>${html_escape(c.title())}</h2>\n<p class=\"lore-name\">${html_escape(c.lore_name())}</p></div><p class=\"tally\" data-all=\"${items.len()}\">${plural(items.len(), "project", "projects")}</p></div>\n")
         if items.is_empty() {
             out.push("<p>Nothing here yet.</p>\n</section>\n")
             continue
@@ -154,23 +200,55 @@ fn push_chapters(mut out: str, state: GrimoireState) {
     out.push("</div>\n")
 }
 
+/// One vial on the shelf, `part` of `whole` full. Its liquid is drawn in the glass that `site/vial.svg` lays
+/// over it, between 62, the shoulder, and 181, the floor. What is too little to stand in the glass wets its floor.
+fn push_vial(mut out: str, class: str, part: u64, whole: u64, name: str) {
+    let top = 181.0 - 119.0 * part.to_f64() / whole.to_f64()
+    let y = format_fixed(if top > 178.0 { 179.0 } else { top }, 1)
+    out.push("<li class=\"$class\"><span class=\"vial\"><svg viewBox=\"0 0 80 200\" aria-hidden=\"true\"><path class=\"glass\" d=\"M30 34V46C30 54 14 54 14 66V178Q14 184 20 184H60Q66 184 66 178V66C66 54 50 54 50 46V34Z\"/>")
+    // The drop falls behind the liquid, so it is gone once it reaches the surface.
+    if class == "ours" { out.push("<path class=\"drop\" d=\"M40 38C43 46 47 51 47 57A7 7 0 0 1 33 57C33 51 37 46 40 38Z\"/>") }
+    if top <= 178.0 { out.push("<path class=\"liquid\" d=\"M17 ${y}V178Q17 181 20 181H60Q63 181 63 178V${y}Z\"/>") }
+    out.push("<ellipse class=\"top\" cx=\"40\" cy=\"$y\" rx=\"23\" ry=\"3\"/></svg></span><b>${html_escape(name)}</b> <span class=\"count\">${format_u64_commas(part)}</span></li>\n")
+}
+
+/// Vials on one scale, where the most used language fills its glass. The others count repositories on GitHub.
+/// Blood, in the middle, counts the projects in this index, so its vial fills as the index grows.
 fn push_share(mut out: str, state: GrimoireState) {
     let .Some(s) = state.latest_share else { return }
-    out.push("<section id=\"share\">\n<h2>A million repositories</h2>\n")
-    out.push("<p class=\"intro\">Each speck stands for one repository in a million, shared out by language. Blood gets about ${format_fixed(s.blood_repo_share_ppm, 1)} specks, shown under the lens.</p>\n")
-    out.push("<div class=\"field\" data-ppm=\"${format_fixed(s.blood_repo_share_ppm, 3)}\" hidden><canvas width=\"1250\" height=\"800\" aria-hidden=\"true\"></canvas></div>\n")
-    out.push("<table>\n<thead><tr><th scope=\"col\">Language</th><th scope=\"col\" class=\"num\">GitHub repositories</th></tr></thead>\n<tbody>\n")
-    out.push("<tr class=\"ours\"><td>Blood</td><td class=\"num\">${format_u64_commas(s.blood_topic_repos)}</td></tr>\n")
     let langs = s.regular_languages.clone()
     langs.sort_by(|a: LanguageCensusEntry, b: LanguageCensusEntry| {
         if a.repo_count > b.repo_count { return .Less }
         if a.repo_count < b.repo_count { return .Greater }
         .Equal
     })
+    if langs.is_empty() || langs[0].repo_count == 0 { return }
+    let ours = state.projects.len()
+    let most = if ours > langs[0].repo_count { ours } else { langs[0].repo_count }
+    out.push("<section id=\"share\">\n<h2>Filling the vial</h2>\n<ul class=\"vials\">\n")
+    let middle = langs.len() / 2
+    let i = 0u64
     for e in langs {
-        out.push("<tr data-language=\"${html_escape(e.language)}\" data-count=\"${e.repo_count}\"><td>${html_escape(e.language)}</td><td class=\"num\">${format_u64_commas(e.repo_count)}</td></tr>\n")
+        if i == middle { push_vial(mut out, "ours", ours, most, "Blood") }
+        push_vial(mut out, "tone${i % 8}", e.repo_count, most, e.language)
+        i += 1
     }
-    out.push("</tbody>\n</table>\n<p class=\"intro\">Only repositories tagged as Blood are counted, so the real number is higher. Inside the projects tracked here, ${format_fixed(s.catalog_blood_pct, 0)}% of the code is Blood.</p>\n</section>\n")
+    out.push("</ul>\n</section>\n")
+}
+
+fn push_way(mut out: str, href: str, name: str, about: str) {
+    out.push("<li><a href=\"$href\"><b>$name</b> <span>$about</span></a></li>\n")
+}
+
+/// The altar at the end of the page: the index for agents, three ways to take part, and the small print.
+fn push_footer(mut out: str) {
+    out.push("<footer>\n<div class=\"altar\" id=\"agents\">\n<h2>Give it to your agent</h2>\n")
+    out.push("<p>Your agent can search the index, compare libraries and find the command that adds one. There is nothing to install. Programs can read the same index through the <a href=\"api/\">API</a>.</p>\n")
+    out.push("<p class=\"doors\"><a class=\"button main\" href=\"api/\">Connect your agent</a></p>\n<ul>\n")
+    push_way(mut out, "$REPO_URL/issues/new?template=add-project.yml", "Add a project", "Tell us what is missing")
+    push_way(mut out, "$REPO_URL/blob/main/CONTRIBUTING.md", "Help build it", "Read how to contribute")
+    push_way(mut out, REPO_URL, "Source code", "See it on GitHub")
+    out.push("</ul>\n<p class=\"fine\">Chapters are chosen by reading each project's own words, so a few books stand on the wrong shelf. Names, pictures and descriptions belong to their authors.</p>\n</div>\n</footer>\n")
 }
 
 /// Renders the complete `index.html` for the public website.
@@ -182,9 +260,9 @@ pub fn render_site_html(state: GrimoireState) -> str {
     out.push("<main>\n")
     push_beloved(mut out, state)
     push_library(mut out, state)
-    push_chapters(mut out, state)
     push_share(mut out, state)
-    out.push("<section id=\"agents\">\n<h2>Give it to your agent</h2>\n<p class=\"intro\">The same index comes as files an agent can read: <a href=\"GRIMOIRE.md\">GRIMOIRE.md</a>, <a href=\"grimoire.json\">grimoire.json</a> and <a href=\"SKILL.md\">SKILL.md</a>. The <a href=\"$REPO_URL\">command-line tool</a> also runs as an MCP server.</p>\n</section>\n</main>\n")
-    out.push("<footer>\n<p>Chapters, looks and motion are guessed from each project's own words, so some land in odd places. Names, pictures and descriptions belong to their authors.</p>\n<p><a href=\"$REPO_URL/issues/new?template=add-project.yml\">Add a missing project</a>, <a href=\"$REPO_URL/blob/main/CONTRIBUTING.md\">help build this</a>, or read the <a href=\"$REPO_URL\">source on GitHub</a>.</p>\n</footer>\n</body>\n</html>\n")
+    out.push("</main>\n")
+    push_footer(mut out)
+    out.push("</body>\n</html>\n")
     out
 }

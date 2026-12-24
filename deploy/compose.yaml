@@ -1,0 +1,33 @@
+# The public server: Necronomicon behind nginx. README.md explains the setup.
+name: necronomicon
+
+services:
+  necronomicon:
+    image: ghcr.io/sxnzs/necronomicon:latest
+    build: ..
+    command: ["serve", "--remote", "--bind-all", "--public-url", "https://${DOMAIN:?Put DOMAIN=your.domain in deploy/.env}"]
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    # No ports: only nginx can reach it.
+
+  nginx:
+    image: nginx:1.28-alpine
+    depends_on: [necronomicon]
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports: ["80:80", "443:443"]
+    restart: unless-stopped
+    volumes:
+      - ./nginx.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ${CERTIFICATES:-/etc/letsencrypt}:/etc/letsencrypt:ro
+      - acme:/var/www/acme:ro
+      - cache:/var/cache/nginx/necronomicon
+
+volumes:
+  acme:
+    name: necronomicon-acme
+  cache:

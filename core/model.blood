@@ -93,6 +93,12 @@ pub struct Project {
     pub blood_files: u64 = 0,
     pub blood_bytes: u64 = 0,
     pub has_package_blood: bool = false,
+    /// Name in the `package.blood` at the repository root. Empty when there is none.
+    pub package_name: str = "",
+    /// Where that manifest was read: `tag=v1.0.0` or `branch=main`.
+    pub package_ref: str = "",
+    /// True when that manifest names a program to run.
+    pub package_runs: bool = false,
     pub has_workspace_blood: bool = false,
     pub tree_truncated: bool = false,
     pub regular_bytes: u64 = 0,
@@ -393,6 +399,23 @@ pub fn json_bool(v: std.json.Value, key: str, fallback: bool) -> bool {
     }
 }
 
+/// The member names of an object, in order. None for anything else.
+pub fn json_keys(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if !v.is_object() { return out }
+    let text = v.encode()
+    let cur = std.json.Cursor.new(std.bytes.of_str(text).view_of())
+    try {
+        loop {
+            let .Some(f) = cur.next_field()? else { return out }
+            out.push(f.key_str()?)
+        }
+    } catch {
+        std.json.Bad { .. } => return out,
+    }
+    out
+}
+
 pub fn json_str_vec(v: std.json.Value, key: str) -> Vec<str> {
     let out: Vec<str> = []
     let .Some(arr) = v.get_view(key) else { return out }
@@ -447,6 +470,9 @@ pub fn write_project_json(mut w: std.json.Writer, p: Project) {
     w.field_u64("blood_files", p.blood_files)
     w.field_u64("blood_bytes", p.blood_bytes)
     w.field_bool("has_package_blood", p.has_package_blood)
+    w.field_str("package_name", p.package_name)
+    w.field_str("package_ref", p.package_ref)
+    w.field_bool("package_runs", p.package_runs)
     w.field_bool("has_workspace_blood", p.has_workspace_blood)
     w.field_bool("tree_truncated", p.tree_truncated)
     w.field_u64("regular_bytes", p.regular_bytes)
@@ -544,6 +570,9 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
         blood_files: json_u64(v, "blood_files", 0),
         blood_bytes: json_u64(v, "blood_bytes", 0),
         has_package_blood: json_bool(v, "has_package_blood", false),
+        package_name: json_str(v, "package_name", ""),
+        package_ref: json_str(v, "package_ref", ""),
+        package_runs: json_bool(v, "package_runs", false),
         has_workspace_blood: json_bool(v, "has_workspace_blood", false),
         tree_truncated: json_bool(v, "tree_truncated", false),
         regular_bytes: json_u64(v, "regular_bytes", 0),

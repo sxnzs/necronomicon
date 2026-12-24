@@ -23,7 +23,7 @@ pub fn Category.parse(s: str) -> Option<Category> {
     match ascii_lower(std.text.trim(s)) {
         "daemons" | "daemon" | "demons" | "demon" | "entities" | "outer" => .Some(.Daemons),
         "spells" | "spell" | "incantations" | "incantation" | "cli" => .Some(.Spells),
-        "charms" | "charm" | "seals" | "seal" | "wards" | "ward" | "libs" | "lib" => .Some(.Charms),
+        "charms" | "charm" | "seals" | "seal" | "wards" | "ward" | "libs" | "lib" | "libraries" | "library" => .Some(.Charms),
         "gates" | "gate" | "portals" | "portal" | "thresholds" | "ui" | "net" => .Some(.Gates),
         "relics" | "relic" | "artifacts" | "artifact" | "instruments" | "compilers" => .Some(.Relics),
         "tomes" | "tome" | "lore" | "chronicles" | "docs" | "guides" => .Some(.Tomes),
@@ -121,36 +121,47 @@ pub fn classify_project(p: Project) -> (Category, str) {
         "sqlite", "postgres", "redis", "queue", "worker", "scheduler", "orchestrator",
         "service", "assistant", "opencode", "bloodborne", "computer-use",
     ], 3, mut h_daemons)
+    s_daemons += score_keywords(hay, ["mcp server"], 6, mut h_daemons)
 
     let h_spells: Vec<str> = []
     let s_spells = score_keywords(hay, [
         "cli", "tool", "utility", "grep", "find", "awk", "jq", "sed", "diff",
         "lint", "linter", "fmt", "format", "script", "workflow", "shell", "cmd", "runner",
-        "build", "deploy", "sync", "tracker", "migrator",
+        "build", "deploy", "sync", "tracker", "migrator", "command line", "git", "disk", "monitor",
+        "scanner", "package manager", "cleanup",
     ], 3, mut h_spells)
 
+    // What a project says it is outweighs what it is about: a "terminal UI library" is a library.
     let h_charms: Vec<str> = []
-    let s_charms = score_keywords(hay, [
-        "lib", "library", "sdk", "pkg", "package", "parse", "parser", "codec", "json",
-        "toml", "yaml", "csv", "xml", "crypto", "tls", "auth", "oauth", "jwt",
-        "security", "hash", "bind", "binding", "ffi", "verify", "test", "testing", "mock", "fuzz",
-        "math", "regex", "fuzzy",
+    let s_charms = score_keywords(hay, ["library", "libraries", "sdk", "framework", "bindings", "toolkit"], 12, mut h_charms)
+    // Saying it twice makes it no more of a library.
+    if s_charms > 12 { s_charms = 12 }
+    // A package that builds no program is there to be used by others.
+    let only_package = !p.package_name.is_empty() && !p.package_runs
+    if only_package { s_charms += 2; h_charms.push("package without a program") }
+    s_charms += score_keywords(hay, ["for blood", "for the blood", "caps: []"], 2, mut h_charms)
+    s_charms += score_keywords(hay, [
+        "lib", "client for", "parse", "parser", "codec", "crypto", "tls", "auth", "oauth", "jwt", "hash", "bind", "binding",
+        "math", "regex", "fuzzy", "validator",
     ], 3, mut h_charms)
+    // Formats and testing come up in every kind of project, so they decide nothing.
 
     let h_gates: Vec<str> = []
     let s_gates = score_keywords(hay, [
         "tui", "ui", "gui", "terminal", "term", "ratatui", "batatui", "http",
         "grpc", "quic", "websocket", "net", "network", "proxy", "router", "web",
         "browser", "editor", "ide", "lsp", "protocol", "ssh", "irc", "discord",
-        "chat", "window",
+        "chat", "window", "app", "desktop", "menu bar", "viewer", "launcher", "keyboard", "dictation",
     ], 3, mut h_gates)
+    // Naming a platform hints at an app, but command-line tools name theirs too.
+    s_gates += score_keywords(hay, ["macos"], 1, mut h_gates)
 
     let h_relics: Vec<str> = []
     let s_relics = score_keywords(hay, [
         "compiler", "vm", "interpreter", "programming language", "bytecode", "transpiler", "wasm", "llvm", "jit",
         "os", "kernel", "driver", "embedded", "gpu", "shader", "wgsl", "3d",
         "render", "engine", "audio", "synth", "game", "emulator", "simulator",
-        "cad", "voxel", "physics",
+        "cad", "voxel", "physics", "minecraft", "mod", "opengl", "typeface",
     ], 3, mut h_relics)
 
     let h_tomes: Vec<str> = []
@@ -158,7 +169,7 @@ pub fn classify_project(p: Project) -> (Category, str) {
         "awesome", "book", "guide", "docs", "tutorial", "example", "examples",
         "demo", "template", "starter", "benchmark", "bench", "experiment",
         "experiments", "research", "spec", "rfc", "notes", "learn", "course",
-        "snippet", "snippets",
+        "snippet", "snippets", "blog",
     ], 3, mut h_tomes)
 
     let best_cat: Category = .Tomes
@@ -172,14 +183,9 @@ pub fn classify_project(p: Project) -> (Category, str) {
     if s_relics > best_score { best_cat = .Relics; best_score = s_relics; best_hits = h_relics }
     if s_tomes > best_score { best_cat = .Tomes; best_score = s_tomes; best_hits = h_tomes }
 
-    if best_score == 0 {
-        if p.has_workspace_blood {
-            return (.Spells, "has workspace.blood")
-        }
-        if p.has_package_blood {
-            return (.Charms, "has package.blood")
-        }
-        return (.Tomes, "default archive")
+    if best_score < 2 {
+        if p.has_package_blood || p.has_workspace_blood { return (.Spells, "no telling words, has a Blood package") }
+        return (.Tomes, "no telling words")
     }
     let joined = ""
     for i in 0..best_hits.len() {

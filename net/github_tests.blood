@@ -26,6 +26,8 @@ test "enriches repo with git tree blood bytes and regular languages offline" {
             200,
             r#"[{"tag_name":"v0.2.0"}]"#,
         ))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/orhun/batatui/v0.2.0/package.blood" }, 404, "404: Not Found"))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/orhun/batatui/main/package.blood" }, 200, "Package {\n    name: \"tui\"\n}"))
 
     provide { http.Client.Stub(move cfg) } {
         let gh = GitHubConfig {}
@@ -37,8 +39,10 @@ test "enriches repo with git tree blood bytes and regular languages offline" {
         assert p.regular_bytes == 1000
         assert p.has_package_blood
         assert p.purity == .PureBlood
-        assert p.category == .Gates
+        assert p.category == .Charms
         assert p.latest_release == "v0.2.0"
+        // The release has no such tag, so the command falls back to the branch.
+        assert core.add_command(p) == "blood pkg add https://github.com/orhun/batatui.git --branch=main --name=tui"
     }
 }
 

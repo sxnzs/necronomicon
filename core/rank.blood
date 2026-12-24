@@ -96,28 +96,12 @@ pub fn rising_projects(projects: Vec<Project>, now_epoch: i64, limit: u64) -> Ve
 
 /// Filters ranked projects by query, optional category, purity, and limit.
 pub fn search_projects(projects: Vec<Project>, query: str, category: Option<Category>, pure_only: bool, limit: u64) -> Vec<Project> {
-    let q = ascii_lower(std.text.trim(query))
-    let out: Vec<Project> = []
-    for p in projects {
-        if category is .Some(cat) && p.category != cat { continue }
-        if pure_only && p.purity != .PureBlood { continue }
-        if !q.is_empty() {
-            let hay = ascii_lower("${p.full_name} ${p.description} ${p.category.slug()} ${p.category_reason} ")
-            for t in p.topics {
-                hay.push(ascii_lower(t))
-                hay.push(" ")
-            }
-            if !hay.contains(q) { continue }
-        }
-        out.push(p.clone())
-        if limit > 0 && out.len() >= limit { break }
-    }
-    out
+    find_projects(projects, Search { query: query.clone(), category, pure_only, limit })
 }
 
-/// Finds a project by `owner/repo` (case-insensitive).
+/// Finds a project by `owner/repo` or GitHub address, in any case.
 pub fn find_project(projects: Vec<Project>, repo: str) -> Option<Project> {
-    let want = ascii_lower(std.text.trim(repo))
+    let want = repo_id(repo)
     for p in projects {
         if ascii_lower(p.full_name) == want {
             return .Some(p.clone())

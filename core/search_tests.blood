@@ -1,0 +1,108 @@
+namespace core
+
+priv fn shelf() -> Vec<Project> {
+    let rows: [(str, str, str); 6] = [
+        ("ann", "quickjson", "A fast JSON parser and writer"),
+        ("bob", "webby", "HTTP client with JSON support"),
+        ("cat", "batatui", "Terminal user interfaces"),
+        ("dan", "painted", "Paint pictures of maids"),
+        ("eve", "tables", "Reads parsed JSON lines"),
+        ("fay", "awesome-blood", "Every library, listed"),
+    ]
+    let out: Vec<Project> = []
+    for (owner, name, about) in rows {
+        let p = Project.candidate(owner, name, "manual", 1)
+        p.description = about.clone()
+        out.push(p)
+    }
+    out
+}
+
+priv fn names(query: str) -> str {
+    let out = ""
+    for p in find_projects(shelf(), Search { query: query.clone() }) { out.push("${p.name} ") }
+    out
+}
+
+test "search matches every word in any order and ending" {
+    assert names("json parser").starts_with("quickjson ")
+    assert names("parsing json") == names("json parser")
+    assert !names("json parser").contains("webby")
+    assert names("a client for http") == "webby "
+    assert names("libraries").contains("awesome-blood")
+    assert names("json nothing").is_empty()
+    assert names("?!").is_empty()
+}
+
+test "short words match whole words or endings only" {
+    assert names("ui") == "batatui "
+    assert names("ai").is_empty()
+}
+
+test "an exact name comes first, and no query keeps the ranking" {
+    assert names("tables").starts_with("tables ")
+    assert names("cat/batatui").starts_with("batatui ")
+    assert names("").starts_with("quickjson webby batatui ")
+}
+
+test "archived projects come last" {
+    let all = shelf()
+    all[0].archived = true
+    let found = find_projects(all, Search { query: "json" })
+    assert found.len() == 3
+    assert found[2].name == "quickjson"
+}
+
+test "a wrong name suggests close ones" {
+    assert similar_projects(shelf(), "someone/BATATUI") == ["cat/batatui"]
+    assert similar_projects(shelf(), "cat/batatu") == ["cat/batatui"]
+    assert similar_projects(shelf(), "x/y").is_empty()
+    assert not_found_text(shelf(), "zzz/zzz").contains("owner/repo")
+    assert missing_projects_text(shelf(), ["cat/batatui"]).is_empty()
+    let both = missing_projects_text(shelf(), ["no/one", "cat/batatui", "no/two"])
+    assert both.contains("no/one") && both.contains("no/two") && !both.contains("\"cat/batatui\"")
+    assert find_project(shelf(), "https://github.com/Cat/batatui/").is_some()
+    assert repo_id("github:cat/batatui.git") == "cat/batatui"
+}
+
+test "the add command uses the package's own name and never carries unsafe text" {
+    let p = Project.candidate("ann", "blood-json", "manual", 1)
+    p.has_package_blood = true
+    p.latest_release = "v1.0.0"
+    assert add_command(p).is_empty()
+    p.package_name = "json"
+    p.package_ref = "tag=v1.0.0"
+    assert add_command(p) == "blood pkg add https://github.com/ann/blood-json.git --tag=v1.0.0 --name=json"
+    for bad in ["v1; rm -rf ~", "$$(id)", "-x", "a b", "`id`", "v1\nid", "../x", ""] {
+        p.package_ref = "tag=$bad"
+        assert add_command(p).is_empty()
+    }
+    p.package_ref = "branch=main"
+    p.package_runs = true
+    p.category = .Spells
+    assert add_command(p).is_empty()
+    p.category = .Charms
+    assert !add_command(p).is_empty()
+    p.package_name = "json --allow-ffi"
+    assert add_command(p).is_empty()
+}
+
+test "pages cover every match once" {
+    let first = find_page(shelf(), Search { limit: 4 })
+    assert first.total == 6 && first.items.len() == 4
+    let .Some(at) = first.next_offset() else { assert false; return }
+    let last = find_page(shelf(), Search { limit: 4, offset: at })
+    assert last.items.len() == 2 && last.total == 6 && last.next_offset().is_none()
+    assert find_page(shelf(), Search { offset: 99, limit: 4 }).items.is_empty()
+}
+
+test "an empty search names the filter or word at fault" {
+    let by_filter = why_nothing(shelf(), Search { query: "json", license: "MIT", limit: 5 })
+    assert by_filter.contains("Without license MIT: 3.")
+    assert why_nothing(shelf(), Search { query: "!!!" }).contains("no letters")
+    let past = find_explained(shelf(), Search { limit: 4, offset: 99 })
+    assert past.hint.contains("6 matches") && past.hint.contains("offset 0")
+    assert find_explained(shelf(), Search { limit: 4 }).hint.is_empty()
+    let by_word = why_nothing(shelf(), Search { query: "json spaceship" })
+    assert by_word.contains("json: 3.") && by_word.contains("spaceship: 0.")
+}

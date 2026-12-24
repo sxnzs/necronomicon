@@ -1,0 +1,140 @@
+// What the MCP tools are called, what they say about themselves, and the text they answer with.
+// The MCP server, `SKILL.md` and the API reference all read the names and wording from here.
+namespace core
+
+pub struct AgentTool {
+    pub name: str,
+    pub title: str,
+    /// One line for people and for `SKILL.md`.
+    pub brief: str,
+    /// What an agent reads when it chooses a tool: what it does, when to use it, what comes next.
+    pub description: str,
+}
+
+pub fn agent_tools() -> Vec<AgentTool> {
+    [
+        AgentTool {
+            name: "search_projects",
+            title: "Search projects by what they do",
+            brief: "Finds projects by what they do, such as `json parser`. Category `charms` keeps libraries only.",
+            description: "Search Blood projects and libraries by what they do, such as \"json parser\" or \"http client\". Use this first when you need something specific. Each word must appear in the name, topics, description or category, in any order and any ending; the closest match comes first. One to three plain words work best. Set category to \"charms\" for libraries only. Next: get_project for one result, or compare_projects to choose between several.",
+        },
+        AgentTool {
+            name: "list_projects",
+            title: "List projects, best first",
+            brief: "Lists the top-ranked projects, overall or in one category.",
+            description: "List the top-ranked Blood projects, overall or in one category. Use this to browse when you have no search words, for example the best libraries (category \"charms\") or the best command-line tools (\"spells\"). Rank combines stars, forks, releases, recent activity and share of Blood code. To look for something specific, use search_projects.",
+        },
+        AgentTool {
+            name: "get_project",
+            title: "Get one project's full record",
+            brief: "Gives one project's full record: clone address, `blood pkg add` command, license, releases and languages.",
+            description: "Get the full record of one project: clone address, the command that adds it as a dependency, license, releases, activity, open issues and languages. Use this before recommending or depending on a project. Takes owner/repo or a GitHub address. When the name is wrong, the answer suggests close ones.",
+        },
+        AgentTool {
+            name: "compare_projects",
+            title: "Compare projects side by side",
+            brief: "Puts 2 to 5 projects side by side, to choose between them.",
+            description: "Compare 2 to 5 projects side by side: purpose, stars, license, latest release, last push, open issues, share of Blood code and how to add each one. Use this to choose between search results, instead of calling get_project for each.",
+        },
+        AgentTool {
+            name: "list_new_projects",
+            title: "List new and rising projects",
+            brief: "Lists projects that are new, gaining stars or recently updated.",
+            description: "List projects that are new to the index, gaining stars or forks, or updated in the last 30 days, with the fastest risers first. Use this for \"what's new in Blood\". It does not measure quality; for the best projects use list_projects.",
+        },
+        AgentTool {
+            name: "list_popular_projects",
+            title: "List the most popular projects",
+            brief: "Lists the most popular projects by stars and Discord reactions, with how they look and move.",
+            description: "List the most popular projects by GitHub stars plus Discord reactions, with visual style, motion and a preview image from each README. Use this for showcases, galleries and design inspiration. To choose a dependency, use search_projects.",
+        },
+        AgentTool {
+            name: "compare_languages",
+            title: "Compare Blood with other languages",
+            brief: "Compares Blood with other languages on GitHub. Only repositories tagged `blood-lang` are counted, so the real figure for Blood is higher.",
+            description: "Report how widely Blood is used: GitHub repository counts for Blood next to Python, Rust, Go and others, and how much of the indexed code is Blood. Use this for questions about adoption, not about any one project. Only repositories tagged blood-lang are counted, so the real figure for Blood is higher.",
+        },
+        AgentTool {
+            name: "get_skill",
+            title: "Learn to use Necronomicon",
+            brief: "Teaches an agent to use Necronomicon: the steps for picking a library, what each tool and category is for, and what the answers mean. Call it first. The answer is a `SKILL.md` file, so it can also be saved as a skill.",
+            description: "Get the guide to this server, as a SKILL.md file: the steps for picking and adding a Blood library, what each tool and category is for, and what the fields in the answers mean. Use this first, once per session, if you have not already loaded the necronomicon skill. It takes no arguments and works even when the index is down. To keep it for later sessions, save the text as a skill. Next: search_projects.",
+        },
+    ]
+}
+
+/// "87% Blood", or that nobody measured it.
+priv fn blood_text(p: Project) -> str {
+    if p.purity == .Unmeasured { "Blood share not measured" } else { "${format_fixed(p.blood_ratio * 100.0, 0)}% Blood" }
+}
+
+priv fn license_text(p: Project) -> str {
+    if p.license.is_empty() || p.license == "NOASSERTION" { "unknown" } else { p.license.clone() }
+}
+
+priv fn or_none(s: str) -> str { if s.is_empty() { "none" } else { s.clone() } }
+
+/// Today's name for a tool, given the name an older setup may still use.
+pub fn current_tool_name(name: str) -> str {
+    match name {
+        "search_tome" => "search_projects",
+        "consult_grimoire" => "list_projects",
+        "inspect_entity" => "get_project",
+        "summon_latest" => "list_new_projects",
+        "summon_beloved" => "list_popular_projects",
+        "blood_share" => "compare_languages",
+        _ => name.clone(),
+    }
+}
+
+/// A list for agents, which says when there is more to read.
+pub fn render_tool_list(found: Found, title: str) -> str {
+    let items = found.items
+    if items.is_empty() { return "$title: nothing to show. ${found.hint}\n" }
+    let out = "$title: ${plural(found.total, "project", "projects")}"
+    if items.len() < found.total { out.push(", showing ${found.offset + 1} to ${found.offset + items.len()}") }
+    out.push("\n")
+    for i in 0..items.len() {
+        let p = items[i]
+        out.push("${found.offset + i + 1}. ${p.full_name} (${p.category.title()}; ${plural(p.stars, "star", "stars")}; license ${license_text(p)}; release ${or_none(p.latest_release)}; ${blood_text(p)}")
+        if p.archived { out.push("; ARCHIVED") }
+        out.push(")\n")
+        if !p.description.is_empty() { out.push("   ${clean_summary(p.description, 160)}\n") }
+    }
+    if found.next_offset() is .Some(n) { out.push("For more, repeat the call with offset $n, or add a filter.\n") }
+    out.push("Next: get_project gives one project's clone address and the command to add it.\n")
+    out
+}
+
+/// Projects side by side as a Markdown table, one column each.
+pub fn render_comparison(items: Vec<Project>) -> str {
+    let rows: [str; 12] = ["Purpose", "Category", "Stars", "License", "Latest release", "Last push", "Open issues", "Blood code", "Archived", "Has package.blood", "Clone", "Add"]
+    let out = "| |"
+    for p in items { out.push(" ${p.full_name} |") }
+    out.push("\n| --- |")
+    for _ in items { out.push(" --- |") }
+    out.push("\n")
+    for r in 0..rows.len() {
+        out.push("| ${rows[r]} |")
+        for p in items {
+            let cell = match r {
+                0 => clean_summary(p.description, 160),
+                1 => p.category.title(),
+                2 => format_u64_commas(p.stars),
+                3 => license_text(p),
+                4 => or_none(p.latest_release),
+                5 => or_none(p.pushed_at),
+                6 => "${p.open_issues}",
+                7 => blood_text(p),
+                8 => if p.archived { "yes" } else { "no" },
+                9 => if p.has_package_blood { "yes" } else { "no" },
+                10 => "https://github.com/${p.full_name}.git",
+                _ => or_none(add_command(p)),
+            }
+            out.push(" ${clean_summary(cell, 200)} |")
+        }
+        out.push("\n")
+    }
+    out
+}

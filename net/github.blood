@@ -111,6 +111,18 @@ priv fn preview_is_moving_webp(url: str) -> bool needs { http.Client } {
     core.is_animated_webp(resp.body.view_of())
 }
 
+/// Reads the `package.blood` at the root of `repo`, at a tag or branch. Uses the raw file host, which
+/// does not count against the API limit, and sends no token.
+priv fn fetch_manifest(repo: str, at: str) -> Option<core.Manifest> needs { http.Client } {
+    if !core.is_safe_ref(at) { return .None }
+    let built = try http.ClientRequest.get("https://raw.githubusercontent.com/$repo/$at/package.blood").with_header("Accept-Encoding", "identity")
+    let .Ok(req) = built else { return .None }
+    let res = try http.Client.execute(req)
+    let .Ok(resp) = res else { return .None }
+    if resp.status != 200 { return .None }
+    core.read_manifest(std.text.from_utf8_lossy(resp.body.view_of()))
+}
+
 /// Reads `full_name` from each search result, looking inside `nested_key` when it is non-empty.
 priv fn search_full_names(body: str, nested_key: str) -> Vec<str> {
     let names: Vec<str> = []
@@ -273,12 +285,15 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
     let blood_files = 0u64
     let blood_bytes = 0u64
     let has_pkg = false
+    let has_root_pkg = false
     let has_ws = false
     let truncated = false
+    let sha256_repo = false
     let media_paths: Vec<str> = []
     if extra[1] is .Some(tbody) {
         if (try std.json.Value.parse(tbody)) is .Ok(tv) {
             truncated = core.json_bool(tv, "truncated", false)
+            sha256_repo = core.json_str(tv, "sha", "").len() == 64
             if tv.get_view("tree") is .Some(entries) && entries.is_array() {
                 for i in 0..entries.len() {
                     if entries.at_view(i) is .Some(entry) {
@@ -293,6 +308,7 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
                         if core.is_media_path(path) { media_paths.push(path.clone()) }
                         if path == "package.blood" || path.ends_with("/package.blood") {
                             has_pkg = true
+                            if path == "package.blood" { has_root_pkg = true }
                         }
                         if path == "workspace.blood" || path.ends_with("/workspace.blood") {
                             has_ws = true
@@ -313,6 +329,21 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
                 latest_release = core.json_str(first, "tag_name", "")
             }
         }
+    }
+
+    // The release may have a package where the branch has none, and a release's tag may not exist.
+    let manifest = core.Manifest {}
+    let package_ref = ""
+    if has_pkg || truncated {
+        if !latest_release.is_empty() && fetch_manifest(canonical, latest_release) is .Some(m) {
+            manifest = m
+            package_ref = "tag=$latest_release"
+        } else if (has_root_pkg || truncated) && fetch_manifest(canonical, default_branch) is .Some(m) {
+            manifest = m
+            package_ref = "branch=$default_branch"
+        }
+        // Blood 0.0.21 finds no tags or branches in repositories that use SHA-256.
+        if sha256_repo { package_ref = "" }
     }
 
     let description = core.json_str(v, "description", "")
@@ -352,6 +383,9 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
         blood_files,
         blood_bytes,
         has_package_blood: has_pkg,
+        package_name: manifest.name,
+        package_ref,
+        package_runs: manifest.runs,
         has_workspace_blood: has_ws,
         tree_truncated: truncated,
         regular_bytes: reg_bytes,

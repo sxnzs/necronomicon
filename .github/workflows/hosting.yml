@@ -1,0 +1,64 @@
+name: Hosting
+
+# Starts the public server's setup with a self-signed certificate and checks it from outside.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start it
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          mkdir -p ../../certs/live/localhost
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -keyout ../../certs/live/localhost/privkey.pem -out ../../certs/live/localhost/fullchain.pem 2>/dev/null
+          printf 'DOMAIN=localhost\nCERTIFICATES=%s\n' "$(realpath ../../certs)" > .env
+          sudo ss -ltnp '( sport = :80 or sport = :443 )'
+          docker compose up -d --build --quiet-pull
+          curl -kfsS --retry 40 --retry-delay 1 --retry-all-errors -o /dev/null https://localhost/api/v1/adoption.json
+
+      - name: Check it
+        run: python3 deploy/check.py https://localhost --insecure
+
+      - name: Check that readers are served while the program is down
+        working-directory: deploy
+        run: |
+          set -euo pipefail
+          docker compose stop necronomicon
+          curl -kfsS -o /dev/null https://localhost/api/v1/libraries.json
+          [ "$(curl -ksS -o /dev/null -w '%{http_code}' 'https://localhost/api/v1/search?q=neverasked')" = 503 ]
+          docker compose start necronomicon
+          curl -kfsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null 'https://localhost/api/v1/search?q=parser'
+
+      - name: Show the logs
+        if: failure()
+        working-directory: deploy
+        run: |
+          docker compose logs --tail 50
+          sudo ss -ltnp
+
+  address:
+    name: the hosted address is real
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          if grep -n 'necronomicon\.example\.com' core/api.blood README.md; then
+            echo "::error::Put the real address in these places before merging. See issue #7."
+            exit 1
+          fi

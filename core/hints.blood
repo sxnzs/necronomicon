@@ -1,0 +1,141 @@
+// Checks what callers send, and words the answer so a person or an agent can fix a wrong call at once.
+namespace core
+
+/// Names people use for the same thing. The API and the MCP tools pick theirs from here.
+const SAME_MEANING: [str; 9] = [
+    "q query search term text keywords",
+    "limit count size per_page page_size max max_results",
+    "offset skip start page cursor next_offset",
+    "category categories type kind",
+    "repo id name project full_name",
+    "ids repos projects names repo id",
+    "min_stars stars",
+    "pure_only pure",
+    "has_release release released",
+]
+
+/// "a, b or c".
+pub fn either_of(items: Vec<str>) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 { out.push(if i + 1 == items.len() { " or " } else { ", " }) }
+        out.push(items[i])
+    }
+    out
+}
+
+/// How many letters to add, drop or change to turn `a` into `b`.
+pub fn typing_distance(a: str, b: str) -> u64 {
+    let row: Vec<u64> = []
+    for j in 0..b.len() + 1 { row.push(j) }
+    for i in 0..a.len() {
+        let diagonal = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let best = if a.byte(i) == b.byte(j) { diagonal } else { diagonal + 1 }
+            diagonal = row[j + 1]
+            if row[j] + 1 < best { best = row[j] + 1 }
+            if diagonal + 1 < best { best = diagonal + 1 }
+            row[j + 1] = best
+        }
+    }
+    row[b.len()]
+}
+
+/// The name in `known` that `asked` was probably meant to be.
+pub fn meant_name(asked: str, known: Vec<str>) -> Option<str> {
+    let low = std.text.replace(ascii_lower(asked), "-", "_")
+    if low.len() > MAX_NAME { return .None }
+    for group in SAME_MEANING {
+        let words = std.text.split(group, " ")
+        let has_asked = false
+        for w in words { if w == low { has_asked = true } }
+        if !has_asked { continue }
+        for w in words { for k in known { if w == k { return .Some(k.clone()) } } }
+    }
+    let best: Option<str> = .None
+    let least = low.len() / 3 + 1
+    for k in known {
+        let d = typing_distance(low, k)
+        if d < least {
+            least = d
+            best = .Some(k.clone())
+        }
+    }
+    best
+}
+
+const MAX_NAME: u64 = 60
+
+/// Third-party text cut to a length that is safe to repeat in an error.
+pub fn quoted(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if out.len() >= MAX_NAME {
+            out.push("...")
+            break
+        }
+        out.push_char(c)
+    }
+    "\"$out\""
+}
+
+/// `Unknown parameter "limt". Did you mean limit? ...`
+pub fn unknown_name_text(kind: str, asked: str, known: Vec<str>) -> str {
+    let out = "Unknown $kind ${quoted(asked)}."
+    if meant_name(asked, known) is .Some(k) { out.push(" Did you mean $k?") }
+    if known.is_empty() { out.push(" It takes none.") } else { out.push(" Use ${either_of(known)}.") }
+    out
+}
+
+/// What is wrong with a category name.
+pub fn unknown_category_text(asked: str) -> str {
+    "Unknown category ${quoted(asked)}. Use charms (libraries), spells (command-line tools), daemons (agents and services), gates (interfaces and networking), relics (systems and games) or tomes (guides and lists)."
+}
+
+/// "from 1 to 100", "of 0 or more" or nothing, for a number in a JSON schema.
+priv fn range_text(rule: std.json.Value) -> str {
+    let low = json_u64(rule, "minimum", 0)
+    match rule.get_view("maximum") {
+        .Some(_) => " from $low to ${json_u64(rule, "maximum", 0)}",
+        .None => ", $low or more",
+    }
+}
+
+/// Says what is wrong with the arguments of a tool call, checked against the tool's own input schema.
+/// `None` when they fit. A null argument counts as left out.
+pub fn argument_problem(args: std.json.Value, schema: std.json.Value) -> Option<str> {
+    let .Some(props) = schema.get_view("properties") else { return .None }
+    let known = json_keys(props)
+    for key in json_keys(args) {
+        let .Some(rule) = props.get_view(key) else { return .Some(unknown_name_text("argument", key, known)) }
+        let .Some(value) = args.get_view(key) else { continue }
+        if value.is_null() { continue }
+        let wanted = match json_str(rule, "type", "") {
+            "integer" => {
+                let n = value.as_u64()
+                let fits = match n {
+                    .Some(v) => v >= json_u64(rule, "minimum", 0) && v <= json_u64(rule, "maximum", v),
+                    .None => false,
+                }
+                if fits { "" } else { "a whole number${range_text(rule)}" }
+            }
+            "boolean" => if value.as_bool().is_some() { "" } else { "true or false, without quotes" },
+            "array" => if value.is_array() && json_str_vec(args, key).len() == value.len() { "" } else { "a list of text, such as [\"owner/one\", \"owner/two\"]" },
+            _ => match value.as_str() {
+                .Some(s) => if s.len() <= json_u64(rule, "maxLength", s.len()) { enum_problem(key, s, rule) } else { "at most ${json_u64(rule, "maxLength", 0)} characters" },
+                .None => "text",
+            },
+        }
+        if !wanted.is_empty() { return .Some("$key must be $wanted. You sent ${cut_text(value.encode())}.") }
+    }
+    .None
+}
+
+/// Categories also go by other names, so `Category.parse` checks those instead.
+priv fn enum_problem(key: str, value: str, rule: std.json.Value) -> str {
+    let choices = json_str_vec(rule, "enum")
+    if choices.is_empty() || key == "category" || choices.contains(value) { "" } else { either_of(choices) }
+}
+
+priv fn cut_text(text: str) -> str { if text.len() > MAX_NAME { "something longer" } else { text.clone() } }
