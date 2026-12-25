@@ -53,6 +53,7 @@ priv fn help_text() -> str {
     out.push("  necronomicon share [options]       Show Blood vs regular languages GitHub report\n")
     out.push("  necronomicon export [--out DIR]    Export GRIMOIRE.md, grimoire.json, and SKILL.md\n")
     out.push("  necronomicon site --out DIR        Write the website's pages from the tracked projects\n")
+    out.push("  necronomicon verify --out DIR      Verify built website files, privacy, and JS hygiene\n")
     out.push("  necronomicon serve [options]       Serve the website, JSON API and MCP over HTTP\n")
     out.push("  necronomicon mcp [--remote]        Start stdio MCP server\n\n")
     out.push("Options:\n")
@@ -408,6 +409,17 @@ pub fn run_cli(args: Vec<str>) -> u8
                 e => { eprint_line(e.message); return 1 }
             }
             write_stdout("Wrote the site to $export_dir\n")
+            0
+        }
+        "verify" => {
+            if export_dir.is_empty() {
+                eprint_line("usage: necronomicon verify --out DIR")
+                return 2
+            }
+            let report = try { verify_site(export_dir)? } catch {
+                e => { eprint_line("verify failed: ${e.message}"); return 1 }
+            }
+            write_stdout("Verified ${report.files} files (${report.projects} projects) in $export_dir\n")
             0
         }
         "new" => {

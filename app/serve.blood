@@ -140,6 +140,7 @@ pub fn answer_get(cfg: ServeConfig, path: str, query: str) -> Reply needs { std.
         "" => return text_reply(200, "text/html; charset=utf-8", core.render_site_html(state)),
         "GRIMOIRE.md" => return text_reply(200, "text/markdown; charset=utf-8", core.render_grimoire_md(state)),
         "SKILL.md" => return text_reply(200, "text/markdown; charset=utf-8", core.render_agent_skill_md()),
+        "llms.txt" => return text_reply(200, "text/plain; charset=utf-8", core.render_llms_txt(state, cfg.base_url, true)),
         "api/v1/search" => return search_reply(cfg, query),
         "api/v1/compare" => return compare_reply(cfg, query),
         _ => {}

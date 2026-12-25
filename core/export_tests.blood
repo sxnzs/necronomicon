@@ -56,4 +56,28 @@ test "state json round-trips cleanly" {
     assert decoded.last_sync_epoch == 42
     assert decoded.projects.len() == 1
     assert decoded.projects[0].full_name == "sxnzs/necronomicon"
+
+    let llms_static = render_llms_txt(state, PUBLISHED_URL, false)
+    assert llms_static.starts_with("# Necronomicon\n")
+    assert llms_static.contains("$PUBLISHED_URL/SKILL.md")
+    assert llms_static.contains("$PUBLISHED_URL/grimoire.json")
+    assert llms_static.contains(UNTRUSTED_TEXT_NOTICE)
+    assert llms_static.contains("`search_projects`:")
+    assert llms_static.contains("openapi.json") == API_IS_PUBLIC
+    assert llms_static.contains("/api/v1/search") == API_IS_PUBLIC
+
+    let llms_live = render_llms_txt(state, "https://example.test", true)
+    assert llms_live.contains("https://example.test/openapi.json")
+    assert llms_live.contains("https://example.test/api/v1/search?q=json")
+
+    let p2 = Project.candidate("a", "b", "manual", 99)
+    p2.tree_sha = "abc123"
+    p2.vendored_blood_files = 4
+    p2.skipped_cache_files = 7
+    let s2 = GrimoireState { last_sync_epoch: 99 }
+    s2.projects.push(p2)
+    let d2 = decode_state_json(encode_state_json(s2))?
+    assert d2.projects[0].tree_sha == "abc123"
+    assert d2.projects[0].vendored_blood_files == 4
+    assert d2.projects[0].skipped_cache_files == 7
 }

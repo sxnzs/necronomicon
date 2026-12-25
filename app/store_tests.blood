@@ -71,6 +71,9 @@ test "site export writes the API without private Discord text" {
         assert openapi.is_some() == core.API_IS_PUBLIC
         assert std.sys.Fs.read_text("/site/404.html")?.contains("/api/v1/words/json.json") == core.API_IS_PUBLIC
         assert !std.sys.Fs.read_text("/site/grimoire.json")?.contains("secret-")
+        let llms = std.sys.Fs.read_text("/site/llms.txt")?
+        assert llms.contains("# Necronomicon") && llms.contains("SKILL.md") && !llms.contains("secret-")
+        assert llms.contains("/api/v1/search") == core.API_IS_PUBLIC
         export_api("/site", core.public_state(state))?
         assert std.sys.Fs.read_text("/site/openapi.json")?.contains("3.2.1")
         assert std.sys.Fs.read_text("/site/api/index.html")?.contains("--remote")

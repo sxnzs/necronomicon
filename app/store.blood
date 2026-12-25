@@ -103,6 +103,7 @@ pub fn export_site(out_dir: str, state: core.GrimoireState) needs { std.sys.Fs }
         let page = core.render_docs_page(public_state, core.PUBLISHED_URL, false)
         std.sys.Fs.write_atomic(std.path.join(out_dir, "api/index.html"), std.bytes.of_str(page).view_of())?
         std.sys.Fs.write_atomic(std.path.join(out_dir, "404.html"), std.bytes.of_str(core.render_not_found_html(core.PUBLISHED_URL)).view_of())?
+        std.sys.Fs.write_atomic(std.path.join(out_dir, "llms.txt"), std.bytes.of_str(core.render_llms_txt(public_state, core.PUBLISHED_URL, false)).view_of())?
         let html = core.render_site_html(public_state)
         std.sys.Fs.write_atomic(std.path.join(out_dir, "index.html"), std.bytes.of_str(html).view_of())?
     } catch {

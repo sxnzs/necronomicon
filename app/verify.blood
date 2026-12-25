@@ -1,0 +1,178 @@
+// Pre-publish hygiene and invariant checks for a built static site directory.
+namespace app
+
+/// Error returned when a built site fails verification.
+pub struct VerifyError {
+    pub message: str,
+}
+
+/// Summary returned by `verify_site`.
+@derive(Copy)
+pub struct VerifyReport {
+    pub files: u64,
+    pub projects: u64,
+}
+
+const REQUIRED_FILES: [str; 7] = [
+    "index.html",
+    "api/index.html",
+    "404.html",
+    "llms.txt",
+    "SKILL.md",
+    "GRIMOIRE.md",
+    "grimoire.json",
+]
+
+const CREDENTIAL_MARKERS: [str; 5] = [
+    "ghp_",
+    "github_pat_",
+    "CLOUDFLARE_API_TOKEN",
+    "DISCORD_BOT_TOKEN=",
+    "GITHUB_TOKEN=",
+]
+
+const JS_SINKS: [str; 4] = [
+    "innerHTML",
+    "outerHTML",
+    "document.write",
+    "insertAdjacentHTML",
+]
+
+priv fn is_checked_extension(path: str) -> bool {
+    path.ends_with(".html") || path.ends_with(".md") || path.ends_with(".txt")
+        || path.ends_with(".json") || path.ends_with(".js") || path.ends_with(".css")
+}
+
+priv fn is_path_boundary(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '"' || b == '\''
+        || b == '(' || b == ':' || b == '=' || b == ',' || b == '[' || b == '{'
+        || b == '>' || b == '`'
+}
+
+priv fn is_name_char(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        || b == '.' || b == '_' || b == '-'
+}
+
+priv fn contains_home_prefix(text: str, prefix: str) -> bool {
+    let at = 0u64
+    let plen = prefix.len()
+    loop {
+        let found: Option<u64> = try text.find_from(prefix, at)
+        let .Some(i) = found else { return false }
+        let start_ok = i == 0 || is_path_boundary(text.byte(i - 1))
+        let after_ok = i + plen < text.len() && is_name_char(text.byte(i + plen))
+        if start_ok && after_ok { return true }
+        at = i + plen
+    }
+    false
+}
+
+priv fn contains_tailnet_host(text: str) -> bool {
+    let lower = core.ascii_lower(text)
+    let needle = ".ts.net"
+    let nlen = needle.len()
+    let at = 0u64
+    loop {
+        let found: Option<u64> = try lower.find_from(needle, at)
+        let .Some(i) = found else { return false }
+        let end = i + nlen
+        let boundary = end >= lower.len() || !is_name_char(lower.byte(end))
+        if boundary { return true }
+        at = end
+    }
+    false
+}
+
+priv fn is_first_party(rel_path: str) -> bool {
+    rel_path != "index.html" && rel_path != "GRIMOIRE.md" && rel_path != "grimoire.json"
+}
+
+priv fn find_hygiene_issue(rel_path: str, text: str) -> Option<str> {
+    if is_first_party(rel_path) {
+        if contains_home_prefix(text, "/Users/") || contains_home_prefix(text, "/home/") {
+            return .Some("local home path")
+        }
+        if text.contains("file:///") {
+            return .Some("file:/// URL")
+        }
+    }
+    if contains_tailnet_host(text) {
+        return .Some("tailnet host")
+    }
+    for marker in CREDENTIAL_MARKERS {
+        if text.contains(marker) {
+            return .Some("credential marker ($marker)")
+        }
+    }
+    if rel_path.ends_with(".js") {
+        for sink in JS_SINKS {
+            if text.contains(sink) {
+                return .Some("unsafe DOM sink ($sink)")
+            }
+        }
+    }
+    .None
+}
+
+priv fn collect_files(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs } fails { VerifyError } {
+    let dir = if rel.is_empty() { root.clone() } else { std.path.join(root, rel) }
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        _ => fail VerifyError { message: "failed to list $dir" }
+    }
+    for entry in entries {
+        let child_rel = if rel.is_empty() { entry.name.clone() } else { "$rel/${entry.name}" }
+        match entry.kind {
+            .Dir => collect_files(root, child_rel, mut out)?,
+            .File => out.push(child_rel),
+            _ => {}
+        }
+    }
+}
+
+priv fn check_grimoire_privacy(out_dir: str) -> u64 needs { std.sys.Fs } fails { VerifyError } {
+    let path = std.path.join(out_dir, "grimoire.json")
+    let raw = try { std.sys.Fs.read_text(path)? } catch {
+        _ => fail VerifyError { message: "failed to read grimoire.json" }
+    }
+    let .Some(state) = core.decode_grimoire_json(raw) else {
+        fail VerifyError { message: "grimoire.json is not a valid exported index" }
+    }
+    for p in state.projects {
+        for m in p.discord_mentions {
+            if !m.author.is_empty() || !m.excerpt.is_empty() {
+                fail VerifyError { message: "grimoire.json leaks Discord text in ${p.full_name}" }
+            }
+        }
+    }
+    state.projects.len()
+}
+
+/// Verifies required files, `grimoire.json` privacy, and text/JS hygiene across `out_dir`.
+pub fn verify_site(out_dir: str) -> VerifyReport needs { std.sys.Fs } fails { VerifyError } {
+    for req in REQUIRED_FILES {
+        let target = std.path.join(out_dir, req)
+        let text = try { std.sys.Fs.read_text(target)? } catch {
+            _ => fail VerifyError { message: "missing or unreadable required file: $req" }
+        }
+        if std.text.trim(text).is_empty() {
+            fail VerifyError { message: "required file is empty: $req" }
+        }
+    }
+    let projects = check_grimoire_privacy(out_dir)?
+    let files: Vec<str> = []
+    collect_files(out_dir, "", mut files)?
+    let checked = 0u64
+    for rel in files {
+        if !is_checked_extension(rel) { continue }
+        let target = std.path.join(out_dir, rel)
+        let text = try { std.sys.Fs.read_text(target)? } catch {
+            _ => fail VerifyError { message: "failed to read UTF-8 text from $rel" }
+        }
+        if find_hygiene_issue(rel, text) is .Some(issue) {
+            fail VerifyError { message: "$rel contains $issue" }
+        }
+        checked += 1
+    }
+    VerifyReport { files: checked, projects }
+}

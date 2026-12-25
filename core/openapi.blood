@@ -424,6 +424,7 @@ __LIVE__    "/api/v1/adoption.json": {
               "forks_delta",
               "blood_files",
               "blood_bytes",
+              "vendored_blood_files",
               "other_bytes",
               "other_languages",
               "has_package_blood",
@@ -501,6 +502,11 @@ __LIVE__    "/api/v1/adoption.json": {
               "blood_bytes": {
                 "type": "integer",
                 "description": "Bytes of `.blood` files.",
+                "minimum": 0
+              },
+              "vendored_blood_files": {
+                "type": "integer",
+                "description": "Number of `.blood` files under `vendor/` or `third_party/`, excluded from `blood_bytes`.",
                 "minimum": 0
               },
               "other_bytes": {

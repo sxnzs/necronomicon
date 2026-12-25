@@ -33,6 +33,8 @@ test "serves the website, API and its assets" {
         std.sys.Fs.write_atomic("site/secret.key", std.bytes.of_str("private").view_of())?
         let cfg = sample_config()
         assert body_of(answer_get(cfg, "/", "")).contains("Necronomicon")
+        let llms = answer_get(cfg, "/llms.txt", "")
+        assert llms.status == 200 && llms.content_type == "text/plain; charset=utf-8" && body_of(llms).contains("openapi.json")
         assert body_of(answer_get(cfg, "/api/", "")).contains("/mcp")
         assert answer_get(cfg, "/api", "").status == 308
         assert body_of(answer_get(cfg, "/openapi.json", "")).contains("searchProjects")

@@ -231,7 +231,7 @@ a:hover .wings, a:focus-visible .wings { animation: flap 0.22s steps(2, jump-non
 .clear { padding: 0.25rem 0; font: inherit; font-size: 1.0625rem; color: var(--bone); background: none; border: 0; text-decoration: underline; text-decoration-color: var(--quiet); text-decoration-thickness: 1px; text-underline-offset: 0.18em; cursor: pointer; }
 .clear:hover { text-decoration-color: var(--tallow); }
 
-.picks { display: flex; gap: 1.1rem; min-width: 0; }
+.picks { display: flex; flex-wrap: wrap; gap: 1.1rem; min-width: 0; }
 .picks select { --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='%23ffc46b' stroke-width='1.8'%3E%3Cpath d='M1 1.500l5 5 5-5'/%3E%3C/svg%3E"); field-sizing: content; min-width: 0; height: var(--high); margin: 0; padding: 0 2.4rem 0 1rem; font: inherit; font-size: 1.125rem; color: var(--bone); border: 0; border-radius: 0; appearance: none; cursor: pointer; text-overflow: ellipsis; background: var(--chevron) calc(100% - 1rem) 54% / 0.75rem 0.5rem no-repeat, linear-gradient(#ffffff1f, #0000 2px 55%, #0009), url(grain.png) 0 0 / 64rem 5rem, #2c1418; box-shadow: var(--trim); }
 .picks select:hover, .picks select:open { color: #ffdc9c; background-color: #4a121b; }
 .picks select:focus-visible { outline: 3px solid var(--tallow); outline-offset: 3px; }
@@ -248,6 +248,11 @@ a:hover .wings, a:focus-visible .wings { animation: flap 0.22s steps(2, jump-non
   .picks option:is(:hover, :focus-visible) { color: #ffdc9c; background: linear-gradient(90deg, #7a142099, #0000); outline: 0; }
   .picks option:checked { color: var(--tallow); }
 }
+.picks .mostly { display: inline-flex; align-items: center; gap: 0.55rem; height: var(--high); padding: 0 1rem; font-size: 1.0625rem; color: var(--bone); white-space: nowrap; cursor: pointer; background: linear-gradient(#ffffff1f, #0000 2px 55%, #0009), url(grain.png) 0 0 / 64rem 5rem, #2c1418; box-shadow: var(--trim); }
+.picks .mostly:hover { color: #ffdc9c; background-color: #4a121b; }
+.picks .mostly:has(:checked) { color: #ffe6b8; background: radial-gradient(75% 95% at 50% 100%, #ff6a2a8c, #0000), linear-gradient(#5a0f1a, #8a1a22); box-shadow: inset 0 0 0 1px #d9a95c, inset 0 0 0 3px #2a070c, var(--trim); }
+.picks .mostly input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--tallow); cursor: pointer; }
+.picks .mostly:has(:focus-visible) { outline: 3px solid var(--tallow); outline-offset: 3px; }
 
 /* Three niches, one for each way to open the cabinet. An ember burns in the open one, over a gilt stud. */
 .views { display: flex; height: var(--high); margin: 0; padding: 0; min-width: 0; border: 0; background: linear-gradient(#0000 60%, #ffffff08), #080305; box-shadow: var(--trim), inset 0 4px 12px #000; }
@@ -430,6 +435,9 @@ footer::after { content: ""; position: absolute; top: -4rem; left: 0; right: 0; 
 .altar a:hover b, .altar a:focus-visible b { color: var(--tallow); text-shadow: 0 0 0.9rem #ff5a1c99; }
 .altar a:hover span, .altar a:focus-visible span { color: var(--bone); }
 .altar li a:focus-visible { outline-offset: -6px; }
+.altar .methodology { margin-top: 1rem; text-align: left; border-top: 1px solid #a67c3d44; padding-top: 0.75rem; font-size: 1rem; color: var(--quiet); }
+.altar .methodology summary { cursor: pointer; text-align: center; color: var(--bone); }
+.altar .methodology p { max-width: 58em; margin: 0.5rem auto 0; font-size: 1rem; text-wrap: pretty; }
 
 /* Smaller screens stack the same bento: the first twelve pictures, within two screens. */
 @media (max-width: 64rem) {

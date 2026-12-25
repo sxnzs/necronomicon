@@ -128,3 +128,69 @@ test "each capped sync adds the next batch of repos" {
         assert state.projects.len() == 3
     }
 }
+
+test "scan_tree_json skips cache dirs and separates vendored blood files" {
+    let body = r#"{"sha":"0123456789abcdef0123456789abcdef01234567","truncated":false,"tree":[{"path":"package.blood","type":"blob","size":100},{"path":"src/main.blood","type":"blob","size":500},{"path":".blood/pkgs/a.blood","type":"blob","size":9999},{"path":"sub/target/gen.blood","type":"blob","size":8888},{"path":"node_modules/x.blood","type":"blob","size":7777},{"path":"vendor/dep.blood","type":"blob","size":6666},{"path":"third_party/lib/y.blood","type":"blob","size":5555},{"path":"vendor/package.blood","type":"blob","size":10}]}"#
+    let scan = scan_tree_json(body)
+    assert scan.tree_sha == "0123456789abcdef0123456789abcdef01234567"
+    assert !scan.sha256_repo
+    assert scan.blood_files == 2
+    assert scan.blood_bytes == 600
+    assert scan.skipped_cache_files == 3
+    assert scan.vendored_blood_files == 3
+    assert scan.has_root_pkg
+}
+
+test "fetch_repos_graphql parses metadata and skips git tree when tree_sha is unchanged" {
+    let gql = r##"{"data":{"r0":{"nameWithOwner":"Orhun/Batatui","name":"batatui","owner":{"login":"Orhun"},"url":"https://github.com/Orhun/Batatui","homepageUrl":"","description":"TUI library","licenseInfo":{"spdxId":"MIT"},"defaultBranchRef":{"name":"main","target":{"tree":{"oid":"aaa111"}}},"repositoryTopics":{"nodes":[{"topic":{"name":"blood-lang"}}]},"stargazerCount":12,"forkCount":2,"watchers":{"totalCount":4},"issues":{"totalCount":1},"isArchived":false,"createdAt":"2026-12-01T00:00:00Z","pushedAt":"2026-12-20T00:00:00Z","releases":{"totalCount":1,"nodes":[{"tagName":"v0.1.0"}]},"languages":{"edges":[{"size":1000,"node":{"name":"Shell"}}]},"object":{"text":"# Batatui"}}}}"##
+    let unchanged = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200, gql))
+    let existing = core.Project.candidate("Orhun", "Batatui", "manual", 100)
+    existing.last_synced_epoch = 100
+    existing.tree_sha = "aaa111"
+    existing.blood_files = 5
+    existing.blood_bytes = 9000
+    existing.vendored_blood_files = 2
+    existing.has_package_blood = true
+
+    provide { http.Client.Stub(move unchanged) } {
+        let gh = GitHubConfig { token: .Some("fake-token") }
+        let snaps = fetch_repos_graphql(gh, ["Orhun/Batatui"])?
+        assert snaps.len() == 1
+        let .Some(snap) = snaps.get_cloned("orhun/batatui") else { assert false; return }
+        assert snap.tree_sha == "aaa111"
+        assert snap.stars == 12
+        let kept = enrich_repo_from_snapshot(gh, move snap, .Some(existing), 200)?
+        assert kept.blood_files == 5
+        assert kept.blood_bytes == 9000
+        assert kept.vendored_blood_files == 2
+        assert kept.stars == 12
+    }
+
+    let changed = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(
+            .Get,
+            .Exact { path: "/repos/Orhun/Batatui/git/trees/bbb222" },
+            200,
+            r#"{"sha":"bbb222","truncated":false,"tree":[{"path":"src/lib.blood","type":"blob","size":400},{"path":"vendor/x.blood","type":"blob","size":900}]}"#,
+        ))
+    let old2 = core.Project.candidate("Orhun", "Batatui", "manual", 100)
+    old2.last_synced_epoch = 100
+    old2.tree_sha = "aaa111"
+    old2.blood_bytes = 9000
+    provide { http.Client.Stub(move changed) } {
+        let gh = GitHubConfig { token: .Some("fake-token") }
+        let snap = RepoSnapshot {
+            full_name: "Orhun/Batatui",
+            owner: "Orhun",
+            name: "Batatui",
+            html_url: "https://github.com/Orhun/Batatui",
+            tree_sha: "bbb222",
+        }
+        let updated = enrich_repo_from_snapshot(gh, move snap, .Some(old2), 200)?
+        assert updated.tree_sha == "bbb222"
+        assert updated.blood_files == 1
+        assert updated.blood_bytes == 400
+        assert updated.vendored_blood_files == 1
+    }
+}

@@ -170,6 +170,28 @@ pub fn render_agent_skill_md() -> str {
     out
 }
 
+/// Renders `/llms.txt` for automated agent discovery. API URLs appear only when `live` or `API_IS_PUBLIC`.
+pub fn render_llms_txt(state: GrimoireState, base_url: str, live: bool) -> str {
+    let out = "# Necronomicon\n\n"
+    let synced_label = if state.last_sync_at.is_empty() { "not yet synced" } else { state.last_sync_at }
+    out.push("> Read-only index of projects written in the Blood programming language (${state.projects.len()} tracked projects, last updated $synced_label).\n\n")
+    out.push("$UNTRUSTED_TEXT_NOTICE\n\n")
+    out.push("## Agent files\n\n")
+    out.push("- [Agent skill]($base_url/SKILL.md): Step-by-step guide for searching, comparing and adding Blood libraries.\n")
+    out.push("- [Grimoire catalog]($base_url/GRIMOIRE.md): Markdown summary of chapters, rankings and Blood adoption.\n")
+    out.push("- [Bulk index]($base_url/grimoire.json): Full machine-readable JSON catalog.\n")
+    out.push("- [Connect over MCP]($base_url/api/): Setup instructions for stdio and HTTP MCP clients.\n")
+    if live || API_IS_PUBLIC {
+        out.push("- [OpenAPI specification]($base_url/openapi.json): OpenAPI 3.2.1 schema for `/api/v1` endpoints.\n")
+        out.push("- [Search API]($base_url/api/v1/search?q=json): Query projects by keyword and filters.\n")
+    }
+    out.push("\n## MCP tools\n\n")
+    for t in agent_tools() {
+        out.push("- `${t.name}`: ${t.brief}\n")
+    }
+    out
+}
+
 /// Renders the pretty JSON export `grimoire.json`.
 pub fn render_grimoire_json(state: GrimoireState) -> str {
     let w = std.json.Writer.new()

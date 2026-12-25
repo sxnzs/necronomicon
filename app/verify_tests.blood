@@ -1,0 +1,81 @@
+namespace app
+
+priv fn sample_exported_state() -> core.GrimoireState {
+    let p = core.Project.candidate("Orhun", "Codec", "manual", 1_700_000_000)
+    p.description = "Parser library"
+    p.last_synced_epoch = 1_700_000_000
+    p.blood_bytes = 900
+    p.regular_bytes = 100
+    p.discord_mentions.push(core.DiscordMention {
+        message_id: "1", channel_id: "2", author: "secret-author", timestamp: "", excerpt: "secret-words", url: "", reactions: 2,
+    })
+    let state = core.GrimoireState { last_sync_epoch: 1_700_000_000, last_sync_at: "2026-12-23T18:00:00Z" }
+    state.projects.push(p)
+    core.rank_projects(mut state.projects, 1_700_000_000)
+    state
+}
+
+priv fn verify_error(out_dir: str) -> str needs { std.sys.Fs } {
+    try {
+        let _ = verify_site(out_dir)?
+        ""
+    } catch {
+        VerifyError { message } => message,
+    }
+}
+
+test "verify_site accepts a clean exported site with safe js and localhost docs" {
+    provide { std.sys.MemFs } {
+        export_site("/site", sample_exported_state())?
+        std.sys.Fs.write_atomic("/site/library.js", std.bytes.of_str("const el = document.createElement('div'); el.textContent = 'ok';\n").view_of())?
+        let report = verify_site("/site")?
+        assert report.files >= 8
+        assert report.projects == 1
+    }
+}
+
+test "verify_site rejects missing required files" {
+    provide { std.sys.MemFs } {
+        export_site("/site", sample_exported_state())?
+        std.sys.Fs.remove("/site/llms.txt")?
+        assert verify_error("/site").contains("llms.txt")
+    }
+}
+
+test "verify_site rejects leaked paths, urls, credentials, and js dom sinks" {
+    provide { std.sys.MemFs } {
+        export_site("/site", sample_exported_state())?
+        std.sys.Fs.write_atomic("/site/leak.txt", std.bytes.of_str("see /Users/alice/secret").view_of())?
+        assert verify_error("/site").contains("local home path")
+        std.sys.Fs.remove("/site/leak.txt")?
+
+        let fake_tok = "ghp_"
+        fake_tok.push("12345678901234567890")
+        std.sys.Fs.write_atomic("/site/tok.txt", std.bytes.of_str(fake_tok).view_of())?
+        assert verify_error("/site").contains("credential marker")
+        std.sys.Fs.remove("/site/tok.txt")?
+
+        std.sys.Fs.write_atomic("/site/file.html", std.bytes.of_str("<a href=\"file:///tmp/x\">x</a>").view_of())?
+        assert verify_error("/site").contains("file:/// URL")
+        std.sys.Fs.remove("/site/file.html")?
+
+        std.sys.Fs.write_atomic("/site/bad.js", std.bytes.of_str("el.innerHTML = x;").view_of())?
+        assert verify_error("/site").contains("unsafe DOM sink")
+        std.sys.Fs.remove("/site/bad.js")?
+
+        let desc_state = sample_exported_state()
+        desc_state.projects[0].description = "Reads /home/user config and file:/// URLs"
+        export_site("/site", desc_state)?
+        let report = verify_site("/site")?
+        assert report.projects == 1
+    }
+}
+
+test "verify_site rejects private discord text in grimoire.json" {
+    provide { std.sys.MemFs } {
+        export_site("/site", sample_exported_state())?
+        let raw = core.render_grimoire_json(sample_exported_state())
+        std.sys.Fs.write_atomic("/site/grimoire.json", std.bytes.of_str(raw).view_of())?
+        assert verify_error("/site").contains("Discord text")
+    }
+}

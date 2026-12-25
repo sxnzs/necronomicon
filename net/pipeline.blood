@@ -147,11 +147,23 @@ pub fn sync_grimoire(
         .Equal
     })
     let cap = if opts.max_repos > 0 && opts.max_repos < order.len() { opts.max_repos } else { order.len() }
+    let selected: Vec<str> = []
+    for k in 0..cap { selected.push(state.projects[order[k]].full_name.clone()) }
+    let snapshots: Map<str, RepoSnapshot> = Map.new()
+    if gh_cfg.token is .Some(tok) && !tok.is_empty() && !selected.is_empty() {
+        match try fetch_repos_graphql(gh_cfg, selected) {
+            .Ok(found) => snapshots = found,
+            .Err(e) => report.skipped_errors.push("graphql prefetch: ${e.describe()}"),
+        }
+    }
     for k in 0..cap {
         let idx = order[k]
         let full = state.projects[idx].full_name.clone()
         let old = state.projects.get_cloned(idx)
-        let enrich_res = try enrich_repo(gh_cfg, full, old, now_epoch)
+        let enrich_res = match snapshots.get_cloned(core.ascii_lower(full)) {
+            .Some(snap) => try enrich_repo_from_snapshot(gh_cfg, move snap, old, now_epoch),
+            .None => try enrich_repo(gh_cfg, full, old, now_epoch),
+        }
         match enrich_res {
             .Ok(updated) => {
                 try {

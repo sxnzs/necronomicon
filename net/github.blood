@@ -218,120 +218,275 @@ priv fn parse_languages_object(body: str) -> (Vec<core.LangBytes>, u64) {
     (langs, total)
 }
 
-/// Enriches a single GitHub repository with metadata, regular languages, `.blood` Git tree bytes, and releases.
-pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Project>, now_epoch: i64) -> core.Project
-    needs { http.Client } fails { NetError } {
-    let (st, body, _, _) = gh_get(cfg, "/repos/$full_name")?
-    if st != 200 {
-        fail .Http { message: "GitHub /repos/$full_name returned status $st" }
+/// Counts and manifest metadata collected from one GitHub recursive Git tree response.
+pub struct TreeScan {
+    pub blood_files: u64 = 0,
+    pub blood_bytes: u64 = 0,
+    pub vendored_blood_files: u64 = 0,
+    pub skipped_cache_files: u64 = 0,
+    pub has_pkg: bool = false,
+    pub has_root_pkg: bool = false,
+    pub has_ws: bool = false,
+    pub truncated: bool = false,
+    pub sha256_repo: bool = false,
+    pub tree_sha: str = "",
+    pub media_paths: Vec<str> = [],
+}
+
+priv fn has_dir_segment(path: str, name: str) -> bool {
+    path.starts_with("$name/") || path.contains("/$name/")
+}
+
+priv fn is_cache_path(path: str) -> bool {
+    has_dir_segment(path, ".blood") || has_dir_segment(path, "node_modules")
+        || has_dir_segment(path, "target") || has_dir_segment(path, ".git")
+}
+
+priv fn is_vendor_path(path: str) -> bool {
+    has_dir_segment(path, "vendor") || has_dir_segment(path, "third_party")
+}
+
+/// Scans a GitHub `/git/trees/...` JSON body, skipping cache directories and separating vendored `.blood` files.
+pub fn scan_tree_json(tbody: str) -> TreeScan {
+    let scan = TreeScan {}
+    let .Ok(tv) = (try std.json.Value.parse(tbody)) else { return scan }
+    scan.truncated = core.json_bool(tv, "truncated", false)
+    scan.tree_sha = core.json_str(tv, "sha", "")
+    scan.sha256_repo = scan.tree_sha.len() == 64
+    let .Some(entries) = tv.get_view("tree") else { return scan }
+    if !entries.is_array() { return scan }
+    for i in 0..entries.len() {
+        let .Some(entry) = entries.at_view(i) else { continue }
+        if core.json_str(entry, "type", "") != "blob" { continue }
+        let path = core.json_str(entry, "path", "")
+        let is_blood = path.ends_with(".blood")
+        if is_cache_path(path) {
+            if is_blood { scan.skipped_cache_files += 1 }
+            continue
+        }
+        if is_vendor_path(path) {
+            if is_blood { scan.vendored_blood_files += 1 }
+            continue
+        }
+        let size = core.json_u64(entry, "size", 0)
+        if is_blood {
+            scan.blood_files += 1
+            scan.blood_bytes += size
+        }
+        if core.is_media_path(path) { scan.media_paths.push(path.clone()) }
+        if path == "package.blood" || path.ends_with("/package.blood") {
+            scan.has_pkg = true
+            if path == "package.blood" { scan.has_root_pkg = true }
+        }
+        if path == "workspace.blood" || path.ends_with("/workspace.blood") {
+            scan.has_ws = true
+        }
     }
-    let v = try { std.json.Value.parse(body)? } catch {
-        _ => fail .Parse { message: "Malformed JSON from /repos/$full_name" }
+    scan
+}
+
+/// Repository metadata prefetched in one GraphQL batch query.
+pub struct RepoSnapshot {
+    pub full_name: str,
+    pub owner: str,
+    pub name: str,
+    pub html_url: str,
+    pub homepage: str = "",
+    pub description: str = "",
+    pub license: str = "",
+    pub default_branch: str = "main",
+    pub tree_sha: str = "",
+    pub topics: Vec<str> = [],
+    pub stars: u64 = 0,
+    pub forks: u64 = 0,
+    pub watchers: u64 = 0,
+    pub open_issues: u64 = 0,
+    pub release_count: u64 = 0,
+    pub latest_release: str = "",
+    pub archived: bool = false,
+    pub created_at: str = "",
+    pub pushed_at: str = "",
+    pub regular_bytes: u64 = 0,
+    pub languages: Vec<core.LangBytes> = [],
+    pub readme: str = "",
+}
+
+priv fn split_full_name(full: str) -> Option<(str, str)> {
+    let slash: Option<u64> = try full.find("/")
+    let .Some(i) = slash else { return .None }
+    if i == 0 || i + 1 >= full.len() { return .None }
+    let owner = full[0..i].clone()
+    let name = full[i + 1..].clone()
+    if !core.is_safe_segment(owner) || !core.is_safe_segment(name) { return .None }
+    .Some((owner, name))
+}
+
+priv fn graphql_chunk_query(chunk: Vec<(str, str)>) -> str {
+    let q = "query {"
+    for i in 0..chunk.len() {
+        let (owner, name) = chunk[i]
+        q.push(" r$i: repository(owner:\"$owner\",name:\"$name\"){nameWithOwner name owner{login} url homepageUrl description licenseInfo{spdxId} defaultBranchRef{name target{... on Commit{tree{oid}}}} repositoryTopics(first:20){nodes{topic{name}}} stargazerCount forkCount watchers{totalCount} issues(states:OPEN){totalCount} isArchived createdAt pushedAt releases(first:5,orderBy:{field:CREATED_AT,direction:DESC}){totalCount nodes{tagName}} languages(first:20,orderBy:{field:SIZE,direction:DESC}){edges{size node{name}}} object(expression:\"HEAD:README.md\"){... on Blob{text}}}")
     }
-    let canonical = core.json_str(v, "full_name", full_name)
-    let name = core.json_str(v, "name", "")
-    let owner = match v.get_view("owner") {
+    q.push(" }")
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("query", q)
+    w.end_object()
+    w.finish()
+}
+
+priv fn parse_graphql_snapshot(node: std.json.Value) -> Option<RepoSnapshot> {
+    if !node.is_object() { return .None }
+    let full_name = core.json_str(node, "nameWithOwner", "")
+    if full_name.is_empty() { return .None }
+    let owner = match node.get_view("owner") {
         .Some(o) => core.json_str(o, "login", ""),
         .None => "",
     }
-    let license = match v.get_view("license") {
-        .Some(l) => core.json_str(l, "spdx_id", ""),
+    let license = match node.get_view("licenseInfo") {
+        .Some(l) => core.json_str(l, "spdxId", ""),
         .None => "",
     }
-    let stars = core.json_u64(v, "stargazers_count", 0)
-    let forks = core.json_u64(v, "forks_count", 0)
-    let default_branch = core.json_str(v, "default_branch", "main")
-
-    let prev_stars = stars
-    let prev_forks = forks
-    let stars_delta = 0i64
-    let forks_delta = 0i64
-    let first_seen = now_epoch
-    let sources: Vec<str> = []
-    let mentions: Vec<core.DiscordMention> = []
-    if existing is .Some(old) {
-        if old.last_synced_epoch > 0 {
-            prev_stars = old.stars
-            prev_forks = old.forks
-            stars_delta = stars.to_i64() - old.stars.to_i64()
-            forks_delta = forks.to_i64() - old.forks.to_i64()
-        }
-        if old.first_seen_epoch > 0 {
-            first_seen = old.first_seen_epoch
-        }
-        for s in old.sources { core.add_unique_str(mut sources, s) }
-        for m in old.discord_mentions {
-            mentions.push(m.clone())
+    let default_branch = "main"
+    let tree_sha = ""
+    if node.get_view("defaultBranchRef") is .Some(br) && br.is_object() {
+        let bname = core.json_str(br, "name", "")
+        if !bname.is_empty() { default_branch = bname }
+        if br.get_view("target") is .Some(tgt) && tgt.get_view("tree") is .Some(tr) {
+            tree_sha = core.json_str(tr, "oid", "")
         }
     }
-
-    let extra = gh_get_together(cfg, [
-        ("/repos/$canonical/languages", JSON_ACCEPT),
-        ("/repos/$canonical/git/trees/$default_branch?recursive=1", JSON_ACCEPT),
-        ("/repos/$canonical/releases?per_page=5", JSON_ACCEPT),
-        ("/repos/$canonical/readme", "application/vnd.github.raw+json"),
-    ])?
-
-    // Regular languages (GitHub Linguist ignores .blood)
-    let langs: Vec<core.LangBytes> = []
-    let reg_bytes = 0u64
-    if extra[0] is .Some(lbody) {
-        let (parsed_langs, parsed_total) = parse_languages_object(lbody)
-        langs = parsed_langs
-        reg_bytes = parsed_total
+    let topics: Vec<str> = []
+    if node.get_view("repositoryTopics") is .Some(rt) && rt.get_view("nodes") is .Some(nodes) && nodes.is_array() {
+        for i in 0..nodes.len() {
+            if nodes.at_view(i) is .Some(item) && item.get_view("topic") is .Some(tp) {
+                let tname = core.json_str(tp, "name", "")
+                if !tname.is_empty() { topics.push(tname) }
+            }
+        }
     }
-
-    // Direct Git tree scan for .blood files, package.blood, and workspace.blood
-    let blood_files = 0u64
-    let blood_bytes = 0u64
-    let has_pkg = false
-    let has_root_pkg = false
-    let has_ws = false
-    let truncated = false
-    let sha256_repo = false
-    let media_paths: Vec<str> = []
-    if extra[1] is .Some(tbody) {
-        if (try std.json.Value.parse(tbody)) is .Ok(tv) {
-            truncated = core.json_bool(tv, "truncated", false)
-            sha256_repo = core.json_str(tv, "sha", "").len() == 64
-            if tv.get_view("tree") is .Some(entries) && entries.is_array() {
-                for i in 0..entries.len() {
-                    if entries.at_view(i) is .Some(entry) {
-                        let kind = core.json_str(entry, "type", "")
-                        if kind != "blob" { continue }
-                        let path = core.json_str(entry, "path", "")
-                        let size = core.json_u64(entry, "size", 0)
-                        if path.ends_with(".blood") {
-                            blood_files += 1
-                            blood_bytes += size
-                        }
-                        if core.is_media_path(path) { media_paths.push(path.clone()) }
-                        if path == "package.blood" || path.ends_with("/package.blood") {
-                            has_pkg = true
-                            if path == "package.blood" { has_root_pkg = true }
-                        }
-                        if path == "workspace.blood" || path.ends_with("/workspace.blood") {
-                            has_ws = true
-                        }
-                    }
+    let watchers = match node.get_view("watchers") {
+        .Some(wv) => core.json_u64(wv, "totalCount", 0),
+        .None => 0u64,
+    }
+    let open_issues = match node.get_view("issues") {
+        .Some(iv) => core.json_u64(iv, "totalCount", 0),
+        .None => 0u64,
+    }
+    let release_count = 0u64
+    let latest_release = ""
+    if node.get_view("releases") is .Some(rv) && rv.is_object() {
+        if rv.get_view("nodes") is .Some(rnodes) && rnodes.is_array() {
+            release_count = rnodes.len()
+            if rnodes.at_view(0) is .Some(first) {
+                latest_release = core.json_str(first, "tagName", "")
+            }
+        }
+    }
+    let languages: Vec<core.LangBytes> = []
+    let regular_bytes = 0u64
+    if node.get_view("languages") is .Some(lv) && lv.get_view("edges") is .Some(edges) && edges.is_array() {
+        for i in 0..edges.len() {
+            if edges.at_view(i) is .Some(edge) && edge.get_view("node") is .Some(ln) {
+                let lname = core.json_str(ln, "name", "")
+                let size = core.json_u64(edge, "size", 0)
+                if !lname.is_empty() && size > 0 {
+                    languages.push(core.LangBytes { language: lname, bytes: size })
+                    regular_bytes += size
                 }
             }
         }
     }
+    languages.sort_by(|a: core.LangBytes, b: core.LangBytes| {
+        if a.bytes > b.bytes { return .Less }
+        if a.bytes < b.bytes { return .Greater }
+        std.text.cmp(a.language, b.language)
+    })
+    let readme = match node.get_view("object") {
+        .Some(obj) => core.json_str(obj, "text", ""),
+        .None => "",
+    }
+    .Some(RepoSnapshot {
+        full_name: full_name.clone(),
+        owner,
+        name: core.json_str(node, "name", ""),
+        html_url: core.json_str(node, "url", "https://github.com/$full_name"),
+        homepage: core.json_str(node, "homepageUrl", ""),
+        description: core.json_str(node, "description", ""),
+        license,
+        default_branch,
+        tree_sha,
+        topics,
+        stars: core.json_u64(node, "stargazerCount", 0),
+        forks: core.json_u64(node, "forkCount", 0),
+        watchers,
+        open_issues,
+        release_count,
+        latest_release,
+        archived: core.json_bool(node, "isArchived", false),
+        created_at: core.json_str(node, "createdAt", ""),
+        pushed_at: core.json_str(node, "pushedAt", ""),
+        regular_bytes,
+        languages,
+        readme,
+    })
+}
 
-    // Recent releases
-    let release_count = 0u64
-    let latest_release = ""
-    if extra[2] is .Some(rbody) {
-        if (try std.json.Value.parse(rbody)) is .Ok(rv) && rv.is_array() {
-            release_count = rv.len()
-            if rv.at_view(0) is .Some(first) {
-                latest_release = core.json_str(first, "tag_name", "")
+/// Fetches repository metadata in batches of 20 via GitHub GraphQL when `cfg.token` is set.
+/// Returns a map keyed by lowercase `owner/repo`.
+pub fn fetch_repos_graphql(cfg: GitHubConfig, full_names: Vec<str>) -> Map<str, RepoSnapshot>
+    needs { http.Client } fails { NetError } {
+    let out: Map<str, RepoSnapshot> = Map.new()
+    let .Some(tok) = cfg.token else { return out }
+    if tok.is_empty() || full_names.is_empty() { return out }
+    let valid: Vec<(str, str)> = []
+    for full in full_names {
+        if split_full_name(full) is .Some(pair) { valid.push(pair) }
+    }
+    let at = 0u64
+    while at < valid.len() {
+        let end = if at + 20 < valid.len() { at + 20 } else { valid.len() }
+        let chunk: Vec<(str, str)> = []
+        for i in at..end { chunk.push(valid[i].clone()) }
+        let payload = graphql_chunk_query(chunk)
+        let built = try {
+            http.ClientRequest.post("${cfg.api_base}/graphql")
+                .with_header("Accept", "application/json")?
+                .with_header("Content-Type", "application/json")?
+                .with_header("Accept-Encoding", "identity")?
+                .with_bearer(tok)?
+                .with_json_body(payload)
+        } catch {
+            _ => fail .Http { message: "Invalid header building GitHub GraphQL request" }
+        }
+        let resp = try { http.Client.execute(built)? } catch {
+            err => fail .Http { message: "GitHub GraphQL request failed: ${err.describe()}" }
+        }
+        let (status, body, _, _) = gh_reply("/graphql", resp)?
+        if status != 200 {
+            fail .Http { message: "GitHub GraphQL returned status $status" }
+        }
+        let root = try { std.json.Value.parse(body)? } catch {
+            _ => fail .Parse { message: "Malformed JSON from GitHub GraphQL" }
+        }
+        if root.get_view("data") is .Some(data) && data.is_object() {
+            for i in 0..chunk.len() {
+                if data.get_view("r$i") is .Some(node) {
+                    if parse_graphql_snapshot(node) is .Some(snap) {
+                        out.insert(core.ascii_lower(snap.full_name), move snap)
+                    }
+                }
             }
         }
+        at = end
     }
+    out
+}
 
-    // The release may have a package where the branch has none, and a release's tag may not exist.
+priv fn resolve_manifest(
+    canonical: str, default_branch: str, latest_release: str, has_pkg: bool, has_root_pkg: bool,
+    truncated: bool, sha256_repo: bool,
+) -> (core.Manifest, str) needs { http.Client } {
     let manifest = core.Manifest {}
     let package_ref = ""
     if has_pkg || truncated {
@@ -345,35 +500,64 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
         // Blood 0.0.21 finds no tags or branches in repositories that use SHA-256.
         if sha256_repo { package_ref = "" }
     }
+    (manifest, package_ref)
+}
 
-    let description = core.json_str(v, "description", "")
-    let readme = match extra[3] {
-        .Some(text) => text.clone(),
-        .None => "",
+priv fn finish_project(
+    move snap: RepoSnapshot,
+    existing: Option<core.Project>,
+    blood_files: u64,
+    blood_bytes: u64,
+    vendored_blood_files: u64,
+    skipped_cache_files: u64,
+    tree_sha: str,
+    has_pkg: bool,
+    package_name: str,
+    package_ref: str,
+    package_runs: bool,
+    has_ws: bool,
+    truncated: bool,
+    visuals: core.Visuals,
+    now_epoch: i64,
+) -> core.Project {
+    let prev_stars = snap.stars
+    let prev_forks = snap.forks
+    let stars_delta = 0i64
+    let forks_delta = 0i64
+    let first_seen = now_epoch
+    let sources: Vec<str> = []
+    let mentions: Vec<core.DiscordMention> = []
+    if existing is .Some(old) {
+        if old.last_synced_epoch > 0 {
+            prev_stars = old.stars
+            prev_forks = old.forks
+            stars_delta = snap.stars.to_i64() - old.stars.to_i64()
+            forks_delta = snap.forks.to_i64() - old.forks.to_i64()
+        }
+        if old.first_seen_epoch > 0 { first_seen = old.first_seen_epoch }
+        for s in old.sources { core.add_unique_str(mut sources, s) }
+        for m in old.discord_mentions { mentions.push(m.clone()) }
     }
-    let visuals = core.read_visuals(canonical, description, readme, media_paths)
-    if preview_is_moving_webp(visuals.preview_url) { visuals.mark_moving() }
-
     let p = core.Project {
-        full_name: canonical,
-        owner,
-        name,
-        html_url: core.json_str(v, "html_url", "https://github.com/$full_name"),
-        homepage: core.json_str(v, "homepage", ""),
-        description,
-        license,
-        default_branch,
-        topics: core.json_str_vec(v, "topics"),
+        full_name: snap.full_name,
+        owner: snap.owner,
+        name: snap.name,
+        html_url: snap.html_url,
+        homepage: snap.homepage,
+        description: snap.description,
+        license: snap.license,
+        default_branch: snap.default_branch,
+        topics: snap.topics,
         sources,
-        stars,
-        forks,
-        watchers: core.json_u64(v, "watchers_count", 0),
-        open_issues: core.json_u64(v, "open_issues_count", 0),
-        release_count,
-        latest_release,
-        archived: core.json_bool(v, "archived", false),
-        created_at: core.json_str(v, "created_at", ""),
-        pushed_at: core.json_str(v, "pushed_at", ""),
+        stars: snap.stars,
+        forks: snap.forks,
+        watchers: snap.watchers,
+        open_issues: snap.open_issues,
+        release_count: snap.release_count,
+        latest_release: snap.latest_release,
+        archived: snap.archived,
+        created_at: snap.created_at,
+        pushed_at: snap.pushed_at,
         first_seen_epoch: first_seen,
         last_synced_epoch: now_epoch,
         prev_stars,
@@ -382,16 +566,19 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
         forks_delta,
         blood_files,
         blood_bytes,
+        tree_sha: tree_sha.clone(),
+        vendored_blood_files,
+        skipped_cache_files,
         has_package_blood: has_pkg,
-        package_name: manifest.name,
-        package_ref,
-        package_runs: manifest.runs,
+        package_name: package_name.clone(),
+        package_ref: package_ref.clone(),
+        package_runs,
         has_workspace_blood: has_ws,
         tree_truncated: truncated,
-        regular_bytes: reg_bytes,
-        languages: langs,
+        regular_bytes: snap.regular_bytes,
+        languages: snap.languages,
         discord_mentions: mentions,
-        visuals,
+        visuals: visuals.clone(),
     }
     let (ratio, purity) = core.compute_purity(p.blood_bytes, p.regular_bytes)
     p.blood_ratio = ratio
@@ -403,6 +590,125 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
     p.score = sc
     p.lore_rank = rank
     p
+}
+
+/// Enriches a repository from a GraphQL `RepoSnapshot`. Skips `/git/trees` when `tree_sha` is unchanged.
+pub fn enrich_repo_from_snapshot(
+    cfg: GitHubConfig, move snap: RepoSnapshot, existing: Option<core.Project>, now_epoch: i64,
+) -> core.Project needs { http.Client } fails { NetError } {
+    if existing is .Some(old) && old.last_synced_epoch > 0 && !snap.tree_sha.is_empty() && old.tree_sha == snap.tree_sha {
+        return finish_project(
+            move snap, existing, old.blood_files, old.blood_bytes, old.vendored_blood_files,
+            old.skipped_cache_files, old.tree_sha, old.has_package_blood,
+            old.package_name, old.package_ref, old.package_runs,
+            old.has_workspace_blood, old.tree_truncated, old.visuals, now_epoch,
+        )
+    }
+    let tree_ref = if !snap.tree_sha.is_empty() { snap.tree_sha.clone() } else { snap.default_branch.clone() }
+    let (st, tbody, _, _) = gh_get(cfg, "/repos/${snap.full_name}/git/trees/$tree_ref?recursive=1")?
+    let scan = if st == 200 { scan_tree_json(tbody) } else { TreeScan { tree_sha: snap.tree_sha.clone() } }
+    let tree_sha = if !snap.tree_sha.is_empty() { snap.tree_sha.clone() } else { scan.tree_sha.clone() }
+    let (manifest, package_ref) = resolve_manifest(
+        snap.full_name, snap.default_branch, snap.latest_release,
+        scan.has_pkg, scan.has_root_pkg, scan.truncated, scan.sha256_repo,
+    )
+    let visuals = core.read_visuals(snap.full_name, snap.description, snap.readme, scan.media_paths)
+    if preview_is_moving_webp(visuals.preview_url) { visuals.mark_moving() }
+    finish_project(
+        move snap, existing, scan.blood_files, scan.blood_bytes, scan.vendored_blood_files,
+        scan.skipped_cache_files, tree_sha, scan.has_pkg, manifest.name, package_ref,
+        manifest.runs, scan.has_ws, scan.truncated, visuals, now_epoch,
+    )
+}
+
+/// Enriches a single GitHub repository with metadata, regular languages, `.blood` Git tree bytes, and releases.
+pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Project>, now_epoch: i64) -> core.Project
+    needs { http.Client } fails { NetError } {
+    let (st, body, _, _) = gh_get(cfg, "/repos/$full_name")?
+    if st != 200 {
+        fail .Http { message: "GitHub /repos/$full_name returned status $st" }
+    }
+    let v = try { std.json.Value.parse(body)? } catch {
+        _ => fail .Parse { message: "Malformed JSON from /repos/$full_name" }
+    }
+    let canonical = core.json_str(v, "full_name", full_name)
+    let owner = match v.get_view("owner") {
+        .Some(o) => core.json_str(o, "login", ""),
+        .None => "",
+    }
+    let license = match v.get_view("license") {
+        .Some(l) => core.json_str(l, "spdx_id", ""),
+        .None => "",
+    }
+    let default_branch = core.json_str(v, "default_branch", "main")
+    let extra = gh_get_together(cfg, [
+        ("/repos/$canonical/languages", JSON_ACCEPT),
+        ("/repos/$canonical/git/trees/$default_branch?recursive=1", JSON_ACCEPT),
+        ("/repos/$canonical/releases?per_page=5", JSON_ACCEPT),
+        ("/repos/$canonical/readme", "application/vnd.github.raw+json"),
+    ])?
+
+    let langs: Vec<core.LangBytes> = []
+    let reg_bytes = 0u64
+    if extra[0] is .Some(lbody) {
+        let (parsed_langs, parsed_total) = parse_languages_object(lbody)
+        langs = parsed_langs
+        reg_bytes = parsed_total
+    }
+    let scan = match extra[1] {
+        .Some(tbody) => scan_tree_json(tbody),
+        .None => TreeScan {},
+    }
+    let release_count = 0u64
+    let latest_release = ""
+    if extra[2] is .Some(rbody) {
+        if (try std.json.Value.parse(rbody)) is .Ok(rv) && rv.is_array() {
+            release_count = rv.len()
+            if rv.at_view(0) is .Some(first) {
+                latest_release = core.json_str(first, "tag_name", "")
+            }
+        }
+    }
+    let (manifest, package_ref) = resolve_manifest(
+        canonical, default_branch, latest_release,
+        scan.has_pkg, scan.has_root_pkg, scan.truncated, scan.sha256_repo,
+    )
+    let description = core.json_str(v, "description", "")
+    let readme = match extra[3] {
+        .Some(text) => text.clone(),
+        .None => "",
+    }
+    let visuals = core.read_visuals(canonical, description, readme, scan.media_paths)
+    if preview_is_moving_webp(visuals.preview_url) { visuals.mark_moving() }
+    let snap = RepoSnapshot {
+        full_name: canonical.clone(),
+        owner,
+        name: core.json_str(v, "name", ""),
+        html_url: core.json_str(v, "html_url", "https://github.com/$full_name"),
+        homepage: core.json_str(v, "homepage", ""),
+        description,
+        license,
+        default_branch,
+        tree_sha: scan.tree_sha.clone(),
+        topics: core.json_str_vec(v, "topics"),
+        stars: core.json_u64(v, "stargazers_count", 0),
+        forks: core.json_u64(v, "forks_count", 0),
+        watchers: core.json_u64(v, "watchers_count", 0),
+        open_issues: core.json_u64(v, "open_issues_count", 0),
+        release_count,
+        latest_release,
+        archived: core.json_bool(v, "archived", false),
+        created_at: core.json_str(v, "created_at", ""),
+        pushed_at: core.json_str(v, "pushed_at", ""),
+        regular_bytes: reg_bytes,
+        languages: langs,
+        readme,
+    }
+    finish_project(
+        move snap, existing, scan.blood_files, scan.blood_bytes, scan.vendored_blood_files,
+        scan.skipped_cache_files, scan.tree_sha, scan.has_pkg, manifest.name, package_ref,
+        manifest.runs, scan.has_ws, scan.truncated, visuals, now_epoch,
+    )
 }
 
 priv fn fetch_total_count(cfg: GitHubConfig, path_and_query: str) -> Option<u64> needs { http.Client } {

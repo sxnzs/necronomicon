@@ -38,7 +38,7 @@ fn push_head(mut out: str) {
     out.push("<meta name=\"description\" content=\"A living index of projects written in the Blood language, ranked by how much people love them.\">\n")
     out.push("<meta name=\"theme-color\" content=\"#0d0910\">\n<link rel=\"canonical\" href=\"$SITE_URL\">\n")
     out.push("<meta property=\"og:title\" content=\"Necronomicon\">\n<meta property=\"og:description\" content=\"The most loved projects written in Blood, how they look, and how they move.\">\n<meta property=\"og:url\" content=\"$SITE_URL\">\n")
-    out.push("<link rel=\"icon\" href=\"favicon.svg\">\n<link rel=\"preload\" href=\"fonts/jacquard-24.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\n")
+    out.push("<link rel=\"icon\" href=\"favicon.svg\">\n<link rel=\"alternate\" type=\"text/plain\" title=\"llms.txt\" href=\"llms.txt\">\n<link rel=\"preload\" href=\"fonts/jacquard-24.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\n")
     out.push("<link rel=\"stylesheet\" href=\"style.css\">\n<link rel=\"modulepreload\" href=\"scene.js\">\n<script type=\"module\" src=\"swarm.js\"></script>\n<script type=\"module\" src=\"wall.js\"></script>\n<script type=\"module\" src=\"library.js\"></script>\n</head>\n")
 }
 
@@ -131,7 +131,7 @@ fn push_ribbon(mut out: str, slug: str, title: str, count: u64) {
 /// reveals them, since they do nothing without it.
 fn push_finder(mut out: str, state: GrimoireState) {
     out.push("<div class=\"finder\" role=\"search\" hidden>\n<div class=\"beam\">\n<div class=\"slot\"><label class=\"unseen\" for=\"q\">Search by name or description</label><input id=\"q\" type=\"search\" placeholder=\"Search the library\" aria-keyshortcuts=\"/\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" enterkeyhint=\"search\"><b class=\"unseen\" id=\"found\" role=\"status\">${plural(state.projects.len(), "project", "projects")}</b><button class=\"clear\" type=\"button\" hidden>Clear</button><kbd aria-hidden=\"true\">/</kbd></div>\n")
-    out.push("<div class=\"picks\"><select id=\"scope\" aria-label=\"Search in\"><option value=\"all\">Name and description</option><option value=\"name\">Name only</option><option value=\"about\">Description only</option></select><select id=\"order\" aria-label=\"Order\"><option value=\"best\">Best first</option><option value=\"love\">Most loved</option><option value=\"new\">Last updated</option></select></div>\n<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
+    out.push("<div class=\"picks\"><select id=\"scope\" aria-label=\"Search in\"><option value=\"all\">Name and description</option><option value=\"name\">Name only</option><option value=\"about\">Description only</option></select><select id=\"order\" aria-label=\"Order\"><option value=\"best\">Best first</option><option value=\"love\">Most loved</option><option value=\"new\">Last updated</option></select><label class=\"mostly\"><input id=\"mostly-blood\" type=\"checkbox\"><span>Mostly Blood</span></label></div>\n<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
     push_view(mut out, "library", "Library")
     push_view(mut out, "chapters", "Chapters")
     push_view(mut out, "list", "List")
@@ -170,7 +170,9 @@ fn push_tile(mut out: str, p: Project) {
     let facts: Vec<str> = []
     if p.stars > 0 { facts.push(plural(p.stars, "star", "stars")) }
     if p.purity != .Unmeasured { facts.push("${format_fixed(p.blood_ratio * 100.0, 0)}% Blood") }
-    out.push("<li class=\"tile ${p.category.slug()}\" data-name=\"${html_escape(p.full_name)}\" data-chapter=\"${p.category.slug()}\" data-love=\"${p.love()}\" data-stars=\"${p.stars}\" data-pushed=\"${html_escape(p.pushed_at)}\" data-style=\"${html_escape("${join_tags(p.visuals.look)} ${join_tags(p.visuals.motion)} ${join_tags(p.topics)}")}\"")
+    if p.vendored_blood_files > 0 { facts.push("${p.vendored_blood_files} vendored") }
+    let blood_pct = if p.purity == .Unmeasured { "-1" } else { format_fixed(p.blood_ratio * 100.0, 0) }
+    out.push("<li class=\"tile ${p.category.slug()}\" data-name=\"${html_escape(p.full_name)}\" data-chapter=\"${p.category.slug()}\" data-love=\"${p.love()}\" data-stars=\"${p.stars}\" data-pushed=\"${html_escape(p.pushed_at)}\" data-blood=\"$blood_pct\" data-style=\"${html_escape("${join_tags(p.visuals.look)} ${join_tags(p.visuals.motion)} ${join_tags(p.topics)}")}\"")
     // The tile shows a shortened description. The search reads all of it.
     if p.description.len() > TILE_SUMMARY { out.push(" data-about=\"${html_escape(clean_summary(p.description, 2_000))}\"") }
     out.push(">")
@@ -247,7 +249,8 @@ fn push_footer(mut out: str) {
     push_way(mut out, "$REPO_URL/issues/new?template=add-project.yml", "Add a project", "Tell us what is missing")
     push_way(mut out, "$REPO_URL/blob/main/CONTRIBUTING.md", "Help build it", "Read how to contribute")
     push_way(mut out, REPO_URL, "Source code", "See it on GitHub")
-    out.push("</ul>\n<p class=\"fine\">Chapters are chosen by reading each project's own words, so a few books stand on the wrong shelf. Names, pictures and descriptions belong to their authors.</p>\n</div>\n</footer>\n")
+    out.push("</ul>\n<p class=\"fine\">Chapters are chosen by reading each project's own words, so a few books stand on the wrong shelf. Names, pictures and descriptions belong to their authors. Agents can start at <a href=\"llms.txt\">llms.txt</a>.</p>\n")
+    out.push("<details class=\"methodology\"><summary>How projects are counted</summary><p>Projects are discovered from GitHub (<code>topic:blood-lang</code>, <code>filename:package.blood</code>, and <code>seeds.txt</code>) and the Blood Discord showcase. Blood share sums regular <code>.blood</code> bytes in each default branch's Git tree against GitHub's language counts, skipping caches (<code>.blood/</code>, <code>node_modules/</code>, <code>target/</code>, <code>.git/</code>) and excluding <code>vendor/</code> and <code>third_party/</code> files from <code>blood_bytes</code>. Mostly Blood shows projects with at least 50% Blood bytes.</p></details>\n</div>\n</footer>\n")
 }
 
 /// Renders the complete `index.html` for the public website.

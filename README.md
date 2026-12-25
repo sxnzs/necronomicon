@@ -31,43 +31,21 @@ Use Docker on any computer. Without it, Necronomicon runs on Linux (x86-64 and A
 This works the same on Linux, Mac (Intel too) and Windows, and needs nothing but [Docker](https://docs.docker.com/get-started/get-docker/):
 
 ```sh
-docker build -t necronomicon https://github.com/sxnzs/necronomicon.git
-docker run --rm necronomicon --help
+docker pull ghcr.io/sxnzs/necronomicon
+docker run --rm ghcr.io/sxnzs/necronomicon --help
 ```
 
 To open the website on your own computer, at http://127.0.0.1:8787:
 
 ```sh
-docker run --rm --init -p 127.0.0.1:8787:8787 necronomicon serve --remote --bind-all
+docker run --rm --init -p 127.0.0.1:8787:8787 ghcr.io/sxnzs/necronomicon serve --remote --bind-all
 ```
 
 `--bind-all` lets Docker reach the program. The `127.0.0.1` in `-p` keeps other computers out.
 
-### From source
-
-Install the [Blood toolchain](https://github.com/anomalyco/blood#get-started) v0.0.21 and what it needs:
-
-| System | Also needs |
-|---|---|
-| Linux | Clang 16 or newer, such as `sudo apt install clang lld` on Ubuntu 24.04 |
-| Mac | `xcode-select --install` |
-| Windows | `winget install LLVM.LLVM`, and `winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` |
-
-Then build it:
-
-```sh
-git clone https://github.com/sxnzs/necronomicon.git
-cd necronomicon
-blood build app.main --release -o out/necronomicon
-```
-
-On Windows, end the last line with `-o out/necronomicon.exe`, and write `.\out\necronomicon.exe` in the commands below.
-
-<!-- Hidden until the first release. See "Publish a release" in CONTRIBUTING.md.
-
 ### Downloads
 
-Download the newest build for your computer. It needs nothing else installed. A release also publishes the Docker image `ghcr.io/sxnzs/necronomicon`, so you can use that name and skip `docker build`.
+Download the newest build for your computer. It needs nothing else installed. Each release also publishes the Docker image `ghcr.io/sxnzs/necronomicon`.
 
 | Computer | Download |
 |---|---|
@@ -95,7 +73,25 @@ The builds are not signed. On a Mac, download with `curl` as above, because macO
 
 The commands below use `./out/necronomicon`. With a download, use `./necronomicon`.
 
--->
+### From source
+
+Install the [Blood toolchain](https://github.com/anomalyco/blood#get-started) v0.0.21 and what it needs:
+
+| System | Also needs |
+|---|---|
+| Linux | Clang 16 or newer, such as `sudo apt install clang lld` on Ubuntu 24.04 |
+| Mac | `xcode-select --install` |
+| Windows | `winget install LLVM.LLVM`, and `winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` |
+
+Then build it:
+
+```sh
+git clone https://github.com/sxnzs/necronomicon.git
+cd necronomicon
+blood build app.main --release -o out/necronomicon
+```
+
+On Windows, end the last line with `-o out/necronomicon.exe`, and write `.\out\necronomicon.exe` in the commands below.
 
 ## Checks
 
@@ -195,8 +191,8 @@ The [setup page](https://sxnzs.github.io/necronomicon/api/) has these steps for 
 **Claude Code**, with one of these. `--scope user` makes the tools work in all your projects.
 
 ```sh
-claude mcp add --scope user necronomicon '--' docker run -i --rm necronomicon          # with Docker
-claude mcp add --scope user necronomicon -- "$PWD/out/necronomicon" mcp --remote       # after building it yourself
+claude mcp add --scope user necronomicon '--' docker run -i --rm ghcr.io/sxnzs/necronomicon  # with Docker
+claude mcp add --scope user necronomicon -- "$PWD/out/necronomicon" mcp --remote               # after building it yourself
 ```
 
 On Windows, in PowerShell:
@@ -212,7 +208,7 @@ claude mcp add --scope user necronomicon '--' "$PWD\out\necronomicon.exe" mcp --
   "mcpServers": {
     "necronomicon": {
       "command": "docker",
-      "args": ["run", "-i", "--rm", "necronomicon"]
+      "args": ["run", "-i", "--rm", "ghcr.io/sxnzs/necronomicon"]
     }
   }
 }

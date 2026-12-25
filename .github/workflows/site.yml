@@ -74,6 +74,7 @@ jobs:
           fi
           cp -r site _site
           ./out/necronomicon site --data data --out _site
+          ./out/necronomicon verify --out _site
 
       - name: Upload the site
         if: github.event_name != 'pull_request'

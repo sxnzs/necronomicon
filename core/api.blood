@@ -9,8 +9,8 @@ pub const API_IS_PUBLIC: bool = false
 /// The Blood version this project builds with, as in the workflows.
 pub const BLOOD_VERSION: str = "0.0.21"
 
-/// Set this to true once a release is out. Until then the API page leads with building from source.
-pub const RELEASE_IS_OUT: bool = false
+/// Whether a release with binaries and Docker image is published.
+pub const RELEASE_IS_OUT: bool = true
 /// The image the release workflow publishes. Until a release is out, people build their own.
 pub const DOCKER_IMAGE: str = "ghcr.io/sxnzs/necronomicon"
 pub const DOWNLOADS_URL: str = "https://github.com/sxnzs/necronomicon/releases/latest"
@@ -120,6 +120,7 @@ pub fn write_project_detail(mut w: std.json.Writer, p: Project) {
     w.field_i64("forks_delta", p.forks_delta)
     w.field_u64("blood_files", p.blood_files)
     w.field_u64("blood_bytes", p.blood_bytes)
+    w.field_u64("vendored_blood_files", p.vendored_blood_files)
     w.field_u64("other_bytes", p.regular_bytes)
     w.key("other_languages")
     w.begin_array()
