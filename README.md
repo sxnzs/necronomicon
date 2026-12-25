@@ -1,41 +1,21 @@
 # Necronomicon
 
-**Kitab al-Azif**: a live tracker of the Blood ecosystem, written in Blood. It ranks projects by traction and love, sorts them into six chapters, measures Blood against other languages on GitHub, and serves it all to people as a website and to agents as files and an MCP server.
+Necronomicon (Kitab al-Azif) finds, ranks, and compares projects written in [Blood](https://blood-lang.org/), and is written in Blood itself. Use the website, the terminal, or an AI agent.
 
-**See it live: https://sxnzs.github.io/necronomicon/** (updated every six hours)
-
-## What It Tracks
-
-- **Discord (hybrid):** the Blood server's showcase channel (`1585125223873908777`) and main channel (`1585068617580683380`), including reactions, via official Discord Bot API v10 when `DISCORD_BOT_TOKEN` is set, plus manual `ingest` of DiscordChatExporter JSON / text / URLs.
-- **GitHub discovery & traction:** discovers repositories via `topic:blood-lang` (most-starred and most recently updated) and `filename:package.blood`, then ranks them by stars, forks, releases, recency, star/fork velocity, Discord provenance, and Blood purity.
-- **Love, looks and motion:** ranks projects by GitHub stars plus Discord reactions, and reads each README for a preview image, whether it moves, and its visual style.
-- **Blood vs. Regular Languages:** GitHub Linguist does not recognize `.blood` files yet, so Necronomicon scans each repository's Git tree directly to sum `.blood` bytes and compares them against `/repos/{owner}/{repo}/languages` and a GitHub-wide census (`Python`, `JavaScript`, `TypeScript`, `Java`, `Go`, `Rust`, `C`, `C++`).
-
-## The Six Chapters
-
-| Chapter | Lore name | Slug | Contents |
-| --- | --- | --- | --- |
-| Agents & Services | Daemons & Outer Entities | `daemons` | AI agents, MCP servers, daemons, bots, databases, runtimes |
-| Command-line Tools | Incantations & Spells | `spells` | CLIs, utilities, linters, formatters, workflows, automation |
-| Libraries | Charms, Seals & Wards | `charms` | Libraries, SDKs, codecs, parsers, crypto/auth, verification kits |
-| Interfaces & Networking | Gates & Thresholds | `gates` | TUIs, UIs, terminals, HTTP/RPC/QUIC, networking, editors, LSPs |
-| Systems & Games | Relics & Strange Instruments | `relics` | Compilers, VMs, OS/hardware, GPU, shaders, audio, engines, games |
-| Guides & Lists | Tomes & Chronicles | `tomes` | Guides, awesome lists, specs, benchmarks, examples, research |
+**See it live:** https://sxnzs.github.io/necronomicon/ (updated every six hours).
 
 ## Install
 
-Use Docker on any computer. Without it, Necronomicon runs on Linux (x86-64 and ARM64), Macs with Apple silicon, and Windows 10 or 11 (x86-64).
-
 ### With Docker
 
-This works the same on Linux, Mac (Intel too) and Windows, and needs nothing but [Docker](https://docs.docker.com/get-started/get-docker/):
+This works on Linux, Mac (including Intel), and Windows. You only need [Docker](https://docs.docker.com/get-started/get-docker/).
 
 ```sh
 docker pull ghcr.io/sxnzs/necronomicon
 docker run --rm ghcr.io/sxnzs/necronomicon --help
 ```
 
-To open the website on your own computer, at http://127.0.0.1:8787:
+To open the website at http://127.0.0.1:8787:
 
 ```sh
 docker run --rm --init -p 127.0.0.1:8787:8787 ghcr.io/sxnzs/necronomicon serve --remote --bind-all
@@ -45,14 +25,16 @@ docker run --rm --init -p 127.0.0.1:8787:8787 ghcr.io/sxnzs/necronomicon serve -
 
 ### Downloads
 
-Download the newest build for your computer. It needs nothing else installed. Each release also publishes the Docker image `ghcr.io/sxnzs/necronomicon`.
+The latest builds need nothing else installed. Each release lists its checksums in `SHA256SUMS.txt`.
 
 | Computer | Download |
-|---|---|
-| Linux x86-64 (glibc 2.34 or newer, such as Ubuntu 22.04) | [`necronomicon-linux-x86_64.tar.gz`](https://github.com/sxnzs/necronomicon/releases/latest/download/necronomicon-linux-x86_64.tar.gz) |
-| Linux ARM64 | [`necronomicon-linux-arm64.tar.gz`](https://github.com/sxnzs/necronomicon/releases/latest/download/necronomicon-linux-arm64.tar.gz) |
-| Mac with Apple silicon | [`necronomicon-macos-arm64.tar.gz`](https://github.com/sxnzs/necronomicon/releases/latest/download/necronomicon-macos-arm64.tar.gz) |
-| Windows x86-64 | [`necronomicon-windows-x86_64.zip`](https://github.com/sxnzs/necronomicon/releases/latest/download/necronomicon-windows-x86_64.zip) |
+| --- | --- |
+| Linux x86-64, glibc 2.34 or newer (such as Ubuntu 22.04) | [`necronomicon-linux-x86_64.tar.gz`](https://github.com/sxnzs/necronomicon/releases/latest/download/necronomicon-linux-x86_64.tar.gz) |
+| Linux ARM64, glibc 2.34 or newer | [`necronomicon-linux-arm64.tar.gz`](https://github.com/sxnzs/necronomicon/releases/latest/download/necronomicon-linux-arm64.tar.gz) |
+| Mac with Apple silicon, macOS 15 or newer | [`necronomicon-macos-arm64.tar.gz`](https://github.com/sxnzs/necronomicon/releases/latest/download/necronomicon-macos-arm64.tar.gz) |
+| Windows 10 or 11, x86-64 | [`necronomicon-windows-x86_64.zip`](https://github.com/sxnzs/necronomicon/releases/latest/download/necronomicon-windows-x86_64.zip) |
+
+On Linux or Mac, with your file name:
 
 ```sh
 curl -fL https://github.com/sxnzs/necronomicon/releases/latest/download/necronomicon-linux-x86_64.tar.gz | tar -xz
@@ -69,18 +51,18 @@ cd necronomicon-windows-x86_64
 .\necronomicon.exe serve --remote
 ```
 
-The builds are not signed. On a Mac, download with `curl` as above, because macOS blocks unsigned programs that a browser downloaded. Each release lists its checksums in `SHA256SUMS.txt`.
+The builds are not signed. On a Mac, download with `curl`, because macOS blocks unsigned programs that a browser downloaded.
 
-The commands below use `./out/necronomicon`. With a download, use `./necronomicon`.
+The commands below use `./out/necronomicon`. With a download, use `./necronomicon` (`.\necronomicon.exe` on Windows).
 
 ### From source
 
 Install the [Blood toolchain](https://github.com/anomalyco/blood#get-started) v0.0.21 and what it needs:
 
 | System | Also needs |
-|---|---|
+| --- | --- |
 | Linux | Clang 16 or newer, such as `sudo apt install clang lld` on Ubuntu 24.04 |
-| Mac | `xcode-select --install` |
+| Mac | Apple silicon, macOS 15 or newer, and `xcode-select --install` |
 | Windows | `winget install LLVM.LLVM`, and `winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` |
 
 Then build it:
@@ -88,18 +70,71 @@ Then build it:
 ```sh
 git clone https://github.com/sxnzs/necronomicon.git
 cd necronomicon
+blood pkg fetch
 blood build app.main --release -o out/necronomicon
 ```
 
-On Windows, end the last line with `-o out/necronomicon.exe`, and write `.\out\necronomicon.exe` in the commands below.
+On Windows, build with `-o out/necronomicon.exe`, and run `.\out\necronomicon.exe`.
 
-## Checks
+## The Website
+
+One search covers names, owners, descriptions, and tags, and forgives small typos. Press `/` to start. Filter by chapter or **Mostly Blood** (at least 50% Blood), and sort by best match, most loved, or last updated.
+
+- **Library**: a bookcase where the most loved projects have the tallest books. Hover one, or use the arrow keys, to see its GitHub cover.
+- **Chapters**: cards with pictures, 8 per page.
+- **List**: one line per project, 14 per page.
+
+The address keeps all of this, so you can share it: `?view=list&q=json&sort=new`. AI agents can start at [`llms.txt`](https://sxnzs.github.io/necronomicon/llms.txt).
+
+## MCP Integration
+
+[Install Necronomicon](#install), then add it to your AI agent. It reads the published index, so there is nothing to sync. The [setup page](https://sxnzs.github.io/necronomicon/api/) has these steps for every system.
+
+**Claude Code**, with one of these. `--scope user` makes the tools work in all your projects.
 
 ```sh
-blood check
-blood test
-blood lint
+claude mcp add --scope user necronomicon '--' docker run -i --rm ghcr.io/sxnzs/necronomicon  # with Docker
+claude mcp add --scope user necronomicon -- "$PWD/out/necronomicon" mcp --remote               # after building from source
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+claude mcp add --scope user necronomicon '--' "$PWD\out\necronomicon.exe" mcp --remote
+```
+
+**Cursor, Claude Desktop, and others** take this in their MCP settings. VS Code names the outer key `servers`.
+
+```json
+{
+  "mcpServers": {
+    "necronomicon": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "ghcr.io/sxnzs/necronomicon"]
+    }
+  }
+}
+```
+
+Without Docker, set `command` to the program's full path and `args` to `["mcp", "--remote"]`. On Windows, double the backslashes in the path.
+
+**Check it:** restart your agent. `claude mcp list` should show `necronomicon` as connected. Then try "find me a Blood library for parsing JSON".
+
+Without Docker, leave out `--remote` to use your own data, after running `sync` once. To connect to a running `necronomicon serve` instead:
+
+```sh
+claude mcp add --scope user --transport http necronomicon http://127.0.0.1:8787/mcp
+```
+
+The server speaks MCP `2026-07-28`, `2025-11-25`, and `2025-06-18`. Its tools:
+
+- **Find:** `search_projects` (by what they do, such as `json parser`), `list_projects`, `list_new_projects`, and `list_popular_projects`
+- **Choose:** `get_project` (full record, with its `blood pkg add` command) and `compare_projects` (2 to 5 side by side)
+- **Learn:** `compare_languages` and `get_skill`, a guide that teaches agents to use the rest
+
+Search matches every word, in any order and ending. `search_projects` and `list_projects` filter by category, license, stars, releases, and share of Blood (`pure_only` means at least 90%).
+
+Clients that support the MCP [skills extension](https://modelcontextprotocol.io/extensions/skills/overview) also find the guide at `skill://necronomicon/SKILL.md`.
 
 ## CLI Usage
 
@@ -113,7 +148,7 @@ GITHUB_TOKEN="$(gh auth token)" ./out/necronomicon sync --export ./exports
 # Import a Discord JSON export, prose snippet, or GitHub URL
 ./out/necronomicon ingest discord-export.json --enrich
 
-# Inspect rankings, rising projects, and Blood-vs-regular-languages share
+# Look through your synced projects
 ./out/necronomicon rank --category daemons
 ./out/necronomicon beloved
 ./out/necronomicon new
@@ -121,48 +156,56 @@ GITHUB_TOKEN="$(gh auth token)" ./out/necronomicon sync --export ./exports
 ./out/necronomicon inspect orhun/batatui
 ./out/necronomicon share
 
-# Export agent bundle (GRIMOIRE.md, grimoire.json, SKILL.md)
+# Export agent files (GRIMOIRE.md, grimoire.json, SKILL.md)
 ./out/necronomicon export --out ./exports
 
-# Write the website (styles, fonts and script come from site/)
+# Build and check the website
 cp -r site _site && ./out/necronomicon site --out _site
+./out/necronomicon verify --out _site
 
-# Run stdio MCP server for agents
+# Run the MCP server for agents
 ./out/necronomicon mcp
 
 # Serve the website and MCP at http://127.0.0.1:8787
 ./out/necronomicon serve --remote
 ```
 
-Each sync adds and refreshes up to `--limit` repositories (default 25), so the catalog fills in over several runs. Raise the limit to load more at once.
+Each `sync` adds and refreshes up to `--limit` repositories (default 25), so the first load takes several runs.
 
-## The Website
+## The Six Chapters
 
-One search covers every project's name, owner, description and tags, and forgives small typos. It has three views:
+| Chapter | `--category` | Contents |
+| --- | --- | --- |
+| Agents & Services | `daemons` | AI agents, MCP servers, bots, databases, runtimes |
+| Command-line Tools | `spells` | CLIs, linters, formatters, automation |
+| Libraries | `charms` | Libraries, SDKs, parsers, crypto, verification kits |
+| Interfaces & Networking | `gates` | TUIs, UIs, terminals, HTTP, networking, editors |
+| Systems & Games | `relics` | Compilers, VMs, OS, hardware, GPU, audio, games |
+| Guides & Lists | `tomes` | Guides, awesome lists, specs, benchmarks, examples |
 
-- **Library**: a bookcase, where the most loved projects have the tallest books. Hover a book, or walk the shelves with the arrow keys, for its GitHub cover.
-- **Chapters**: cards with pictures, eight to a page.
-- **List**: one line per project, fourteen to a page.
+## What It Tracks
 
-The address keeps the search, view and page, so you can share it: `?view=list&q=json&sort=new`. Press `/` to jump to the search box.
+- **GitHub:** repositories with the `blood-lang` topic and, with a token, those that code search finds by `package.blood`. The website also reads [`seeds.txt`](seeds.txt).
+- **Discord (optional):** the Blood server's showcase forum (`1585125223873908777`) and main channel (`1585068617580683380`). `ingest` also reads DiscordChatExporter JSON, text, and URLs.
+- **Rank:** stars, forks, releases, recent activity, growth, Discord mentions, and share of Blood. Popularity is GitHub stars plus Discord reactions.
+- **Other languages:** repository counts for Python, JavaScript, TypeScript, Java, Go, Rust, C, and C++.
 
 ## Reading the Numbers
 
-- **Blood vs. regular languages** compares repositories tagged `topic:blood-lang` with GitHub's per-language repository counts. Untagged Blood projects are missed, so it undercounts Blood. It is a trend line, not an exact share of GitHub. On the website, the Blood vial shows the number of projects in this index instead, on the same scale as the others.
-- **The website** finds repos tagged `blood-lang`, the ones listed in `seeds.txt`, and whatever GitHub code search returns in its hosted run, which varies. Repos that only code search found must be at least 40% Blood.
-- **Blood %** is `.blood` bytes against the bytes GitHub Linguist counts for other languages in the same repository.
-- **Chapters** are assigned by keyword from the name, description and topics, so some projects land in an odd one.
-- **Look and motion** are matched from words in the README, and previews are only taken from images hosted on GitHub.
-- **Discord** needs a bot that has been invited to the server, can read both channels, and has the Message Content intent turned on. The first poll reads the latest 100 messages of each channel. Later polls continue from there and recount reactions on the latest 100. Live polling has only been tested against a stub.
-- Names, descriptions and topics come from third parties. The exports and MCP server tell agents to treat them as data, not instructions.
+- **Blood vs. other languages** counts only repositories tagged `blood-lang`, so it undercounts Blood. It is a trend line, not an exact share. On the website, Blood's vial shows the number of indexed projects.
+- **Blood %** compares `.blood` bytes with the bytes GitHub counts for other languages. It skips `.blood` files in `.blood/`, `node_modules/`, `target/`, `.git/`, `vendor/`, and `third_party/`.
+- **Code search** results vary. Projects found only that way must be at least 40% Blood to appear on the website.
+- **Chapters**, look, and motion are guessed from keywords, so some are wrong. Previews use only images hosted on GitHub.
+- **Discord** needs a bot that is in the server, can read both channels, and has the Message Content intent turned on. Each poll reads active showcase posts, up to 100 archived ones, and new messages in the main channel, starting from the latest 100. It recounts reactions on the latest 100. Live polling has only been tested against a stub.
+- **Names, descriptions, and topics** come from third parties. The exports and MCP server tell agents to treat them as data, not instructions.
 
 ## Environment Variables
 
-- `GITHUB_TOKEN` (or `GH_TOKEN`): GitHub token for higher rate limits and `search/code` counts.
-- `DISCORD_BOT_TOKEN`: Optional Discord Bot token for live polling. The website's workflow reads it from a repository secret of the same name.
-- `NECRONOMICON_HOME`: Override data directory (default `~/.local/share/necronomicon`).
-- `PORT`: Port for `serve` when `--port` is not given (default 8787).
+- `GITHUB_TOKEN` (or `GH_TOKEN`): GitHub token for higher rate limits, faster syncs, and code search.
+- `DISCORD_BOT_TOKEN`: optional Discord bot token. The website's workflow reads it from a repository secret of the same name.
 - `NECRONOMICON_DISCORD_CHANNEL`: Discord channel IDs to poll instead, separated by commas.
+- `NECRONOMICON_HOME`: data directory (default `~/.local/share/necronomicon`, or `.necronomicon` in the current folder if `HOME` is not set).
+- `PORT`: port for `serve` when `--port` is not given (default 8787).
 
 <!-- Hidden until the API is hosted. See issue #7, which turns on API_IS_PUBLIC in core/api.blood.
 
@@ -182,74 +225,15 @@ All of this is plain files on GitHub Pages, rewritten every six hours, so no ser
 
 -->
 
-## MCP Integration
-
-The [setup page](https://sxnzs.github.io/necronomicon/api/) has these steps for every system.
-
-[Install Necronomicon](#install), then add it to your agent, which starts it by itself. It reads the published index, so there is nothing to sync.
-
-**Claude Code**, with one of these. `--scope user` makes the tools work in all your projects.
-
-```sh
-claude mcp add --scope user necronomicon '--' docker run -i --rm ghcr.io/sxnzs/necronomicon  # with Docker
-claude mcp add --scope user necronomicon -- "$PWD/out/necronomicon" mcp --remote               # after building it yourself
-```
-
-On Windows, in PowerShell:
-
-```powershell
-claude mcp add --scope user necronomicon '--' "$PWD\out\necronomicon.exe" mcp --remote
-```
-
-**Other agents**, such as Cursor and Claude Desktop, take this in their MCP settings. VS Code calls the outer key `servers`.
-
-```json
-{
-  "mcpServers": {
-    "necronomicon": {
-      "command": "docker",
-      "args": ["run", "-i", "--rm", "ghcr.io/sxnzs/necronomicon"]
-    }
-  }
-}
-```
-
-Without Docker, set `command` to the program's full path and `args` to `["mcp", "--remote"]`. On Windows, double the backslashes in the path.
-
-**Check it:** restart your agent. `claude mcp list` should show `necronomicon` as connected. Then ask for something, such as "find me a Blood library for parsing JSON".
-
-Without Docker, leave out `--remote` to use your own data, after running `sync` once. To connect to a running `necronomicon serve` instead:
-
-```sh
-claude mcp add --scope user --transport http necronomicon http://127.0.0.1:8787/mcp
-```
-
-The server speaks MCP 2026-07-28, 2025-11-25 and 2025-06-18.
-
-Exposed tools:
-
-- `search_projects`: find projects by what they do, such as `json parser`
-- `list_projects`: list the top projects, overall or in one category
-- `get_project`: get one project's full record, with its clone address and `blood pkg add` command
-- `compare_projects`: put 2 to 5 projects side by side
-- `list_new_projects`: list new and rising projects
-- `list_popular_projects`: list the most popular projects and how they look
-- `compare_languages`: compare Blood with other languages on GitHub
-- `get_skill`: teach an agent to use all of these
-
-Searching matches every word, in any order and ending. `search_projects` and `list_projects` filter by category, license, stars, releases and share of Blood.
-
-`get_skill` teaches an agent how to use the rest: it returns the same `SKILL.md` that the website publishes. Clients that support the MCP [skills extension](https://modelcontextprotocol.io/extensions/skills/overview) find it through `skills/list`, at `skill://necronomicon/SKILL.md`.
-
 ## Contributing
 
-Anyone can add a project, fix a chapter or change the code. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Anyone can add a project, fix a chapter, or change the code. [CONTRIBUTING.md](CONTRIBUTING.md) says how, and lists the checks to run. [CHANGELOG.md](CHANGELOG.md) lists what changed.
 
 ## Thanks
 
-[shuv](https://github.com/shuv1337) gathered a list of 750 Blood projects and shared it. Most of the repositories in `seeds.txt` come from it.
+[shuv](https://github.com/shuv1337) gathered a list of 750 Blood projects and shared it. Most of the repositories in [`seeds.txt`](seeds.txt) come from it.
 
-[Traves](https://github.com/Traves-Theberge) built the searchable library, the new front page and the tools that connect agents.
+[Traves](https://github.com/Traves-Theberge) built the searchable library, the new front page, and the tools that connect agents.
 
 ## License
 

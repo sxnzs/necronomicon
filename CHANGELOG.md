@@ -1,0 +1,36 @@
+# Changelog
+
+Changes that people who use Necronomicon will notice. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+
+- Filter the website by **Mostly Blood** (at least 50% Blood).
+- See on the website how many `.blood` files a project vendors, and how projects are counted.
+- Point agents to [`llms.txt`](https://sxnzs.github.io/necronomicon/llms.txt), on the website and from `serve`.
+- Check a built website with `necronomicon verify --out DIR`.
+
+### Changed
+
+- Offer the downloads and the Docker image on the setup page.
+- Sync faster with a GitHub token: ask for many projects at once, and skip file lists that have not changed.
+- Leave cache folders (`.blood/`, `node_modules/`, `target/`, `.git/`) and vendored code (`vendor/`, `third_party/`) out of a project's share of Blood.
+
+### Fixed
+
+- Keep a project's last count on the website when GitHub fails to send its file list, instead of showing no Blood.
+
+## [0.1.0] - 2026-12-25
+
+The first release.
+
+### Added
+
+- Track Blood projects from GitHub, and optionally Discord, with the `necronomicon` program. Find, rank, and compare them in the terminal.
+- Browse them on a website, sorted into six chapters. [Traves](https://github.com/Traves-Theberge) built its search, its three views, and the wall of most loved projects ([#4](https://github.com/sxnzs/necronomicon/pull/4)).
+- Connect an AI agent over MCP, with eight tools and a guide that teaches agents to use them. Traves also made the setup page, the Docker image, and the downloads for Linux, Mac, and Windows ([#3](https://github.com/sxnzs/necronomicon/pull/3)).
+- Start from about 1,000 projects in `seeds.txt`. Most come from [shuv](https://github.com/shuv1337), who shared a list and sent 16 pull requests.
+
+[Unreleased]: https://github.com/sxnzs/necronomicon/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/sxnzs/necronomicon/releases/tag/v0.1.0
