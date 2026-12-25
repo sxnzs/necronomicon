@@ -511,7 +511,7 @@ pub fn run_cli(args: Vec<str>) -> u8
                 eprint_line(core.unknown_category_text(cat_str))
                 return 2
             }
-            let found = core.find_explained(state.projects, core.Search { query: q.clone(), category: cat_opt, pure_only, limit })
+            let found = core.find_for(state, core.Search { query: q.clone(), category: cat_opt, pure_only, limit })
             let items = found.items
             if as_json {
                 let w = std.json.Writer.new()

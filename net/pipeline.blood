@@ -138,6 +138,14 @@ pub fn sync_grimoire(
         }
     }
 
+    if opts.run_github_discovery {
+        // An old list is better than none, so a failure keeps it.
+        match try fetch_shipped(gh_cfg) {
+            .Ok(found) => state.shipped = found,
+            .Err(e) => report.skipped_errors.push("blood packages: ${e.describe()}"),
+        }
+    }
+
     // 3. Prioritize the projects that have waited longest for a turn, so one that keeps failing cannot hold up the rest
     let order: Vec<u64> = []
     for i in 0..state.projects.len() { order.push(i) }

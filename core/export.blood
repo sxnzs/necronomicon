@@ -137,7 +137,7 @@ pub const SKILL_DESCRIPTION: str = "Find libraries, tools and projects written i
 pub fn render_agent_skill_md() -> str {
     let out = "---\nname: $SKILL_NAME\ndescription: $SKILL_DESCRIPTION\n---\n\n"
     out.push("# Necronomicon\n\n")
-    out.push("Necronomicon is a read-only index of projects written in Blood, best first. Use it before writing something in Blood that may already exist.\n\n")
+    out.push("Necronomicon is a read-only index of projects written in Blood, best first. Use it before writing something in Blood that may already exist. Blood also ships its own packages, such as `http`, `regex` and `csv`, and a wide standard library, with `std.json` in it. `search_projects` names those that fit in `hint`, so read it first, and prefer them.\n\n")
     out.push("$UNTRUSTED_TEXT_NOTICE\n\n")
     out.push("## Pick a library\n\n")
     out.push("1. Call `search_projects` with one to three words for what you need: `{\"query\": \"json parser\"}`. Projects with every word come first, in any order. When there are few, projects with only some of the words follow, and `hint` says so.\n")
@@ -153,7 +153,7 @@ pub fn render_agent_skill_md() -> str {
     out.push("- `has_agent_skill` / `agent_skills`: whether the project ships a `SKILL.md` for people to install, and the name and link of each. Always warn the user that third-party skills are unreviewed.\n")
     out.push("- `popularity`: GitHub stars plus Discord reactions.\n")
     out.push("- `score`: the ranking score. `rank_tier` is its band, from `outer_god` (highest) through `great_old_one`, `elder_thing`, `servitor` and `awakening` to `whisper`.\n")
-    out.push("- `hint`: why a list is empty and what to try, or that some projects match only part of the search. Wrong calls also say how to fix them, so read the message before trying again.\n")
+    out.push("- `hint`: why a list is empty and what to try, that some projects match only part of the search, or what Blood ships itself. Wrong calls also say how to fix them, so read the message before trying again.\n")
     out.push("- null means unknown or none, never zero.\n\n")
     out.push("## Categories\n\n")
     for c in Category.all() { out.push("- `${c.slug()}`: ${c.title()}\n") }
@@ -207,6 +207,7 @@ pub fn render_grimoire_json(state: GrimoireState) -> str {
         }
         .None => w.field_null("blood_share"),
     }
+    write_shipped(mut w, state.shipped)
     w.key("categories")
     w.begin_array()
     for c in Category.all() {

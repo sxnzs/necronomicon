@@ -89,7 +89,7 @@ priv fn search_reply(cfg: ServeConfig, query: str) -> Reply {
     }
     if s.query.is_empty() { return bad_request("q is required: one to three words for what you need, such as ${cfg.base_url}/api/v1/search?q=json") }
     if s.query.len() > 200 { return bad_request("q is too long. Use one to three words, 200 characters at most.") }
-    text_reply(200, JSON, core.render_found(cfg.index.state, core.find_explained(cfg.index.state.projects, s), cfg.base_url))
+    text_reply(200, JSON, core.render_found(cfg.index.state, core.find_for(cfg.index.state, s), cfg.base_url))
 }
 
 priv fn compare_reply(cfg: ServeConfig, query: str) -> Reply {

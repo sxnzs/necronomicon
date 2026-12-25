@@ -1,0 +1,56 @@
+namespace core
+
+/// A list as long as the real one, with the lines the tests look for.
+priv fn sample_list() -> str {
+    let out = "# Blood packages\n\nWith a released compiler, `blood pkg add csv` fetches it.\n\n## Data formats\n\n"
+    out.push("- `csv`: CSV and TSV reading and writing\n- `config`: settings merged from `.env` and TOML, with secrets kept out of errors\n")
+    out.push("- `http`: HTTP/1.1 and HTTP/2 clients and servers, routing, SSE and WebSockets\n- `redis` (early): a Redis client\n- `regex`: regular expressions\n")
+    out.push("- `sql`, `sql.sqlite`, `sql.pg`: one interface for SQL databases, on `bsqlite` or `pg`\n- `ui`: native windows\n- `Bad Name`: skipped\n\nGzip is in `std.compress`.\n")
+    for a in ["a", "b", "c", "d"] { for b in ["a", "b", "c", "d", "e", "f", "g", "h", "i"] { out.push("- `pad$a$b`: padding\n") } }
+    out
+}
+
+priv fn shipped_names(query: str) -> str {
+    let out = ""
+    for s in find_shipped(read_shipped(sample_list()), query) { out.push("${s.name} ") }
+    out
+}
+
+test "the list of Blood's own packages is read, and a list in another shape is not believed" {
+    let all = read_shipped(sample_list())
+    assert all.len() == 45
+    assert all[3].name == "redis" && all[3].early && all[3].about == "a Redis client"
+    assert all[5].name == "sql" && all[7].name == "sql.pg" && all[7].about.ends_with("on bsqlite or pg")
+    assert read_shipped("- `csv`: CSV\n").is_empty()
+    assert read_shipped("").is_empty()
+}
+
+test "a search names what Blood ships itself, by what it does" {
+    assert shipped_names("regex") == "regex "
+    assert shipped_names("csv parser") == "csv "
+    assert shipped_names("websocket client") == "http "
+    assert shipped_names("redis client library").starts_with("redis ")
+    assert shipped_names("sql").starts_with("sql ")
+    assert shipped_names("json parser") == "std.json "
+    assert shipped_names("command line argument parsing") == "cli "
+    // Every telling word has to fit, and a shape word alone says nothing.
+    assert shipped_names("redis dashboard").is_empty()
+    assert shipped_names("client").is_empty()
+    assert shipped_names("build system").is_empty()
+    assert shipped_names("").is_empty()
+}
+
+test "the hint puts them before any project, and survives saving and publishing" {
+    let state = GrimoireState { shipped: read_shipped(sample_list()) }
+    let found = find_for(state, Search { query: "regex", limit: 5 })
+    assert found.items.is_empty()
+    assert found.hint.starts_with("Blood ships this itself") && found.hint.contains("`blood pkg add regex`") && found.hint.contains("No project matches")
+    assert find_for(state, Search { query: "redis" }).hint.contains("`blood pkg add redis`, early")
+    assert find_for(state, Search {}).hint.is_empty() || !find_for(state, Search {}).hint.contains("ships")
+
+    assert decode_state_json(encode_state_json(state))?.shipped.len() == 45
+    let .Some(published) = decode_grimoire_json(render_grimoire_json(state)) else { assert false; return }
+    assert published.shipped.len() == 45
+    // An index from before this list still loads.
+    assert decode_state_json("{\"projects\":[]}")?.shipped.is_empty()
+}

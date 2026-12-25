@@ -173,6 +173,8 @@ pub struct GrimoireState {
     pub projects: Vec<Project> = [],
     pub latest_share: Option<BloodShareSnapshot> = .None,
     pub share_history: Vec<BloodShareSnapshot> = [],
+    /// The packages in Blood's own repository, as of its latest release.
+    pub shipped: Vec<ShippedPackage> = [],
 }
 
 /// One append-only history.jsonl row recorded after each sync.
@@ -817,6 +819,32 @@ pub fn decode_share_json(v: std.json.Value) -> BloodShareSnapshot {
     }
 }
 
+pub fn write_shipped(mut w: std.json.Writer, shipped: Vec<ShippedPackage>) {
+    w.key("blood_packages")
+    w.begin_array()
+    for s in shipped {
+        w.begin_object()
+        w.field_str("name", s.name)
+        w.field_str("about", s.about)
+        w.field_bool("early", s.early)
+        w.end_object()
+    }
+    w.end_array()
+}
+
+pub fn decode_shipped(v: std.json.Value) -> Vec<ShippedPackage> {
+    let out: Vec<ShippedPackage> = []
+    if v.get_view("blood_packages") is .Some(arr) && arr.is_array() {
+        for i in 0..arr.len() {
+            if arr.at_view(i) is .Some(item) {
+                let name = json_line(item, "name")
+                if is_package_name(name) { out.push(ShippedPackage { name, about: json_line(item, "about"), early: json_bool(item, "early", false) }) }
+            }
+        }
+    }
+    out
+}
+
 pub fn encode_state_json(state: GrimoireState) -> str {
     let w = std.json.Writer.new()
     w.begin_object()
@@ -848,6 +876,7 @@ pub fn encode_state_json(state: GrimoireState) -> str {
         }
         .None => w.field_null("latest_share"),
     }
+    write_shipped(mut w, state.shipped)
     w.key("share_history")
     w.begin_array()
     for s in state.share_history {
@@ -913,6 +942,7 @@ pub fn decode_state_json(text: str) -> GrimoireState fails { std.json.Bad } {
         projects,
         latest_share,
         share_history,
+        shipped: decode_shipped(v),
     }
 }
 

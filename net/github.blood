@@ -234,6 +234,24 @@ pub fn discover_blood_repos(cfg: GitHubConfig) -> Vec<(str, str)>
     out
 }
 
+/// Lists the packages in Blood's own repository, as of its latest release.
+pub fn fetch_shipped(cfg: GitHubConfig) -> Vec<core.ShippedPackage> needs { http.Client } fails { NetError } {
+    let (st, body, _, _) = gh_get(cfg, "/repos/anomalyco/blood/releases/latest")?
+    let tag = match (try std.json.Value.parse(body)) {
+        .Ok(v) => core.json_str(v, "tag_name", ""),
+        .Err(_) => "",
+    }
+    if st != 200 || !core.is_safe_ref(tag) { fail .Http { message: "GitHub named no latest release of Blood (status $st)" } }
+    let built = try http.ClientRequest.get("https://raw.githubusercontent.com/anomalyco/blood/$tag/pkg/README.md").with_header("Accept-Encoding", "identity")
+    let .Ok(req) = built else { fail .Http { message: "Invalid header building the request for Blood's packages" } }
+    let resp = try { http.Client.execute(req)? } catch {
+        err => fail .Http { message: "Could not read Blood's packages: ${err.describe()}" }
+    }
+    let found = if resp.status == 200 { core.read_shipped(std.text.from_utf8_lossy(resp.body.view_of())) } else { [] }
+    if found.is_empty() { fail .Parse { message: "Blood $tag lists no packages where they used to be (status ${resp.status})" } }
+    found
+}
+
 priv fn parse_languages_object(body: str) -> (Vec<core.LangBytes>, u64) {
     let langs: Vec<core.LangBytes> = []
     let total = 0u64

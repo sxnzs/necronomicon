@@ -690,7 +690,7 @@ __LIVE__    "/api/v1/adoption.json": {
               "string",
               "null"
             ],
-            "description": "Why `projects` is empty and what to try instead, or that some of them match only part of the search. Null otherwise."
+            "description": "Why `projects` is empty and what to try instead, that some of them match only part of the search, or that Blood ships such a package itself. Null otherwise."
           },
           "detail_url_template": {
             "type": "string",

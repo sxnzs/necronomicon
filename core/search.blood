@@ -30,7 +30,8 @@ pub struct Found {
     pub items: Vec<Project>,
     pub total: u64,
     pub offset: u64 = 0,
-    /// Why the page is empty and what to try, or that some projects match only part of the query. Empty otherwise.
+    /// Why the page is empty and what to try, that some projects match only part of the query, or what Blood ships
+    /// itself. Empty otherwise.
     pub hint: str = "",
 }
 

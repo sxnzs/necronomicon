@@ -183,7 +183,7 @@ priv fn projects_reply(id: Option<view std.json.Value>, text: str, found: core.F
 
 /// Answers with a page of what is `wanted`, or with why there is nothing.
 priv fn listed_reply(id: Option<view std.json.Value>, state: core.GrimoireState, wanted: core.Search, title: str) -> McpReply {
-    let found = core.find_explained(state.projects, wanted)
+    let found = core.find_for(state, wanted)
     projects_reply(id, core.render_tool_list(found, title), found)
 }
 

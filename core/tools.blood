@@ -17,7 +17,7 @@ pub fn agent_tools() -> Vec<AgentTool> {
             name: "search_projects",
             title: "Search projects by what they do",
             brief: "Finds projects by what they do, such as `json parser`. Leave `category` out at first, because it is a guess.",
-            description: "Search Blood projects and libraries by what they do, such as \"json parser\" or \"http client\". Use this first when you need something specific. Words may match the name, topics, description or category, in any order and any ending. Projects with every word come first; when there are few, projects with some of the words follow and `hint` says so. One to three plain words work best. Leave category out at first: it is guessed from keywords, so it hides libraries that sit in another one. Next: get_project for one result, or compare_projects to choose between several.",
+            description: "Search Blood projects and libraries by what they do, such as \"json parser\" or \"http client\". Use this first when you need something specific. Words may match the name, topics, description or category, in any order and any ending. Projects with every word come first; when there are few, projects with some of the words follow and `hint` says so. `hint` also names packages that Blood ships itself, which come before any project. One to three plain words work best. Leave category out at first: it is guessed from keywords, so it hides libraries that sit in another one. Next: get_project for one result, or compare_projects to choose between several.",
         },
         AgentTool {
             name: "list_projects",

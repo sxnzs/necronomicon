@@ -477,3 +477,26 @@ test "a sync without GitHub makes no request" {
         assert state.projects.len() == 1 && state.projects[0].times_missing == 0
     }
 }
+
+test "a sync lists the packages of Blood's latest release, and keeps the old list when it cannot" {
+    let lines = ""
+    for a in ["a", "b", "c", "d", "e"] { for b in ["a", "b", "c", "d", "e", "f", "g", "h", "i"] { lines.push("- `pkg$a$b`: something\n") } }
+    let search = http.StubRoute.text(.Get, .Exact { path: "/search/repositories" }, 200, r#"{"items":[]}"#)
+    let good = http.ClientStubConfig.empty().with_route(search.clone())
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/anomalyco/blood/releases/latest" }, 200, r#"{"tag_name":"v0.0.22"}"#))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/anomalyco/blood/v0.0.22/pkg/README.md" }, 200, lines))
+    let state = core.GrimoireState {}
+    let opts = SyncOptions { run_discord: false, run_census: false }
+    provide { http.Client.Stub(move good) } {
+        let _ = sync_grimoire(mut state, GitHubConfig {}, DiscordConfig {}, opts, 100, "2026-12-23T00:00:00Z")
+        assert state.shipped.len() == 45
+    }
+    let changed = http.ClientStubConfig.empty().with_route(move search)
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/anomalyco/blood/releases/latest" }, 200, r#"{"tag_name":"v0.0.23"}"#))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/anomalyco/blood/v0.0.23/pkg/README.md" }, 200, "# Moved"))
+    provide { http.Client.Stub(move changed) } {
+        let report = sync_grimoire(mut state, GitHubConfig {}, DiscordConfig {}, opts, 200, "2026-12-23T00:00:00Z")
+        assert state.shipped.len() == 45
+        assert report.skipped_errors[0].contains("v0.0.23 lists no packages")
+    }
+}
