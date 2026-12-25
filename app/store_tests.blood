@@ -82,3 +82,34 @@ test "site export writes the API without private Discord text" {
         assert !std.sys.Fs.read_text("/site/api/v1/projects/orhun/codec.json")?.contains("secret-")
     }
 }
+
+test "a line that cannot be read is answered, and the next one still works" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let ping = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}"
+        let input = std.bytes.Bytes.new()
+        input.push_byte(0xE9)
+        input.push_str("\n$ping\n")
+        for _ in 0..MAX_LINE_BYTES + 5 { input.push_byte('x') }
+        input.push_str("\n$ping")
+
+        let cutter = LineCutter {}
+        let lines = cutter.feed(input.view_of())
+        if cutter.end() is .Some(last) { lines.push(last) }
+        let ix = Index { data_dir: "/necro" }
+        let replies: Vec<str> = []
+        for line in lines { if answer_line(line, mut ix, 100) is .Some(r) { replies.push(r) } }
+        assert replies.len() == 4
+        assert replies[0].contains("-32700") && replies[0].contains("\"id\":null") && replies[0].contains("UTF-8")
+        assert replies[1].contains("\"id\":7") && replies[1].contains("result")
+        assert replies[2].contains("-32700") && replies[2].contains("longer than")
+        assert replies[3].contains("\"id\":7")
+    }
+}
+
+test "a character split between two reads stays whole" {
+    let cutter = LineCutter {}
+    let raw = std.bytes.of_str("caf\u{e9}\n")
+    assert cutter.feed(raw.view_of()[0..4]).is_empty()
+    assert cutter.feed(raw.view_of()[4..raw.len()]) == [McpLine.Text { line: "caf\u{e9}" }]
+    assert cutter.end().is_none()
+}

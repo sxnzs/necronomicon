@@ -514,27 +514,93 @@ pub fn handle_mcp_line(line: str, mut ix: Index, now_epoch: i64) -> Option<str> 
     .Some(reply.body)
 }
 
+/// Longest message read from standard input. Requests are small, so this only stops a runaway line.
+const MAX_LINE_BYTES: u64 = 1_048_576
+
+/// One line cut out of the input, or why it cannot be used. A bad line is answered and the next one still counts.
+@derive(Eq)
+pub enum McpLine {
+    Text { line: str },
+    NotUtf8,
+    TooLong,
+}
+
+/// Cuts input that arrives in pieces into lines. It holds at most one unfinished line of `MAX_LINE_BYTES`.
+pub struct LineCutter {
+    rest: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// True while the rest of a line that is too long is thrown away.
+    skipping: bool = false,
+}
+
+priv fn read_line(move whole: std.bytes.Bytes, too_long: bool) -> McpLine {
+    if too_long { return .TooLong }
+    match try whole.into_str() {
+        .Ok(line) => .Text { line },
+        .Err(_) => .NotUtf8,
+    }
+}
+
+priv fn LineCutter.finish(mut c: LineCutter) -> McpLine {
+    let too_long = c.skipping
+    c.skipping = false
+    read_line(std.mem.take(mut c.rest), too_long)
+}
+
+/// Adds what was just read and gives every line it completes.
+pub fn LineCutter.feed(mut c: LineCutter, piece: [u8]) -> Vec<McpLine> {
+    let out: Vec<McpLine> = []
+    for i in 0..piece.len() {
+        let b = piece[i]
+        if b == '\n' {
+            out.push(c.finish())
+        } else if c.rest.len() < MAX_LINE_BYTES {
+            c.rest.push_byte(b)
+        } else {
+            c.skipping = true
+        }
+    }
+    out
+}
+
+/// The last line, when the input ended without a line break.
+pub fn LineCutter.end(mut c: LineCutter) -> Option<McpLine> {
+    if c.rest.is_empty() { .None } else { .Some(c.finish()) }
+}
+
+/// Answers one line, also one that could not be read.
+pub fn answer_line(got: McpLine, mut ix: Index, now_epoch: i64) -> Option<str> needs { std.sys.Fs, http.Client } {
+    match got {
+        .Text { line } => handle_mcp_line(line, mut ix, now_epoch),
+        .NotUtf8 => .Some(error_reply(400, .None, ERR_PARSE, "Parse error: the message is not valid UTF-8.").body),
+        .TooLong => .Some(error_reply(400, .None, ERR_PARSE, "Parse error: the message is longer than $MAX_LINE_BYTES bytes.").body),
+    }
+}
+
 /// Runs the stdio MCP server until EOF.
 pub fn run_mcp_stdio(mut ix: Index) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, http.Client } {
-    let reader = std.io.StdinLineReader.new(std.io.Options.default())
-    loop {
-        let next = try {
-            reader.next_line()?
-        } catch {
-            std.sys.IoError { .. } | std.Malformed { .. } | std.io.TooLong { .. } => {
-                std.sys.Stdio.eprintln("mcp: failed reading stdin line")
+    let cutter = LineCutter {}
+    let ended = false
+    while !ended {
+        let piece = std.bytes.Bytes.new()
+        let got = try { std.sys.Stdio.read_in(mut piece)? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("mcp: failed reading stdin")
                 return 1
             }
         }
-        let .Some(line) = next else { return 0 }
-        let (now_epoch, _) = now_epoch_and_iso()
-        if handle_mcp_line(line, mut ix, now_epoch) is .Some(reply) {
-            try {
-                std.sys.Stdio.write_out(std.bytes.of_str("$reply\n").view_of())?
-            } catch {
-                std.sys.IoError { .. } => {
-                    std.sys.Stdio.eprintln("mcp: failed writing stdout reply")
-                    return 1
+        ended = got == 0
+        let lines = cutter.feed(piece.view_of())
+        if ended && cutter.end() is .Some(last) { lines.push(last) }
+        for line in lines {
+            let (now_epoch, _) = now_epoch_and_iso()
+            if answer_line(line, mut ix, now_epoch) is .Some(reply) {
+                try {
+                    std.sys.Stdio.write_out(std.bytes.of_str("$reply\n").view_of())?
+                } catch {
+                    std.sys.IoError { .. } => {
+                        std.sys.Stdio.eprintln("mcp: failed writing stdout reply")
+                        return 1
+                    }
                 }
             }
         }
