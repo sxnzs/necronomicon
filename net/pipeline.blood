@@ -34,6 +34,10 @@ pub fn merge_candidate(
     now_epoch: i64,
 ) -> bool {
     let key = core.ascii_lower("$owner/$name")
+    // An old forum post keeps naming a repository that has moved, and is read again at every sync.
+    if source == "discord" && core.find_project(projects, key).is_none() {
+        for p in projects { if p.former_names.contains(key) { key = p.key(); break } }
+    }
     for p in mut projects {
         if p.key() == key {
             core.add_unique_str(mut p.sources, source)
@@ -176,6 +180,8 @@ pub fn sync_grimoire(
         }
         match enrich_res {
             .Ok(updated) => {
+                updated.former_names = state.projects[idx].former_names.clone()
+                if updated.key() != core.ascii_lower(full) { core.add_unique_str(mut updated.former_names, core.ascii_lower(full)) }
                 try {
                     let _old = std.Vec.replace(mut state.projects, idx, move updated)?
                 } catch {

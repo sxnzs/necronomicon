@@ -121,7 +121,7 @@ fn telling_text(p: Project) -> str {
     words = words.replace("blood programming language", "blood").replace("programming language blood", "blood")
     let says_nothing: [str] = [
         "in the browser", "in your browser", "in a browser", "any browser", "for browsers",
-        "sliding window", "context window", "another window", "user agent",
+        "sliding window", "context window", "another window", " user agent ", "your games", "for games",
     ]
     for phrase in says_nothing { words = words.replace(phrase, " ") }
     words
@@ -139,7 +139,7 @@ pub fn classify_project(p: Project) -> (Category, str) {
     let s_daemons = score_keywords(hay, [
         "agent", "mcp", "daemon", "server", "bot", "llm", "ai", "db", "database",
         "sqlite", "postgres", "redis", "queue", "worker", "scheduler", "orchestrator",
-        "service", "assistant", "opencode", "computer-use", "harness", "self-hosted", "backend", "gateway",
+        "service", "assistant", "opencode", "bloodborne", "computer-use", "harness", "self-hosted", "backend", "gateway",
     ], 3, mut h_daemons)
     s_daemons += score_keywords(hay, ["mcp server"], 6, mut h_daemons)
 
@@ -177,13 +177,15 @@ pub fn classify_project(p: Project) -> (Category, str) {
         "chat", "window", "app", "desktop", "menu bar", "viewer", "launcher", "keyboard", "dictation",
         "file manager", "file explorer", "player", "recorder", "compositor", "clipboard", "spreadsheet", "spotlight",
     ], 3, mut h_gates)
+    // Support for Blood in an editor is no library, though it is "for Blood".
+    s_gates += score_keywords(hay, ["editor", "lsp", "language server"], 1, mut h_gates)
     // Naming a platform hints at an app, but command-line tools name theirs too.
     s_gates += score_keywords(hay, ["macos", "hyprland", "omarchy"], 1, mut h_gates)
 
     let h_relics: Vec<str> = []
     // A game stays one wherever it runs, so this outweighs a mention of a browser or a window.
     let s_relics = score_keywords(hay, [
-        "game", "shooter", "platformer", "roguelike", "rpg", "fps", "arcade", "minesweeper", "battle royale", "playable", "doom",
+        "game", "shooter", "platformer", "roguelike", "rpg", "arcade", "minesweeper", "battle royale", "playable", "doom",
     ], 6, mut h_relics)
     if s_relics > 6 { s_relics = 6 }
     s_relics += score_keywords(hay, [
@@ -195,9 +197,9 @@ pub fn classify_project(p: Project) -> (Category, str) {
 
     let h_tomes: Vec<str> = []
     let s_tomes = score_keywords(hay, [
-        "awesome", "book", "guide", "docs", "tutorial", "example", "demo", "starter", "research", "spec", "rfc",
-        "learn", "course", "lessons", "exercises", "blog",
+        "awesome", "book", "guide", "docs", "example", "demo", "starter", "research", "spec", "rfc", "learn", "blog",
     ], 3, mut h_tomes)
+    s_tomes += score_keywords(hay, ["tutorial", "course", "lessons", "exercises"], 6, mut h_tomes)
     // An experimental client is a client first, and a tool that names its benchmark is a tool.
     s_tomes += score_keywords(hay, ["experiment", "bench", "template", "snippet", "notes"], 2, mut h_tomes)
 

@@ -15,6 +15,20 @@ const SHIPPED_SHOWN: u64 = 3
 /// Fewer than this in the list means that it changed shape, so it is not believed.
 const SHIPPED_FEWEST: u64 = 40
 
+/// Longest description kept, in bytes. Every answer that names the package repeats it.
+pub const ABOUT_LONGEST: u64 = 200
+
+/// `text`, or its first `most` bytes or a little more, cut between two characters.
+pub fn cut_to(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let out = ""
+    for c in text.chars() {
+        if out.len() >= most { break }
+        out.push_char(c)
+    }
+    "$out..."
+}
+
 /// Parts of the standard library, which need no package. Checked against Blood 0.0.21.
 priv fn std_parts() -> Vec<ShippedPackage> {
     [
@@ -41,7 +55,7 @@ pub fn read_shipped(markdown: str) -> Vec<ShippedPackage> {
         let head = line[2..at].clone()
         let early = head.ends_with(" (early)")
         if early { head = head[0..head.len() - 8].clone() }
-        let about = plain_line(std.text.replace(line[at + 2..line.len()].clone(), "`", ""))
+        let about = cut_to(plain_line(std.text.replace(line[at + 2..line.len()].clone(), "`", "")), ABOUT_LONGEST)
         for part in std.text.split(head, ",") {
             let name = std.text.replace(std.text.trim(part), "`", "")
             if is_package_name(name) { out.push(ShippedPackage { name, about: about.clone(), early }) }
@@ -53,9 +67,22 @@ pub fn read_shipped(markdown: str) -> Vec<ShippedPackage> {
 /// Words that say what shape the thing has, not what it does.
 priv fn is_shape_word(w: str) -> bool {
     match w {
-        "library" | "lib" | "package" | "module" | "sdk" | "api" | "tool" | "toolkit" | "bindings" | "binding" | "client" | "driver" | "parser" | "parsing" | "reader" | "writer" | "read" | "write" | "encoder" | "decoder" | "support" | "file" | "files" => true,
+        "blood" | "one" | "data" | "app" | "apps" | "web" | "new" | "simple" | "fast" | "library" | "lib" | "package" | "module" | "sdk" | "api" | "tool" | "toolkit" | "bindings" | "binding" | "client" | "driver" | "parser" | "parsing" | "reader" | "writer" | "read" | "write" | "encoder" | "decoder" | "support" | "file" | "files" => true,
         _ => false,
     }
+}
+
+/// 3 when a word of `field` is `word` or its plural, 2 when a word starts the way a long `word` does. Stricter than
+/// the search of projects, because the answer says to look there first: "docker" is not about "dock badges".
+priv fn shipped_fit(field: Vec<str>, word: str, stem: str) -> u64 {
+    let best = 0u64
+    for f in field {
+        if f == word || f == "${word}s" || word == "${f}s" { return 3 }
+        // A user interface by any name: `tui`, `gui`.
+        if word == "ui" && f.len() == 3 && f.ends_with("ui") { return 3 }
+        if stem.len() >= 5 && word.len() >= 6 && f.starts_with(stem) { best = 2 }
+    }
+    best
 }
 
 /// What Blood ships that fits every telling word of the query, best first.
@@ -73,9 +100,7 @@ pub fn find_shipped(shipped: Vec<ShippedPackage>, query: str) -> Vec<ShippedPack
         let total = 0u64
         for (word, stem) in words {
             // A whole word or its start, never a part from the middle: "ui" is not in "build".
-            let in_name = closeness(name, word, stem)
-            let in_about = closeness(about, word, stem)
-            let got = (if in_name >= 2 { 4 * in_name } else { 0 }) + (if in_about >= 2 { in_about } else { 0 })
+            let got = 4 * shipped_fit(name, word, stem) + shipped_fit(about, word, stem)
             if got == 0 { total = 0; break }
             total += got
         }
@@ -88,7 +113,14 @@ pub fn find_shipped(shipped: Vec<ShippedPackage>, query: str) -> Vec<ShippedPack
         if a.1.name.len() != b.1.name.len() { return if a.1.name.len() < b.1.name.len() { .Less } else { .Greater } }
         std.text.cmp(a.1.name, b.1.name)
     })
-    for (_, s) in hits { if out.len() < SHIPPED_SHOWN { out.push(s.clone()) } }
+    for (points, s) in hits {
+        // Far behind the best one means that it only mentions the word.
+        if out.len() >= SHIPPED_SHOWN || points * 2 < hits[0].0 { break }
+        // `sql`, `sql.pg` and `sql.sqlite` share one description, so one of them is enough.
+        let told = false
+        for have in out { if have.about == s.about { told = true } }
+        if !told { out.push(s.clone()) }
+    }
     out
 }
 
@@ -106,8 +138,12 @@ pub fn shipped_hint(shipped: Vec<ShippedPackage>, query: str) -> str {
 
 /// `find_explained` over the whole index, with what Blood ships itself named first.
 pub fn find_for(state: GrimoireState, s: Search) -> Found {
-    let found = find_explained(state.projects, s)
-    let own = shipped_hint(state.shipped, s.query)
+    let known: Vec<str> = []
+    let all = std_parts()
+    for p in state.shipped { all.push(p.clone()) }
+    for p in all { for w in words_of("${p.name} ${p.about}") { add_unique_str(mut known, w) } }
+    let found = find_knowing(state.projects, s, known)
+    let own = shipped_hint(state.shipped, if found.meant.is_empty() { s.query } else { found.meant })
     if !own.is_empty() { found.hint = if found.hint.is_empty() { own } else { "$own ${found.hint}" } }
     found
 }

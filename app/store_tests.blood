@@ -30,6 +30,7 @@ test "mcp server handles initialize, tools/list, and tools/call" {
         }
         let p = core.Project.candidate("sxnzs", "bloodborne", "manual", 100)
         p.description = "Coding agent with MCP server"
+        state.shipped.push(core.ShippedPackage { name: "redis", about: "Redis client" })
         p.stars = 50
         p.blood_bytes = 9000
         p.regular_bytes = 1000
@@ -51,6 +52,8 @@ test "mcp server handles initialize, tools/list, and tools/call" {
         let old_rep = handle_mcp_line(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"consult_grimoire","arguments":{"category":"daemons"}}}"#, mut ix, 100)
         assert old_rep == call_rep
         assert (call_rep ?? "").contains("sxnzs/bloodborne")
+        let found_rep = handle_mcp_line(r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"search_projects","arguments":{"query":"redis"}}}"#, mut ix, 100)
+        assert (found_rep ?? "").contains("blood pkg add redis")
 
         let note_rep = handle_mcp_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, mut ix, 100)
         assert note_rep.is_none()
@@ -126,4 +129,15 @@ test "a damaged index file is refused and left alone, and a missing one starts e
         save_state("/necro", core.GrimoireState {})?
         assert load_state("/necro")?.projects.is_empty()
     }
+}
+
+test "the command line refuses what a command cannot use" {
+    assert misused("rank", ["extra"], false, false).contains("does not take")
+    assert misused("inspect", ["a/b", "c/d"], false, false).contains("\"c/d\"")
+    assert misused("inspect", ["a/b"], true, false).contains("--category")
+    assert misused("ingest", ["list.txt"], false, true).contains("--no-github")
+    assert misused("search", ["json", "parser", "fast"], true, false).is_empty()
+    assert misused("sync", [], false, false).is_empty()
+    // The word is not the fault here.
+    assert misused("nosuch", ["x"], false, false).is_empty()
 }

@@ -438,9 +438,11 @@ test "a renamed repository keeps one entry, with and without a token" {
     let same = http.StubRoute.text(.Get, .Exact { path: "/repositories/5" }, 200, "{\"full_name\":\"new/lib\",\"name\":\"lib\",\"owner\":{\"login\":\"new\"},\"default_branch\":\"main\",\"stargazers_count\":3}")
     let node = "{\"nameWithOwner\":\"new/lib\",\"name\":\"lib\",\"owner\":{\"login\":\"new\"},\"stargazerCount\":3}"
     for token in ["", "fake-token"] {
-        let cfg = http.ClientStubConfig.empty().with_route(moved.clone()).with_route(same.clone()).with_route(repo_route("new/lib", "new/lib"))
+        let cfg = http.ClientStubConfig.empty().with_route(same.clone()).with_route(repo_route("new/lib", "new/lib"))
             .with_route(http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200, "{\"data\":{\"r0\":$node,\"r1\":$node}}"))
             .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/new/lib/git/trees/main" }, 200, "{\"sha\":\"aa\",\"tree\":[]}"))
+        // With a token the batch answers for the old name, so nothing asks for the old address.
+        if token.is_empty() { cfg = cfg.with_route(moved.clone()) }
         provide { http.Client.Stub(move cfg) } {
             let state = core.GrimoireState {}
             merge_candidate(mut state.projects, "old", "lib", "discord", .Some(core.DiscordMention { message_id: "5", channel_id: "1", author: "", timestamp: "", excerpt: "", url: "" }), 50)
@@ -453,6 +455,12 @@ test "a renamed repository keeps one entry, with and without a token" {
             let p = state.projects[0].clone()
             assert p.full_name == "new/lib" && p.first_seen_epoch == 50 && p.stars_delta == 2
             assert p.sources.len() == 2 && p.discord_mentions.len() == 1
+            // The forum post that names the old address is read again at every sync, also after a restart.
+            assert p.former_names == ["old/lib"]
+            let saved = core.decode_state_json(core.encode_state_json(state))?
+            assert !merge_candidate(mut saved.projects, "Old", "lib", "discord", .None, 200)
+            // Someone else's new repository may take the old name.
+            assert merge_candidate(mut saved.projects, "old", "lib", "github-topic", .None, 200)
         }
     }
 }

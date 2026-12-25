@@ -9,6 +9,7 @@ priv fn sample_index() -> Index {
     p.license = "MIT"
     p.discord_mentions.push(core.DiscordMention { message_id: "1", channel_id: "2", author: "secret-author", timestamp: "", excerpt: "secret-words", url: "" })
     state.projects.push(p)
+    state.shipped.push(core.ShippedPackage { name: "redis", about: "Redis client" })
     core.rank_projects(mut state.projects, 1_700_000_000)
     Index { state: core.public_state(state), loaded: true, next_load_epoch: 9_000_000_000 }
 }
@@ -58,6 +59,7 @@ test "search filters and refuses bad parameters" {
         for hit in ["q=library+parsing", "q=codec&license=mit&min_stars=0", "q=parse&has_release=false"] {
             assert body_of(answer_get(cfg, "/api/v1/search", hit)).contains("\"count\":1")
         }
+        assert body_of(answer_get(cfg, "/api/v1/search", "q=redis")).contains("blood pkg add redis")
         for miss in ["q=parser&min_stars=99", "q=parser&license=GPL-3.0", "q=parser&has_release=true", "q=parser&has_agent_skill=true"] {
             assert body_of(answer_get(cfg, "/api/v1/search", miss)).contains("\"count\":0")
         }

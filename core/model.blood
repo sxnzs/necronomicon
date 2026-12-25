@@ -90,6 +90,8 @@ pub struct Project {
     pub last_failed_epoch: i64 = 0,
     /// How many updates in a row found no such repository.
     pub times_missing: u64 = 0,
+    /// Lowercase `owner/repo` names this repository had before it was renamed.
+    pub former_names: Vec<str> = [],
     pub prev_stars: u64 = 0,
     pub prev_forks: u64 = 0,
     pub stars_delta: i64 = 0,
@@ -223,11 +225,12 @@ priv fn join_entries(move a: Project, move b: Project) -> Project {
     let (lead, other) = if a.last_synced_epoch >= b.last_synced_epoch { (a, b) } else { (b, a) }
     for s in other.sources { add_unique_str(mut lead.sources, s) }
     // The star count moved since the entry that was there before, not since the one a new name just made.
-    if lead.stars_delta == 0 && other.last_synced_epoch > 0 {
+    if other.last_synced_epoch > 0 {
         let same_run = other.last_synced_epoch == lead.last_synced_epoch
-        lead.stars_delta = if same_run { other.stars_delta } else { lead.stars.to_i64() - other.stars.to_i64() }
-        lead.forks_delta = if same_run { other.forks_delta } else { lead.forks.to_i64() - other.forks.to_i64() }
+        if lead.stars_delta == 0 { lead.stars_delta = if same_run { other.stars_delta } else { lead.stars.to_i64() - other.stars.to_i64() } }
+        if lead.forks_delta == 0 { lead.forks_delta = if same_run { other.forks_delta } else { lead.forks.to_i64() - other.forks.to_i64() } }
     }
+    for n in other.former_names { add_unique_str(mut lead.former_names, n) }
     for m in other.discord_mentions {
         let known = false
         for have in lead.discord_mentions { if !m.message_id.is_empty() && have.message_id == m.message_id { known = true } }
@@ -589,6 +592,12 @@ pub fn write_project_json(mut w: std.json.Writer, p: Project) {
     // Rare, so left out of every other record.
     if p.last_failed_epoch > 0 { w.field_i64("last_failed_epoch", p.last_failed_epoch) }
     if p.times_missing > 0 { w.field_u64("times_missing", p.times_missing) }
+    if !p.former_names.is_empty() {
+        w.key("former_names")
+        w.begin_array()
+        for n in p.former_names { w.str(n) }
+        w.end_array()
+    }
     w.field_u64("prev_stars", p.prev_stars)
     w.field_u64("prev_forks", p.prev_forks)
     w.field_i64("stars_delta", p.stars_delta)
@@ -713,6 +722,7 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
         last_synced_epoch: json_i64(v, "last_synced_epoch", 0),
         last_failed_epoch: json_i64(v, "last_failed_epoch", 0),
         times_missing: json_u64(v, "times_missing", 0),
+        former_names: json_str_vec(v, "former_names"),
         prev_stars: json_u64(v, "prev_stars", 0),
         prev_forks: json_u64(v, "prev_forks", 0),
         stars_delta: json_i64(v, "stars_delta", 0),

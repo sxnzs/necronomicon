@@ -189,3 +189,43 @@ test "a mistyped word finds what was meant, and the answer says so" {
     assert find_explained(shelf(), Search { query: "jsno" }).items.is_empty()
     assert !find_explained(shelf(), Search { query: "terminal" }).hint.contains("No project says")
 }
+
+priv fn told(name: str, description: str) -> Project {
+    let p = Project.candidate("o", name, "manual", 0)
+    p.description = description.clone()
+    p
+}
+
+test "a word of its own is not taken for a slip" {
+    let all: Vec<Project> = [told("cards", "flash cards"), told("id", "touch id"), told("demo", "opengl demo"), told("hash", "sha2 hashes")]
+    for (typed, near) in [("flask", "flash"), ("torch", "touch"), ("opencl", "opengl")] {
+        let found = find_explained(all, Search { query: typed.clone() })
+        assert found.items.is_empty() && found.meant.is_empty() && found.hint.contains("Did you mean \"$near\"?")
+    }
+    assert !find_explained(all, Search { query: "sha3hash" }).hint.contains("mean")
+    assert !find_explained(all, Search { query: "spaceship" }).hint.contains("mean")
+    let gone = told("x", "terminal")
+    gone.times_missing = 3
+    assert !find_explained([gone], Search { query: "termnal" }).hint.contains("terminal")
+    // The word most projects use wins.
+    let two: Vec<Project> = [told("a", "winner"), told("b", "winder"), told("c", "winder")]
+    assert find_explained(two, Search { query: "winter" }).meant.is_empty()
+    assert find_explained(two, Search { query: "winter" }).hint.contains("\"winder\"")
+}
+
+test "two filters that hide every full match are named as the reason" {
+    let a = told("a", "http client")
+    a.license = "MIT"
+    a.category = .Charms
+    let b = told("b", "http things")
+    b.license = "ISC"
+    b.category = .Relics
+    let found = find_explained([a, b], Search { query: "http client", license: "ISC", category: .Some(.Relics) })
+    assert found.items.len() == 1 && found.hint.contains("Without filters: 1.") && !found.hint.contains("No project has every word")
+}
+
+test "the name of a deleted project still finds others like it" {
+    let gone = told("json-client", "x")
+    gone.times_missing = 3
+    assert !find_explained([gone, told("jsonlib", "json library")], Search { query: "json-client" }).items.is_empty()
+}

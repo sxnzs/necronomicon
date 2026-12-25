@@ -183,6 +183,20 @@ priv fn run_one_sync(
     0
 }
 
+/// Says what a command cannot do with the words and options it got, or nothing when all is well.
+priv fn misused(cmd: str, words: Vec<str>, filters: bool, enrich_offline: bool) -> str {
+    let most_words = match cmd {
+        "inspect" | "ingest" => 1,
+        "sync" | "watch" | "rank" | "beloved" | "site" | "verify" | "new" | "share" | "export" | "mcp" | "serve" => 0,
+        // A search takes any number, and an unknown command is told so.
+        _ => words.len(),
+    }
+    if words.len() > most_words { return "$cmd does not take ${core.quoted(words[most_words])}. See necronomicon --help." }
+    if cmd != "rank" && cmd != "search" && filters { return "--category and --pure-only work with rank and search, not with $cmd." }
+    if enrich_offline { return "--enrich asks GitHub, so it cannot go with --no-github." }
+    ""
+}
+
 /// Executes the Necronomicon CLI against `args` (excluding argv[0]).
 pub fn run_cli(args: Vec<str>) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client } {
@@ -297,21 +311,9 @@ pub fn run_cli(args: Vec<str>) -> u8
         i += 1
     }
 
-    let most_words = match cmd {
-        "search" => positionals.len(),
-        "inspect" | "ingest" => 1,
-        _ => 0,
-    }
-    if positionals.len() > most_words {
-        eprint_line("$cmd does not take ${core.quoted(positionals[most_words])}. See necronomicon --help.")
-        return 2
-    }
-    if cmd != "rank" && cmd != "search" && (!cat_str.is_empty() || pure_only) {
-        eprint_line("--category and --pure-only work with rank and search, not with $cmd.")
-        return 2
-    }
-    if enrich && !run_github {
-        eprint_line("--enrich asks GitHub, so it cannot go with --no-github.")
+    let misuse = misused(cmd, positionals, !cat_str.is_empty() || pure_only, enrich && !run_github)
+    if !misuse.is_empty() {
+        eprint_line(misuse)
         return 2
     }
 

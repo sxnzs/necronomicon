@@ -54,3 +54,33 @@ test "the hint puts them before any project, and survives saving and publishing"
     // An index from before this list still loads.
     assert decode_state_json("{\"projects\":[]}")?.shipped.is_empty()
 }
+
+test "a mistyped search still names what Blood ships" {
+    let chat = Project.candidate("o", "chat", "manual", 0)
+    chat.description = "a websocket chat, eating things"
+    let state = GrimoireState { projects: [chat], shipped: [ShippedPackage { name: "http", about: "servers, SSE and WebSockets" }, ShippedPackage { name: "motion", about: "springs, easing curves" }, ShippedPackage { name: "regex", about: "patterns" }] }
+    for typed in ["websocket", "websockt"] { assert find_for(state, Search { query: typed.clone() }).hint.contains("blood pkg add http") }
+    // A word only Blood's packages have is known too, right or mistyped.
+    assert find_for(state, Search { query: "regexx" }).hint.contains("blood pkg add regex")
+    assert !find_for(state, Search { query: "easing" }).hint.contains("eating")
+}
+
+test "a package that only mentions a word is not named for it" {
+    let list: Vec<ShippedPackage> = [
+        ShippedPackage { name: "xml", about: "scans XML a chunk at a time" }, ShippedPackage { name: "time", about: "time zones" },
+        ShippedPackage { name: "ui.desktop", about: "dock badges" }, ShippedPackage { name: "ui.authority", about: "parts" },
+        ShippedPackage { name: "tui", about: "full-screen and inline terminal apps" },
+        ShippedPackage { name: "sql", about: "SQL databases" }, ShippedPackage { name: "sql.pg", about: "SQL databases" },
+    ]
+    assert find_shipped(list, "time").len() == 1
+    assert find_shipped(list, "docker").is_empty() && find_shipped(list, "auth").is_empty() && find_shipped(list, "blood").is_empty()
+    list.push(ShippedPackage { name: "ui.terminal", about: "a terminal pane for ui" })
+    assert find_shipped(list, "terminal ui").len() == 2
+    assert find_shipped(list, "sql").len() == 1
+}
+
+test "a very long description is cut between two characters" {
+    let long = cut_to(std.text.repeat("\u{e9}", 5000), 201)
+    assert long.len() == 205 && long.ends_with("\u{e9}...")
+    assert cut_to("short", ABOUT_LONGEST) == "short"
+}

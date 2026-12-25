@@ -33,6 +33,8 @@ pub struct Found {
     /// Why the page is empty and what to try, that some projects match only part of the query, or what Blood ships
     /// itself. Empty otherwise.
     pub hint: str = "",
+    /// The query with its typing slips put right, when that is what was searched.
+    pub meant: str = "",
 }
 
 /// Where the next page starts, or `None` on the last one.
@@ -249,46 +251,72 @@ priv fn is_one_slip(a: str, b: str) -> bool {
     at + 1 < a.len() && a.byte(at) == b.byte(at + 1) && a.byte(at + 1) == b.byte(at) && a[at + 2..a.len()] == b[at + 2..b.len()]
 }
 
-/// The word most projects use that is one typing slip from `word`. Short words and those with digits are left
-/// alone: `sha3` is not a slip for `sha2`.
-priv fn meant_word(projects: Vec<Project>, word: str) -> Option<str> {
-    if word.len() < 5 || !only_letters(word) { return .None }
+/// What a word that no project has was probably meant to be.
+priv enum Meant {
+    /// Close enough to search for.
+    Sure(str),
+    /// Close, but as likely a word of its own: "flask" is not "flash".
+    Maybe(str),
+}
+
+/// The word most projects use, or Blood's own packages in `known`, that is one typing slip from `word`. Short words
+/// and those with digits are left alone: `sha3` is not a slip for `sha2`.
+priv fn meant_word(projects: Vec<Project>, known: Vec<str>, word: str) -> Option<Meant> {
+    if word.len() < 5 || !only_letters(word) || known.contains(word) { return .None }
     let near: Vec<(str, u64)> = []
+    for w in known { if may_be_slip(word, w) && is_one_slip(word, w) { near.push((w.clone(), 1)) } }
     for p in projects {
         if p.is_gone() { continue }
         for w in words_of("${p.name} ${p.description} ${std.text.join(p.topics, " ")}") {
-            if w.len() + 1 < word.len() || w.len() > word.len() + 1 || w.byte(0) != word.byte(0) || !only_letters(w) { continue }
-            let known = false
-            for i in 0..near.len() { if near[i].0 == w { near[i].1 += 1; known = true } }
-            if !known && is_one_slip(word, w) { near.push((w.clone(), 1)) }
+            if !may_be_slip(word, w) { continue }
+            let seen = false
+            for i in 0..near.len() { if near[i].0 == w { near[i].1 += 1; seen = true } }
+            if !seen && is_one_slip(word, w) { near.push((w.clone(), 1)) }
         }
     }
-    let best: Option<str> = .None
+    let best = ""
     let most = 0u64
-    for (w, n) in near { if n > most { most = n; best = .Some(w.clone()) } }
-    best
+    for (w, n) in near { if n > most { most = n; best = w.clone() } }
+    if best.is_empty() { return .None }
+    // Two letters swapped make no other word, and a long word has few neighbours. A short one has many.
+    let swapped = best.len() == word.len() && typing_distance(word, best) == 2
+    let changed = best.len() == word.len() && !swapped
+    if swapped || (changed && word.len() >= 8) || (!changed && word.len() >= 6) { .Some(.Sure(best)) } else { .Some(.Maybe(best)) }
 }
 
-/// The query with its mistyped words put right, or `None` when no word needs it.
-priv fn meant_query(projects: Vec<Project>, query: str) -> Option<str> {
+/// A quick look before the slow one.
+priv fn may_be_slip(word: str, w: str) -> bool {
+    w.len() + 1 >= word.len() && w.len() <= word.len() + 1 && w.byte(0) == word.byte(0) && only_letters(w)
+}
+
+/// The query with its mistyped words put right, or empty when no word needs it, and a question about the others.
+priv fn meant_query(projects: Vec<Project>, known: Vec<str>, query: str) -> (str, str) {
     let out: Vec<str> = []
     let changed = false
+    let ask = ""
     for w in query_words(query) {
         if find_page(projects, Search { query: w.clone(), limit: 1 }).total == 0 {
-            if meant_word(projects, w) is .Some(m) {
-                out.push(m)
-                changed = true
-                continue
+            match meant_word(projects, known, w) {
+                .Some(.Sure(m)) => {
+                    out.push(m)
+                    changed = true
+                    continue
+                }
+                .Some(.Maybe(m)) => ask = " Did you mean ${quoted(m)}?",
+                .None => {}
             }
         }
         out.push(w.clone())
     }
-    if changed { .Some(std.text.join(out, " ")) } else { .None }
+    (if changed { std.text.join(out, " ") } else { "" }, ask)
 }
 
 /// Like `find_page`, but never leaves a searcher with nothing over one word too many: when few projects hold every
 /// word, those that hold some follow, and the hint says so. An empty page says why.
-pub fn find_explained(projects: Vec<Project>, s: Search) -> Found {
+pub fn find_explained(projects: Vec<Project>, s: Search) -> Found { find_knowing(projects, s, []) }
+
+/// `find_explained`, with words in `known` that are right though no project has them.
+fn find_knowing(projects: Vec<Project>, s: Search, known: Vec<str>) -> Found {
     if names_a_project(projects, s.query) {
         // A pasted address finds its project too.
         let named = s.clone()
@@ -296,15 +324,24 @@ pub fn find_explained(projects: Vec<Project>, s: Search) -> Found {
         let found = find_page(projects, named)
         if !found.items.is_empty() { return found }
     }
-    if meant_query(projects, s.query) is .Some(meant) {
+    let is_address = s.query.contains("/")
+    let (meant, ask) = if is_address { ("", "") } else { meant_query(projects, known, s.query) }
+    if !meant.is_empty() {
         let right = s.clone()
         right.query = meant.clone()
-        // No word of `meant` is unknown and near another, so this goes one level deep.
-        let found = find_explained(projects, right)
-        let said = "No project says ${quoted(s.query)}, so this is for ${quoted(meant)}."
-        found.hint = if found.hint.is_empty() { said } else { "$said ${found.hint}" }
+        // Every word put right is one that a project or Blood has, so nothing is left to put right again.
+        let found = with_partial(projects, right)
+        found.hint = "No project says ${quoted(s.query)}, so this is for ${quoted(meant)}.${if found.hint.is_empty() { "" } else { " ${found.hint}" }}"
+        found.meant = meant
         return found
     }
+    let found = with_partial(projects, s)
+    if !ask.is_empty() { found.hint.push(ask) }
+    found
+}
+
+/// The projects with every word, then those with some, and a hint on what they are.
+priv fn with_partial(projects: Vec<Project>, s: Search) -> Found {
     let found = find_page(projects, s)
     if found.total < ENOUGH && !names_a_project(projects, s.query) {
         let full = found.total
@@ -338,7 +375,7 @@ pub fn find_explained(projects: Vec<Project>, s: Search) -> Found {
 /// True when the query is a project's own name, which needs no lookalikes behind it.
 priv fn names_a_project(projects: Vec<Project>, query: str) -> bool {
     let id = repo_id(query)
-    for p in projects { if ascii_lower(p.name) == id || ascii_lower(p.full_name) == id { return true } }
+    for p in projects { if !p.is_gone() && (ascii_lower(p.name) == id || ascii_lower(p.full_name) == id) { return true } }
     false
 }
 
@@ -392,6 +429,10 @@ pub fn why_nothing(projects: Vec<Project>, s: Search) -> str {
     }
     if !notes.is_empty() { return "Nothing matches with every filter on. Matches with one filter dropped:$notes" }
     let words = query_words(s.query)
+    if tries.len() > 1 && words.len() > 1 {
+        let n = find_page(projects, Search { query: s.query.clone(), limit: 1 }).total
+        if n > 0 { return "Nothing matches with every filter on, and dropping any one is not enough. Without filters: $n." }
+    }
     if words.len() > 1 { return "No project has every word.${word_counts(projects, s.query)}" }
     if tries.len() > 1 { return "Dropping any one filter is not enough. Drop several, or try another word." }
     "No project matches. Try another word for the same thing, or browse a category instead."
