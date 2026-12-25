@@ -86,6 +86,18 @@ One search covers names, owners, descriptions, and tags, and forgives small typo
 
 The address keeps all of this, so you can share it: `?view=list&q=json&sort=new`. AI agents can start at [`llms.txt`](https://sxnzs.github.io/necronomicon/llms.txt).
 
+## Get Recommendations While You Work
+
+In Claude Code, this adds a skill that finds Blood projects for the code in front of you:
+
+```sh
+/plugin install necronomicon --marketplace sxnzs/necronomicon
+```
+
+Then ask "is there a Blood library for this?", or run `/necronomicon:recommend` to have your whole project looked over. It checks Blood's own packages first, then this index, then reads the best matches at their source. You get one or two picks, each with the line that adds it, the access it asks for, and what speaks against it. It also finds command-line tools, agent skills and Claude Code plugins.
+
+It needs Python 3.10 and git. It searches on your computer, so your code and your questions are not sent to Necronomicon, and it adds nothing until you choose. Other agents that read `SKILL.md` files can use the folder [`plugin/skills/recommend`](plugin/skills/recommend).
+
 ## MCP Integration
 
 [Install Necronomicon](#install), then add it to your AI agent. It reads the published index, so there is nothing to sync. The [setup page](https://sxnzs.github.io/necronomicon/api/) has these steps for every system.

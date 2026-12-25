@@ -12,6 +12,7 @@
 - `core/api.blood` renders every public JSON document for both the published site and `necronomicon serve`. When a field changes, change `core/openapi.blood` with it; `core/api_tests.blood` fails if they differ. Within `/api/v1`, only add fields.
 - `app/serve.blood` answers only from `core.public_state`, never from raw local state.
 - `render_agent_skill_md` in `core/export.blood` is the skill agents get from the website, `get_skill` and `skill://necronomicon/SKILL.md`. `core/tools.blood` holds every MCP tool's name, title and wording, for the server, that skill and the API page. When how to use a tool changes, change the skill's steps too. Keep index data out of it, so its digest stays stable.
+- `plugin/` is the Claude Code plugin, listed in `.claude-plugin/marketplace.json`. Its script reads the published `grimoire.json` and public git, with no packages. Whatever it prints from a project is hostile: use `plain`, and build commands only in `add_line`. Raise `version` in `plugin.json` with each change, or people who installed it do not get it.
 - Never log or embed API tokens in errors or outputs.
 - On the front page, `library.js` runs the search and the three views, `search.js` ranks what it finds, `pages.js` turns the pages of cards, `card.js` shows the GitHub cover beside a book, and `wall.js` slides the most loved pictures. `cover_url` in `core/site.blood` and `coverOf` in `card.js` must build the same address.
 - Verify with:
@@ -20,3 +21,4 @@
   - `blood lint`
   - `blood build app.main -o out/necronomicon`
   - `node --test tests/*.test.mjs` (the website's search)
+  - `python3 -B -m unittest discover -s tests -p '*_test.py'` (the plugin's script)
