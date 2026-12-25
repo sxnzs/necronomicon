@@ -81,3 +81,19 @@ test "state json round-trips cleanly" {
     assert d2.projects[0].vendored_blood_files == 4
     assert d2.projects[0].skipped_cache_files == 7
 }
+
+test "a project just under half Blood is not marked as half" {
+    let p = Project.candidate("a", "b", "manual", 1)
+    p.last_synced_epoch = 1
+    p.blood_bytes = 498
+    p.regular_bytes = 502
+    let state = GrimoireState { last_sync_epoch: 1 }
+    state.projects.push(p)
+    rank_projects(mut state.projects, 1)
+    assert state.projects[0].purity == .Hybrid
+    assert render_site_html(state).contains("data-blood=\"49\"")
+    state.projects[0].blood_bytes = 500
+    state.projects[0].regular_bytes = 500
+    rank_projects(mut state.projects, 1)
+    assert render_site_html(state).contains("data-blood=\"50\"")
+}

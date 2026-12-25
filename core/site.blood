@@ -171,7 +171,8 @@ fn push_tile(mut out: str, p: Project) {
     if p.stars > 0 { facts.push(plural(p.stars, "star", "stars")) }
     if p.purity != .Unmeasured { facts.push("${format_fixed(p.blood_ratio * 100.0, 0)}% Blood") }
     if p.vendored_blood_files > 0 { facts.push("${p.vendored_blood_files} vendored") }
-    let blood_pct = if p.purity == .Unmeasured { "-1" } else { format_fixed(p.blood_ratio * 100.0, 0) }
+    // Rounded down, so 49.8% does not pass for the half that Mostly Blood asks for.
+    let blood_pct = if p.purity == .Unmeasured { "-1" } else { format_fixed(std.f64.floor(p.blood_ratio * 100.0), 0) }
     out.push("<li class=\"tile ${p.category.slug()}\" data-name=\"${html_escape(p.full_name)}\" data-chapter=\"${p.category.slug()}\" data-love=\"${p.love()}\" data-stars=\"${p.stars}\" data-pushed=\"${html_escape(p.pushed_at)}\" data-blood=\"$blood_pct\" data-style=\"${html_escape("${join_tags(p.visuals.look)} ${join_tags(p.visuals.motion)} ${join_tags(p.topics)}")}\"")
     // The tile shows a shortened description. The search reads all of it.
     if p.description.len() > TILE_SUMMARY { out.push(" data-about=\"${html_escape(clean_summary(p.description, 2_000))}\"") }
