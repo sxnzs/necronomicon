@@ -165,6 +165,7 @@ a:hover .wings, a:focus-visible .wings { animation: flap 0.22s steps(2, jump-non
 .shelves::before { content: ""; position: absolute; inset: 3.9rem 0 0; z-index: 1; pointer-events: none; background: url(valance.svg) 50% 0 / 10rem var(--row), url(rail.svg) 50% 0 / 5rem var(--row); }
 .shelves { position: relative; list-style: none; display: flex; flex-wrap: wrap; align-content: flex-start; column-gap: 1px; }
 #no-match { display: grid; place-items: center; text-align: center; font-size: 1.5rem; text-shadow: 0 0 0.8rem #000, 0 0 0.4rem #000; }
+#some-match { margin: 0; padding: 0.6rem 1rem; text-align: center; background: #0a0406; }
 /* What stands at the end of the last shelf. */
 .prop { order: 9999; height: var(--row); padding-bottom: var(--board); display: flex; align-items: flex-end; pointer-events: none; }
 .prop::before { content: ""; display: block; background: 0 100% / contain no-repeat; }

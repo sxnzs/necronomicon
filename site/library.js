@@ -11,7 +11,7 @@ const scopes = document.getElementById("scope"), orders = document.getElementByI
 const mostlyBlood = document.getElementById("mostly-blood");
 const hasSkill = document.getElementById("has-skill");
 const status = document.getElementById("found"), clearer = finder.querySelector(".clear");
-const none = document.getElementById("no-match");
+const none = document.getElementById("no-match"), some = document.getElementById("some-match");
 const chapters = [...document.querySelectorAll(".chapter")];
 const index = document.getElementById("index"), list = document.getElementById("list");
 const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -120,7 +120,7 @@ function update() {
   last = key;
   card.hide();
 
-  const { hits, words: matched } = search(query, scope);
+  const { hits, full, words: matched } = search(query, scope);
   words = matched;
   const found = hits.map((h) => books[h.index]).filter((b) => (!bloodOnly || b.blood >= 50) && (!skillOnly || b.skill)), shown = found.filter((b) => chapter === "all" || b.chapter === chapter);
   if (ORDERS[sort]) shown.sort(ORDERS[sort]);
@@ -157,6 +157,8 @@ function update() {
     r.parentElement.classList.toggle("bare", !n);
   }
   none.hidden = shown.length > 0;
+  some.hidden = !shown.length || full === hits.length;
+  some.textContent = full ? "Few books match every word, so some match only part of the search." : "No book matches every word. These match some of them.";
   clearer.hidden = !filtered;
   status.textContent = `${filtered ? `${shown.length} of ` : ""}${books.length} ${books.length === 1 ? "project" : "projects"}`;
   remember();

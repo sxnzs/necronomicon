@@ -5,6 +5,8 @@ const FIELDS = { name: { weight: 6, b: 0.3 }, owner: { weight: 2, b: 0 }, about:
 const SCOPES = { all: ["name", "owner", "about", "tags"], name: ["name", "owner"], about: ["about"] };
 const K1 = 1.2;
 const FILLER = new Set("a an and are as at by for from in into is it of on or that the this to with your".split(" "));
+/** With fewer full matches than this, projects that hold only some of the words follow, up to FILL_TO in all. */
+const ENOUGH = 5, FILL_TO = 10;
 
 const fold = (s) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
 const split = (s) => fold(s).match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -12,6 +14,12 @@ const split = (s) => fold(s).match(/[\p{L}\p{N}]+/gu) ?? [];
 function stem(w) {
   if (w.length > 4 && w.endsWith("ies")) return w.slice(0, -3) + "y";
   return w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w;
+}
+
+/** Cuts the ending that turns a deed into its doer, so "parsing" finds "parser". */
+function root(w) {
+  const s = stem(w), cut = ["ing", "er"].find((e) => s.endsWith(e) && s.length >= e.length + 4);
+  return cut ? s.slice(0, -cut.length) : s;
 }
 
 /** Words of a name: `bloodHttp-kit` gives blood, http, kit and bloodhttpkit. */
@@ -43,6 +51,7 @@ export function distance(a, b, most) {
 function likeness(typed, word) {
   if (typed === word) return 1;
   if (stem(typed) === stem(word)) return 0.95;
+  if (root(typed) === root(word)) return 0.7;
   if (word.startsWith(typed)) return 0.5 + 0.35 * (typed.length / word.length);
   return 0;
 }
@@ -95,30 +104,35 @@ export function createIndex(docs) {
     return found;
   }
 
-  /** Best first. Every typed word has to match, in any order. `words` are the catalog words that did. */
+  /**
+   * Best first. Projects that hold every typed word lead, in any order. When there are few, the closest of those that
+   * hold only some follow. `full` counts the first kind, and `words` are the catalog words that matched.
+   */
   return function search(query, scope = "all") {
     let typed = [...new Set(split(query))];
     const telling = typed.filter((w) => !FILLER.has(w));
     if (telling.length) typed = telling;
     const words = new Set();
-    if (!typed.length) return { hits: docs.map((_, index) => ({ index, score: 0 })), words };
-    let scores = null;
+    if (!typed.length) return { hits: docs.map((_, index) => ({ index, score: 0 })), full: docs.length, words };
+    const scores = new Map();
     for (const t of typed) {
-      const found = answers(t, SCOPES[scope] ?? SCOPES.all, words), next = new Map();
+      const mine = new Set(), found = answers(t, SCOPES[scope] ?? SCOPES.all, mine);
       const idf = Math.log(1 + (docs.length - found.size + 0.5) / (found.size + 0.5));
+      for (const w of mine) words.add(w);
       for (const [i, parts] of found) {
-        if (scores && !scores.has(i)) continue;
-        const tf = Object.values(parts).reduce((a, b) => a + b, 0);
-        next.set(i, (scores?.get(i) ?? 0) + (idf * tf) / (K1 + tf));
+        const tf = Object.values(parts).reduce((a, b) => a + b, 0), old = scores.get(i) ?? { held: 0, sum: 0 };
+        scores.set(i, { held: old.held + 1, sum: old.sum + (idf * tf) / (K1 + tf) });
       }
-      scores = next;
     }
     const whole = split(query).join("");
-    const hits = [...scores].map(([index, score]) => {
-      if (scope !== "about") score += names[index] === whole ? 10 : names[index].startsWith(whole) ? 1 : 0;
-      return { index, score: score + 0.08 * Math.log1p(docs[index].love) };
-    });
-    return { hits: hits.sort((a, b) => b.score - a.score || a.index - b.index), words };
+    const all = [...scores].map(([index, { held, sum }]) => {
+      if (scope !== "about") sum += names[index] === whole ? 10 : names[index].startsWith(whole) ? 1 : 0;
+      return { index, held, score: sum + 0.08 * Math.log1p(docs[index].love) };
+    }).sort((a, b) => b.score - a.score || a.index - b.index);
+    const hits = all.filter((h) => h.held === typed.length), full = hits.length;
+    // A project's own name needs no lookalikes behind it.
+    if (full < ENOUGH && !hits.some((h) => names[h.index] === whole)) hits.push(...all.filter((h) => h.held < typed.length).slice(0, FILL_TO - full));
+    return { hits: hits.map(({ index, score }) => ({ index, score })), full, words };
   };
 }
 

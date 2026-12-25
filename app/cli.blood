@@ -448,9 +448,14 @@ pub fn run_cli(args: Vec<str>) -> u8
             let state = try { load_state(data_dir)? } catch {
                 e => { eprint_line(e.message); return 1 }
             }
-            let q = positionals[0]
+            let q = std.text.join(positionals, " ")
             let cat_opt: Option<core.Category> = if cat_str.is_empty() { .None } else { core.Category.parse(cat_str) }
-            let items = core.search_projects(state.projects, q, cat_opt, pure_only, limit)
+            if !cat_str.is_empty() && cat_opt.is_none() {
+                eprint_line(core.unknown_category_text(cat_str))
+                return 2
+            }
+            let found = core.find_explained(state.projects, core.Search { query: q.clone(), category: cat_opt, pure_only, limit })
+            let items = found.items
             if as_json {
                 let w = std.json.Writer.new()
                 w.begin_array()
@@ -459,6 +464,7 @@ pub fn run_cli(args: Vec<str>) -> u8
                 write_stdout("${w.finish()}\n")
             } else {
                 write_stdout(core.render_rank_table(items, "Search: $q"))
+                if !found.hint.is_empty() { write_stdout("${found.hint}\n") }
             }
             0
         }

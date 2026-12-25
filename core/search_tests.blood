@@ -117,3 +117,42 @@ test "has_agent_skill filters projects and explains empty results" {
     let hint = why_nothing(all, Search { query: "batatui", has_agent_skill: true })
     assert hint.contains("Without has_agent_skill: 1.")
 }
+
+test "one word too many still finds the closest projects, and says so" {
+    let found = find_explained(shelf(), Search { query: "http json spaceship", limit: 15 })
+    assert found.items[0].name == "webby"
+    assert found.total == 3 && found.items.len() == 3
+    assert found.hint.contains("only some") && found.hint.contains("spaceship: 0.")
+    // Full matches stay in front, and a rare word outweighs a common one behind them.
+    let mixed = find_explained(shelf(), Search { query: "json client", limit: 15 })
+    assert mixed.items[0].name == "webby" && mixed.hint.contains("first project has every word")
+    assert find_explained(shelf(), Search { query: "json terminal" }).items[0].name == "batatui"
+    // Filters hold for partial matches too, and one unknown word still finds nothing.
+    assert find_explained(shelf(), Search { query: "json spaceship", license: "MIT" }).items.is_empty()
+    assert find_explained(shelf(), Search { query: "spaceship" }).items.is_empty()
+}
+
+test "pages cover full and partial matches once each" {
+    let seen = ""
+    let at: Option<u64> = .Some(0)
+    while at is .Some(n) {
+        let page = find_explained(shelf(), Search { query: "json client", limit: 2, offset: n })
+        assert page.total == 3
+        for p in page.items { seen.push("${p.name} ") }
+        at = page.next_offset()
+    }
+    assert seen == "webby quickjson tables "
+}
+
+test "a project's own name brings no lookalikes" {
+    let all = shelf()
+    all.push(Project.candidate("ann", "json-client", "manual", 1))
+    let found = find_explained(all, Search { query: "json-client", limit: 15 })
+    assert found.items[0].name == "json-client" && found.items.len() == found.total && found.hint.is_empty()
+}
+
+test "the skill does not hide libraries behind a guessed category" {
+    let skill = render_agent_skill_md()
+    assert !skill.contains("\"category\": \"charms\"")
+    for t in agent_tools() { assert !t.description.contains("Set category to") }
+}

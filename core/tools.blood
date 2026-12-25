@@ -16,8 +16,8 @@ pub fn agent_tools() -> Vec<AgentTool> {
         AgentTool {
             name: "search_projects",
             title: "Search projects by what they do",
-            brief: "Finds projects by what they do, such as `json parser`. Category `charms` keeps libraries only.",
-            description: "Search Blood projects and libraries by what they do, such as \"json parser\" or \"http client\". Use this first when you need something specific. Each word must appear in the name, topics, description or category, in any order and any ending; the closest match comes first. One to three plain words work best. Set category to \"charms\" for libraries only. Next: get_project for one result, or compare_projects to choose between several.",
+            brief: "Finds projects by what they do, such as `json parser`. Leave `category` out at first, because it is a guess.",
+            description: "Search Blood projects and libraries by what they do, such as \"json parser\" or \"http client\". Use this first when you need something specific. Words may match the name, topics, description or category, in any order and any ending. Projects with every word come first; when there are few, projects with some of the words follow and `hint` says so. One to three plain words work best. Leave category out at first: it is guessed from keywords, so it hides libraries that sit in another one. Next: get_project for one result, or compare_projects to choose between several.",
         },
         AgentTool {
             name: "list_projects",
@@ -103,6 +103,7 @@ pub fn render_tool_list(found: Found, title: str) -> str {
         out.push(")\n")
         if !p.description.is_empty() { out.push("   ${clean_summary(p.description, 160)}\n") }
     }
+    if !found.hint.is_empty() { out.push("${found.hint}\n") }
     if found.next_offset() is .Some(n) { out.push("For more, repeat the call with offset $n, or add a filter.\n") }
     out.push("Next: get_project gives one project's clone address and the command to add it.\n")
     out

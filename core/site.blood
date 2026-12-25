@@ -141,7 +141,7 @@ fn push_finder(mut out: str, state: GrimoireState) {
     for c in Category.all() {
         push_ribbon(mut out, c.slug(), c.title(), search_projects(state.projects, "", .Some(c), false, 0).len())
     }
-    out.push("</fieldset>\n</div>\n<p id=\"no-match\" role=\"status\" hidden>No book matches. Try fewer words, or look in every chapter.</p>\n")
+    out.push("</fieldset>\n</div>\n<p id=\"some-match\" role=\"status\" hidden></p>\n<p id=\"no-match\" role=\"status\" hidden>No book matches. Try fewer words, or look in every chapter.</p>\n")
 }
 
 /// One cabinet with three views of every project: spines on shelves, a page of cards for each chapter, and

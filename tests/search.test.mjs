@@ -11,7 +11,9 @@ const docs = [
   { name: "json-schema", owner: "eve", about: "Validates JSON documents against a JSON schema", tags: "", love: 90 },
 ];
 const search = createIndex(docs);
-const names = (q, scope) => search(q, scope).hits.map((h) => docs[h.index].name);
+const every = (q, scope) => search(q, scope).hits.map((h) => docs[h.index].name);
+/** Only the projects that hold every word. */
+const names = (q, scope) => every(q, scope).slice(0, search(q, scope).full);
 
 test("an empty query keeps every project in its given order", () => {
   assert.deepEqual(names("  "), docs.map((d) => d.name));
@@ -24,6 +26,18 @@ test("every word has to match, in any order, and filler is ignored", () => {
   assert.deepEqual(names("client mail"), ["crypt"]);
   assert.deepEqual(names("a client for the mail"), ["crypt"]);
   assert.deepEqual(names("mail json"), []);
+});
+test("one word too many still finds the closest projects, after any full match", () => {
+  assert.deepEqual(every("mail spaceship").sort(), every("mail").sort());
+  assert.equal(search("mail spaceship").full, 0);
+  assert.deepEqual(every("mail client"), ["crypt", "mailbox"]);
+  assert.equal(search("mail client").full, 1);
+  assert.equal(every("json middleware")[0], "bloodHttp-kit", "a rare word outweighs a common one");
+  assert.deepEqual(every("spaceship"), []);
+  assert.deepEqual(every("json schema"), ["json-schema"], "a project's own name brings no lookalikes");
+});
+test("a deed finds its doer", () => {
+  assert.deepEqual(names("json parsing"), ["tessera"]);
 });
 test("scope limits where words may match", () => {
   assert.deepEqual(names("mail", "name"), ["mailbox"]);

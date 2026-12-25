@@ -147,7 +147,7 @@ priv fn write_capabilities(mut w: std.json.Writer) {
     w.end_object()
     w.end_object()
     w.end_object()
-    w.field_str("instructions", "New here? Call get_skill once, or load the skill at $SKILL_URI, to learn how to use this server. This is a read-only index of projects written in the Blood programming language. To pick a library: search_projects with what you need and category \"charms\", compare_projects to choose, then get_project for the command that adds it. ${core.UNTRUSTED_TEXT_NOTICE}")
+    w.field_str("instructions", "New here? Call get_skill once, or load the skill at $SKILL_URI, to learn how to use this server. This is a read-only index of projects written in the Blood programming language. To pick a library: search_projects with one to three words for what you need, compare_projects to choose, then get_project for the command that adds it. ${core.UNTRUSTED_TEXT_NOTICE}")
 }
 
 /// Ends a tool result: text for people and older clients, then `structured` JSON when there is any.

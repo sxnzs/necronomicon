@@ -2,6 +2,10 @@
 namespace core
 
 const MAX_HINTS: u64 = 3
+/// With fewer full matches than this, projects that hold only some of the words follow them.
+const ENOUGH: u64 = 5
+/// How many projects a list with such matches is filled up to.
+const FILL_TO: u64 = 10
 /// Most projects one word file holds.
 const WORD_LIMIT: u64 = 25
 
@@ -26,7 +30,7 @@ pub struct Found {
     pub items: Vec<Project>,
     pub total: u64,
     pub offset: u64 = 0,
-    /// Why the page is empty and what to try. Empty when it holds projects.
+    /// Why the page is empty and what to try, or that some projects match only part of the query. Empty otherwise.
     pub hint: str = "",
 }
 
@@ -86,21 +90,72 @@ priv fn closeness(field: Vec<str>, word: str, stem: str) -> u64 {
     best
 }
 
-/// How well `p` fits every word, or 0 when one is missing. Names count most, then topics and description.
-priv fn relevance(p: Project, words: Vec<(str, str)>) -> u64 {
+/// How well `p` fits each word on its own, 0 for a word it lacks. Names count most, then topics and description.
+priv fn word_fits(p: Project, words: Vec<(str, str)>) -> Vec<u64> {
     let name = words_of(p.full_name)
     let about = words_of(p.description)
     let kind = words_of("${p.category.slug()} ${p.category.title()}")
     let topics: Vec<str> = []
     for t in p.topics { for w in words_of(t) { topics.push(w.clone()) } }
     for s in p.agent_skills { for w in words_of(s.name) { topics.push(w.clone()) } }
-    let total = 0u64
+    let out: Vec<u64> = []
     for (word, stem) in words {
-        let got = 4 * closeness(name, word, stem) + 3 * closeness(topics, word, stem) + 2 * closeness(about, word, stem) + closeness(kind, word, stem)
+        out.push(4 * closeness(name, word, stem) + 3 * closeness(topics, word, stem) + 2 * closeness(about, word, stem) + closeness(kind, word, stem))
+    }
+    out
+}
+
+/// How well `p` fits every word, or 0 when one is missing.
+priv fn relevance(p: Project, words: Vec<(str, str)>) -> u64 {
+    let total = 0u64
+    for got in word_fits(p, words) {
         if got == 0 { return 0 }
         total += got
     }
     total
+}
+
+priv fn stemmed_words(query: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for w in query_words(query) { out.push((w.clone(), stem_of(w))) }
+    out
+}
+
+/// Projects that hold some words of the query but not all, best first. A rare word says more than a common one,
+/// so for "kafka consumer" a Kafka client comes before everything that consumes something.
+priv fn partial_matches(projects: Vec<Project>, s: Search, most: u64) -> Vec<Project> {
+    let words = stemmed_words(s.query)
+    let out: Vec<Project> = []
+    if words.len() < 2 || most == 0 { return out }
+    let fits: Vec<(u64, Vec<u64>)> = []
+    let holders: Vec<u64> = []
+    for _ in words { holders.push(0) }
+    for i in 0..projects.len() {
+        if !passes(projects[i], s) { continue }
+        let fit = word_fits(projects[i], words)
+        for k in 0..fit.len() { if fit[k] > 0 { holders[k] += 1 } }
+        fits.push((i, fit))
+    }
+    let ranked: Vec<(f64, u64)> = []
+    for (i, fit) in fits {
+        let points = 0.0
+        let held = 0u64
+        for k in 0..fit.len() {
+            if fit[k] == 0 { continue }
+            held += 1
+            let rarity = std.f64.log1p(fits.len().to_f64() / (1 + holders[k]).to_f64())
+            points += rarity * (1.0 + fit[k].to_f64() / 12.0)
+        }
+        if held == 0 || held == fit.len() { continue }
+        ranked.push((if projects[i].archived { 0.0 } else { points }, i))
+    }
+    ranked.sort_by(|a: (f64, u64), b: (f64, u64)| {
+        if a.0 > b.0 { return .Less }
+        if a.0 < b.0 { return .Greater }
+        if a.1 < b.1 { .Less } else { .Greater }
+    })
+    for (_, i) in ranked { if out.len() < most { out.push(projects[i].clone()) } }
+    out
 }
 
 priv fn passes(p: Project, s: Search) -> bool {
@@ -117,8 +172,7 @@ pub fn find_projects(projects: Vec<Project>, s: Search) -> Vec<Project> { find_p
 
 /// Like `find_projects`, and counts the matches outside the page too.
 pub fn find_page(projects: Vec<Project>, s: Search) -> Found {
-    let words: Vec<(str, str)> = []
-    for w in query_words(s.query) { words.push((w.clone(), stem_of(w))) }
+    let words = stemmed_words(s.query)
     let exact = ascii_lower(std.text.trim(s.query))
     // A query of nothing but punctuation matches nothing.
     if words.is_empty() && !exact.is_empty() { return Found { items: [], total: 0, offset: s.offset } }
@@ -178,9 +232,29 @@ pub fn find_by_word(projects: Vec<Project>, word: str) -> Option<Found> {
     if found.items.is_empty() { .None } else { .Some(found) }
 }
 
-/// Like `find_page`, with a hint when the page is empty.
+/// Like `find_page`, but never leaves a searcher with nothing over one word too many: when few projects hold every
+/// word, those that hold some follow, and the hint says so. An empty page says why.
 pub fn find_explained(projects: Vec<Project>, s: Search) -> Found {
     let found = find_page(projects, s)
+    if found.total < ENOUGH && !names_a_project(projects, s.query) {
+        let full = found.total
+        let partial = partial_matches(projects, s, FILL_TO - full)
+        if !partial.is_empty() {
+            found.total = full + partial.len()
+            let at = if s.offset > full { s.offset - full } else { 0 }
+            while at < partial.len() && (s.limit == 0 || found.items.len() < s.limit) {
+                found.items.push(partial[at].clone())
+                at += 1
+            }
+            if !found.items.is_empty() {
+                found.hint = if full == 0 {
+                    "No project has every word, so these have only some of them, closest first.${word_counts(projects, s.query)}"
+                } else {
+                    "Only the first ${if full == 1 { "project has" } else { "$full have" }} every word. The rest have some of them."
+                }
+            }
+        }
+    }
     if !found.items.is_empty() { return found }
     found.hint = if found.total > 0 {
         "There ${if found.total == 1 { "is 1 match" } else { "are ${found.total} matches" }}, and offset ${s.offset} is past the last one. Start again at offset 0."
@@ -188,6 +262,22 @@ pub fn find_explained(projects: Vec<Project>, s: Search) -> Found {
         why_nothing(projects, s)
     }
     found
+}
+
+/// True when the query is a project's own name, which needs no lookalikes behind it.
+priv fn names_a_project(projects: Vec<Project>, query: str) -> bool {
+    let id = repo_id(query)
+    for p in projects { if ascii_lower(p.name) == id || ascii_lower(p.full_name) == id { return true } }
+    false
+}
+
+/// " Matches for each word alone, without filters: json: 3. ...", or nothing for a single word.
+priv fn word_counts(projects: Vec<Project>, query: str) -> str {
+    let words = query_words(query)
+    if words.len() < 2 { return "" }
+    let out = " Matches for each word alone, without filters:"
+    for w in words { out.push(" $w: ${find_page(projects, Search { query: w.clone(), limit: 1 }).total}.") }
+    out
 }
 
 /// Says why a search came back empty: how much each filter hides, or how often each word matches alone.
@@ -231,10 +321,7 @@ pub fn why_nothing(projects: Vec<Project>, s: Search) -> str {
     }
     if !notes.is_empty() { return "Nothing matches with every filter on. Matches with one filter dropped:$notes" }
     let words = query_words(s.query)
-    if words.len() > 1 {
-        for w in words { notes.push(" $w: ${find_page(projects, Search { query: w.clone(), limit: 1 }).total}.") }
-        return "No project has every word. Matches for each word alone, without filters:$notes"
-    }
+    if words.len() > 1 { return "No project has every word.${word_counts(projects, s.query)}" }
     if tries.len() > 1 { return "Dropping any one filter is not enough. Drop several, or try another word." }
     "No project matches. Try another word for the same thing, or browse a category instead."
 }

@@ -690,7 +690,7 @@ __LIVE__    "/api/v1/adoption.json": {
               "string",
               "null"
             ],
-            "description": "Why `projects` is empty and what to try instead. Null when it is not."
+            "description": "Why `projects` is empty and what to try instead, or that some of them match only part of the search. Null otherwise."
           },
           "detail_url_template": {
             "type": "string",
@@ -1240,7 +1240,7 @@ pub fn render_openapi_json(base_url: str, live: bool) -> str {
     let t = std.text.replace(OPENAPI_TEMPLATE, "__LIVE__", if live { OPENAPI_LIVE_PATHS } else { "" })
     t = std.text.replace(t, "__VERSION__", VERSION)
     t = std.text.replace(t, "__START__", if live {
-        "To find a library, call `/api/v1/search` with one to three words, such as `q=json&category=charms`, and use `/api/v1/compare` to choose between results."
+        "To find a library, call `/api/v1/search` with one to three words, such as `q=json+parser`, and use `/api/v1/compare` to choose between results."
     } else {
         "To find a library, open `/api/v1/words/{word}.json` with one word for what you need, such as `json`, and keep the projects whose `category` is `charms`. To see every library, read `/api/v1/libraries.json`."
     })
