@@ -448,3 +448,14 @@ test "a renamed repository keeps one entry, also when its old name turns up agai
         assert state.projects.len() == 1
     }
 }
+
+test "a sync without GitHub makes no request" {
+    // No route is set, so any request would be reported as an error.
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let state = core.GrimoireState { projects: [core.Project.candidate("a", "b", "manual", 1)] }
+        let opts = SyncOptions { run_discord: false, run_github_discovery: false, run_updates: false, run_census: false }
+        let report = sync_grimoire(mut state, GitHubConfig { token: .Some("fake-token") }, DiscordConfig {}, opts, 100, "2026-12-23T00:00:00Z")
+        assert report.skipped_errors.is_empty() && report.enriched_repos == 0
+        assert state.projects.len() == 1 && state.projects[0].times_missing == 0
+    }
+}

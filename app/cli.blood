@@ -61,7 +61,7 @@ priv fn help_text() -> str {
     out.push("  --export DIR             Also write agent bundle after sync/watch\n")
     out.push("  --discord-channel IDS    Discord channel IDs to poll, separated by commas\n")
     out.push("  --no-discord             Skip Discord Bot API poll\n")
-    out.push("  --no-github              Skip GitHub discovery\n")
+    out.push("  --no-github              Make no calls to GitHub, only poll Discord\n")
     out.push("  --no-census              Skip GitHub Blood-vs-regular-languages census\n")
     out.push("  --force-census           Ignore census TTL cache\n")
     out.push("  --category CAT           daemons|spells|charms|gates|relics|tomes\n")
@@ -89,6 +89,25 @@ priv fn flag_value(args: Vec<str>, mut i: u64, flag: str) -> Option<str> {
         return .Some(args[i].clone())
     }
     .None
+}
+
+/// The options `help_text` lists.
+priv fn known_options() -> Vec<str> {
+    let out: Vec<str> = ["--out"]
+    for line in std.text.split(help_text(), "\n") {
+        let words = std.text.trim(line)
+        if !words.starts_with("--") { continue }
+        let end: Option<u64> = try words.find(" ")
+        out.push(words[0..end ?? words.len()].clone())
+    }
+    out
+}
+
+/// The number given to `flag`, or `None` after saying what is wrong with it.
+priv fn whole_number(flag: str, text: str) -> Option<u64> needs { std.sys.Stdio } {
+    let n = (try std.text.parse_u64(text)).ok()
+    if n.is_none() { eprint_line("$flag takes a whole number, not ${core.quoted(text)}.") }
+    n
 }
 
 priv fn open_index(data_dir: str, remote: bool) -> Index {
@@ -224,15 +243,18 @@ pub fn run_cli(args: Vec<str>) -> u8
             }
             "--limit" => {
                 let .Some(v) = flag_value(args, mut i, tok) else { eprint_line("missing value for --limit"); return 2 }
-                limit = (try std.text.parse_u64(v)).ok() ?? 25
+                let .Some(n) = whole_number(tok, v) else { return 2 }
+                limit = n
             }
             "--interval" => {
                 let .Some(v) = flag_value(args, mut i, tok) else { eprint_line("missing value for --interval"); return 2 }
-                interval_secs = (try std.text.parse_u64(v)).ok() ?? 900
+                let .Some(n) = whole_number(tok, v) else { return 2 }
+                interval_secs = n
             }
             "--cycles" => {
                 let .Some(v) = flag_value(args, mut i, tok) else { eprint_line("missing value for --cycles"); return 2 }
-                cycles = (try std.text.parse_u64(v)).ok() ?? 0
+                let .Some(n) = whole_number(tok, v) else { return 2 }
+                cycles = n
             }
             "--port" => {
                 let .Some(v) = flag_value(args, mut i, tok) else { eprint_line("missing value for --port"); return 2 }
@@ -255,7 +277,22 @@ pub fn run_cli(args: Vec<str>) -> u8
             "--pure-only" => pure_only = true,
             "--enrich" => enrich = true,
             "--json" => as_json = true,
-            _ => positionals.push(tok.clone()),
+            "--help" | "-h" => {
+                write_stdout(help_text())
+                return 0
+            }
+            "--" => {
+                // Everything after it is text, also when it starts with a dash.
+                for k in i + 1..args.len() { positionals.push(args[k].clone()) }
+                break
+            }
+            _ => {
+                if tok.starts_with("--") {
+                    eprint_line(core.unknown_name_text("option", tok, known_options()))
+                    return 2
+                }
+                positionals.push(tok.clone())
+            }
         }
         i += 1
     }
@@ -265,7 +302,8 @@ pub fn run_cli(args: Vec<str>) -> u8
             let opts = net.SyncOptions {
                 run_discord,
                 run_github_discovery: run_github,
-                run_census,
+                run_updates: run_github,
+                run_census: run_census && run_github,
                 force_census,
                 max_repos: limit,
             }
@@ -275,7 +313,8 @@ pub fn run_cli(args: Vec<str>) -> u8
             let opts = net.SyncOptions {
                 run_discord,
                 run_github_discovery: run_github,
-                run_census,
+                run_updates: run_github,
+                run_census: run_census && run_github,
                 force_census,
                 max_repos: limit,
             }

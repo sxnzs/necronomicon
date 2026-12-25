@@ -6,6 +6,8 @@ namespace net
 pub struct SyncOptions {
     pub run_discord: bool = true,
     pub run_github_discovery: bool = true,
+    /// Reads stars, files and releases of projects already in the index.
+    pub run_updates: bool = true,
     pub run_census: bool = true,
     pub force_census: bool = false,
     pub max_repos: u64 = 50,
@@ -148,7 +150,7 @@ pub fn sync_grimoire(
         if ta > tb { return .Greater }
         .Equal
     })
-    let cap = if opts.max_repos > 0 && opts.max_repos < order.len() { opts.max_repos } else { order.len() }
+    let cap = if !opts.run_updates { 0 } else if opts.max_repos > 0 && opts.max_repos < order.len() { opts.max_repos } else { order.len() }
     let selected: Vec<str> = []
     for k in 0..cap { selected.push(state.projects[order[k]].full_name.clone()) }
     let snapshots: Map<str, RepoSnapshot> = Map.new()
