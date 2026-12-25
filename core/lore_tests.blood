@@ -92,3 +92,11 @@ test "keywords match whole words, not fragments of other words" {
     let (c, _) = classify_project(plural)
     assert c == .Gates
 }
+
+test "sign-in for apps is a library, not an app" {
+    let p = Project.candidate("baronunread", "blood-oath", "manual", 0)
+    p.description = "Accounts and sign-in for Blood apps"
+    p.topics.push("authentication")
+    let (got, _) = classify_project(p)
+    assert got == .Charms
+}

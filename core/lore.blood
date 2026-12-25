@@ -141,7 +141,7 @@ pub fn classify_project(p: Project) -> (Category, str) {
     if only_package { s_charms += 2; h_charms.push("package without a program") }
     s_charms += score_keywords(hay, ["for blood", "for the blood", "caps: []"], 2, mut h_charms)
     s_charms += score_keywords(hay, [
-        "lib", "client for", "parse", "parser", "codec", "crypto", "tls", "auth", "oauth", "jwt", "hash", "bind", "binding",
+        "lib", "client for", "parse", "parser", "codec", "crypto", "tls", "auth", "authentication", "sign-in", "oauth", "jwt", "hash", "bind", "binding",
         "math", "regex", "fuzzy", "validator",
     ], 3, mut h_charms)
     // Formats and testing come up in every kind of project, so they decide nothing.
