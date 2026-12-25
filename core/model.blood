@@ -274,6 +274,46 @@ pub fn add_unique_str(mut xs: Vec<str>, value: str) {
     xs.push(value.clone())
 }
 
+/// Third-party text as one plain line: line breaks and tabs become spaces, and characters that only steer a screen
+/// (controls, and marks that turn the reading direction) are left out.
+pub fn plain_line(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        let next = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
+        let third = if i + 2 < s.len() { s.byte(i + 2) } else { 0 }
+        if b == '\n' || b == '\r' || b == '\t' {
+            out.push_byte(' ')
+        } else if b < 32 || b == 127 {
+            // Dropped.
+        } else if b == 0xC2 && next >= 0x80 && next <= 0x9F {
+            // U+0080 to U+009F.
+            i += 1
+        } else if b == 0xE2 && next == 0x80 && (third == 0xA8 || third == 0xA9) {
+            // U+2028 and U+2029 break lines.
+            out.push_byte(' ')
+            i += 2
+        } else if b == 0xE2 && ((next == 0x80 && third >= 0xAA && third <= 0xAE) || (next == 0x81 && third >= 0xA6 && third <= 0xA9)) {
+            // U+202A to U+202E and U+2066 to U+2069.
+            i += 2
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    std.text.trim(out.into_str_lossy()).clone()
+}
+
+/// `json_str` for text that is shown on one line.
+pub fn json_line(v: std.json.Value, key: str) -> str { plain_line(json_str(v, key, "")) }
+
+pub fn json_lines(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in json_str_vec(v, key) { out.push(plain_line(s)) }
+    out
+}
+
 /// Lowercases ASCII A-Z bytes; preserves all other UTF-8 bytes unchanged.
 pub fn ascii_lower(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len())
@@ -609,7 +649,7 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
     if v.get_view("languages") is .Some(arr) && arr.is_array() {
         for i in 0..arr.len() {
             if arr.at_view(i) is .Some(item) {
-                let lang = json_str(item, "language", "")
+                let lang = json_line(item, "language")
                 let bytes = json_u64(item, "bytes", 0)
                 if !lang.is_empty() {
                     languages.push(LangBytes { language: lang, bytes })
@@ -624,10 +664,10 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
                 mentions.push(DiscordMention {
                     message_id: json_str(item, "message_id", ""),
                     channel_id: json_str(item, "channel_id", ""),
-                    author: json_str(item, "author", ""),
-                    timestamp: json_str(item, "timestamp", ""),
-                    excerpt: json_str(item, "excerpt", ""),
-                    url: json_str(item, "url", ""),
+                    author: json_line(item, "author"),
+                    timestamp: json_line(item, "timestamp"),
+                    excerpt: json_line(item, "excerpt"),
+                    url: json_line(item, "url"),
                     reactions: json_u64(item, "reactions", 0),
                 })
             }
@@ -643,25 +683,25 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
     }
     let cat = Category.parse(json_str(v, "category", "tomes")) ?? .Tomes
     Project {
-        full_name: json_str(v, "full_name", ""),
-        owner: json_str(v, "owner", ""),
-        name: json_str(v, "name", ""),
-        html_url: json_str(v, "html_url", ""),
-        homepage: json_str(v, "homepage", ""),
-        description: json_str(v, "description", ""),
-        license: json_str(v, "license", ""),
+        full_name: json_line(v, "full_name"),
+        owner: json_line(v, "owner"),
+        name: json_line(v, "name"),
+        html_url: json_line(v, "html_url"),
+        homepage: json_line(v, "homepage"),
+        description: json_line(v, "description"),
+        license: json_line(v, "license"),
         default_branch: json_str(v, "default_branch", "main"),
-        topics: json_str_vec(v, "topics"),
+        topics: json_lines(v, "topics"),
         sources: json_str_vec(v, "sources"),
         stars: json_u64(v, "stars", 0),
         forks: json_u64(v, "forks", 0),
         watchers: json_u64(v, "watchers", 0),
         open_issues: json_u64(v, "open_issues", 0),
         release_count: json_u64(v, "release_count", 0),
-        latest_release: json_str(v, "latest_release", ""),
+        latest_release: json_line(v, "latest_release"),
         archived: json_bool(v, "archived", false),
-        created_at: json_str(v, "created_at", ""),
-        pushed_at: json_str(v, "pushed_at", ""),
+        created_at: json_line(v, "created_at"),
+        pushed_at: json_line(v, "pushed_at"),
         first_seen_epoch: json_i64(v, "first_seen_epoch", 0),
         last_synced_epoch: json_i64(v, "last_synced_epoch", 0),
         last_failed_epoch: json_i64(v, "last_failed_epoch", 0),
@@ -678,8 +718,8 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
         vendored_blood_files: json_u64(v, "vendored_blood_files", 0),
         skipped_cache_files: json_u64(v, "skipped_cache_files", 0),
         has_package_blood: json_bool(v, "has_package_blood", false),
-        package_name: json_str(v, "package_name", ""),
-        package_ref: json_str(v, "package_ref", ""),
+        package_name: json_line(v, "package_name"),
+        package_ref: json_line(v, "package_ref"),
         package_runs: json_bool(v, "package_runs", false),
         has_workspace_blood: json_bool(v, "has_workspace_blood", false),
         tree_truncated: json_bool(v, "tree_truncated", false),
@@ -690,7 +730,7 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
         blood_ratio: json_f64(v, "blood_ratio", 0.0),
         purity: PurityTier.parse(json_str(v, "purity", "unmeasured")),
         category: cat,
-        category_reason: json_str(v, "category_reason", ""),
+        category_reason: json_line(v, "category_reason"),
         score: json_f64(v, "score", 0.0),
         lore_rank: LoreRank.parse(json_str(v, "lore_rank", "whisper")),
         discord_mentions: mentions,

@@ -169,7 +169,7 @@ pub fn read_visuals(full_name: str, description: str, readme: str, media_paths: 
             if rank > best {
                 best = rank
                 v.preview_url = url
-                v.preview_alt = std.text.trim(img.alt)
+                v.preview_alt = plain_line(img.alt)
             }
         }
     }
@@ -300,11 +300,11 @@ pub fn write_visuals_json(mut w: std.json.Writer, v: Visuals) {
 pub fn decode_visuals_json(v: std.json.Value) -> Visuals {
     Visuals {
         preview_url: json_str(v, "preview_url", ""),
-        preview_alt: json_str(v, "preview_alt", ""),
+        preview_alt: json_line(v, "preview_alt"),
         preview_moves: json_bool(v, "preview_moves", false),
         image_count: json_u64(v, "image_count", 0),
         animation_count: json_u64(v, "animation_count", 0),
-        look: json_str_vec(v, "look"),
-        motion: json_str_vec(v, "motion"),
+        look: json_lines(v, "look"),
+        motion: json_lines(v, "motion"),
     }
 }

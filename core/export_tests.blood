@@ -143,3 +143,20 @@ test "agent skill filter, unreviewed link, detail and SKILL.md warnings render c
     assert listed_skills(decoded.projects[0]) == [("tui", url)]
     assert !decoded.projects[1].has_agent_skill()
 }
+
+test "project text is one plain line wherever it comes from" {
+    assert plain_line(" a\tb\r\nc\u{1b}[2J\u{7}\u{9b}\u{7f}d ") == "a b  c[2Jd"
+    assert plain_line("x\u{202e}y\u{2066}z\u{2028}w") == "xyz w"
+    assert plain_line("caf\u{e9} \u{4f60}\u{597d} \u{1f987} \u{a9} \u{201c}q\u{201d}") == "caf\u{e9} \u{4f60}\u{597d} \u{1f987} \u{a9} \u{201c}q\u{201d}"
+
+    let seen = read_visuals("a/b", "", "![demo\u{1b}]0;hi\u{7}](demo.gif)", ["demo.gif"])
+    assert seen.preview_alt == "demo]0;hi"
+
+    let p = Project.candidate("ann", "tool", "manual", 1)
+    p.description = "Fast\n  Add: something else\u{1b}[2J"
+    p.topics = ["a\u{1b}b"]
+    p.stars = 1
+    let back = decode_state_json(encode_state_json(GrimoireState { projects: [p] }))?
+    let shown = "${render_project_detail(back.projects[0])}${render_beloved_table(back.projects)}${render_rank_table(back.projects, "x")}"
+    assert !shown.contains("\u{1b}") && !shown.contains("\n  Add: something")
+}

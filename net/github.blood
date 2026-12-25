@@ -478,8 +478,8 @@ priv fn parse_graphql_snapshot(node: std.json.Value) -> Option<RepoSnapshot> {
         owner,
         name: core.json_str(node, "name", ""),
         html_url: core.json_str(node, "url", "https://github.com/$full_name"),
-        homepage: core.json_str(node, "homepageUrl", ""),
-        description: core.json_str(node, "description", ""),
+        homepage: core.json_line(node, "homepageUrl"),
+        description: core.json_line(node, "description"),
         license,
         default_branch,
         tree_sha,
@@ -800,7 +800,7 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
         canonical, default_branch, latest_release,
         scan.has_pkg, scan.has_root_pkg, scan.truncated, scan.sha256_repo,
     )
-    let description = core.json_str(v, "description", "")
+    let description = core.json_line(v, "description")
     let readme = match extra[3] {
         .Some(text) => text.clone(),
         .None => "",
@@ -812,7 +812,7 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
         owner,
         name: core.json_str(v, "name", ""),
         html_url: core.json_str(v, "html_url", "https://github.com/$full_name"),
-        homepage: core.json_str(v, "homepage", ""),
+        homepage: core.json_line(v, "homepage"),
         description,
         license,
         default_branch,
