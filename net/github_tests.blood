@@ -459,6 +459,7 @@ test "a renamed repository keeps one entry, with and without a token" {
             assert p.former_names == ["old/lib"]
             let saved = core.decode_state_json(core.encode_state_json(state))?
             assert !merge_candidate(mut saved.projects, "Old", "lib", "discord", .None, 200)
+            assert !merge_candidate(mut saved.projects, "old", "lib", "manual", .None, 200)
             // Someone else's new repository may take the old name.
             assert merge_candidate(mut saved.projects, "old", "lib", "github-topic", .None, 200)
         }

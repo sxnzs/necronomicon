@@ -112,6 +112,8 @@ test "words that say nothing about a project do not pick its chapter" {
         ("small", "A small language with effects", .Relics),
         ("bloodborne", "A fast fork of Pi. Let us rewrite the web in Blood.", .Daemons),
         ("frames", "Convert video between 24 fps and 60 fps", .Spells),
+        ("duty", "A five-a-side browser FPS", .Relics),
+        ("core", "Headless code editor core for Blood", .Charms),
         ("office", "A multi-user agent platform", .Daemons),
         ("pen", "A text editor for Blood", .Gates),
         ("course", "A tutorial with examples compiled to Wasm and rendered from Markdown", .Tomes),

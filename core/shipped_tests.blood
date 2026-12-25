@@ -77,6 +77,9 @@ test "a package that only mentions a word is not named for it" {
     list.push(ShippedPackage { name: "ui.terminal", about: "a terminal pane for ui" })
     assert find_shipped(list, "terminal ui").len() == 2
     assert find_shipped(list, "sql").len() == 1
+    let more: Vec<ShippedPackage> = [ShippedPackage { name: "tls.io", about: "TLS" }, ShippedPackage { name: "verify", about: "a test kit" }]
+    assert find_shipped(more, "ios").is_empty() && find_shipped(more, "testing")[0].name == "verify"
+    assert find_shipped([], "hash")[0].name == "std.crypto"
 }
 
 test "a very long description is cut between two characters" {

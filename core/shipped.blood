@@ -72,12 +72,17 @@ priv fn is_shape_word(w: str) -> bool {
     }
 }
 
+/// True when `long` is `word` as a plural or with "ing". Very short words are too alike: "ios" is not many "io".
+priv fn is_ending_of(long: str, word: str) -> bool {
+    (word.len() >= 3 && long == "${word}s") || (word.len() >= 4 && long == "${word}ing")
+}
+
 /// 3 when a word of `field` is `word` or its plural, 2 when a word starts the way a long `word` does. Stricter than
 /// the search of projects, because the answer says to look there first: "docker" is not about "dock badges".
 priv fn shipped_fit(field: Vec<str>, word: str, stem: str) -> u64 {
     let best = 0u64
     for f in field {
-        if f == word || f == "${word}s" || word == "${f}s" { return 3 }
+        if f == word || is_ending_of(f, word) || is_ending_of(word, f) { return 3 }
         // A user interface by any name: `tui`, `gui`.
         if word == "ui" && f.len() == 3 && f.ends_with("ui") { return 3 }
         if stem.len() >= 5 && word.len() >= 6 && f.starts_with(stem) { best = 2 }

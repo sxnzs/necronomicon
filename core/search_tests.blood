@@ -202,6 +202,9 @@ test "a word of its own is not taken for a slip" {
         let found = find_explained(all, Search { query: typed.clone() })
         assert found.items.is_empty() && found.meant.is_empty() && found.hint.contains("Did you mean \"$near\"?")
     }
+    let both = find_explained(all, Search { query: "flask torch" }).hint
+    assert both.contains("\"flash\"?") && both.contains("\"touch\"?")
+    assert find_knowing(all, Search { query: "diagram" }, ["diagrams"]).meant.is_empty()
     assert !find_explained(all, Search { query: "sha3hash" }).hint.contains("mean")
     assert !find_explained(all, Search { query: "spaceship" }).hint.contains("mean")
     let gone = told("x", "terminal")

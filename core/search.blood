@@ -262,7 +262,7 @@ priv enum Meant {
 /// The word most projects use, or Blood's own packages in `known`, that is one typing slip from `word`. Short words
 /// and those with digits are left alone: `sha3` is not a slip for `sha2`.
 priv fn meant_word(projects: Vec<Project>, known: Vec<str>, word: str) -> Option<Meant> {
-    if word.len() < 5 || !only_letters(word) || known.contains(word) { return .None }
+    if word.len() < 5 || !only_letters(word) || known.contains(word) || known.contains("${word}s") { return .None }
     let near: Vec<(str, u64)> = []
     for w in known { if may_be_slip(word, w) && is_one_slip(word, w) { near.push((w.clone(), 1)) } }
     for p in projects {
@@ -302,7 +302,7 @@ priv fn meant_query(projects: Vec<Project>, known: Vec<str>, query: str) -> (str
                     changed = true
                     continue
                 }
-                .Some(.Maybe(m)) => ask = " Did you mean ${quoted(m)}?",
+                .Some(.Maybe(m)) => ask.push(" Did you mean ${quoted(m)}?"),
                 .None => {}
             }
         }
