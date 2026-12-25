@@ -152,6 +152,11 @@ test "fetch_repos_graphql parses metadata and skips git tree when tree_sha is un
     existing.blood_bytes = 9000
     existing.vendored_blood_files = 2
     existing.has_package_blood = true
+    existing.scan_rules = SCAN_RULES
+    existing.default_branch = "main"
+    existing.description = "TUI library"
+    existing.latest_release = "v0.1.0"
+    existing.package_ref = "tag=v0.1.0"
 
     provide { http.Client.Stub(move unchanged) } {
         let gh = GitHubConfig { token: .Some("fake-token") }
@@ -192,5 +197,96 @@ test "fetch_repos_graphql parses metadata and skips git tree when tree_sha is un
         assert updated.blood_files == 1
         assert updated.blood_bytes == 400
         assert updated.vendored_blood_files == 1
+    }
+}
+
+priv fn batatui_snapshot(tree_sha: str) -> RepoSnapshot {
+    RepoSnapshot {
+        full_name: "Orhun/Batatui",
+        owner: "Orhun",
+        name: "Batatui",
+        html_url: "https://github.com/Orhun/Batatui",
+        tree_sha: tree_sha.clone(),
+    }
+}
+
+priv fn batatui_tree(tree_sha: str, size: u64) -> http.StubRoute {
+    http.StubRoute.text(
+        .Get,
+        .Exact { path: "/repos/Orhun/Batatui/git/trees/$tree_sha" },
+        200,
+        "{\"sha\":\"$tree_sha\",\"truncated\":false,\"tree\":[{\"path\":\"package.blood\",\"type\":\"blob\",\"size\":$size}]}",
+    )
+}
+
+priv fn batatui_manifest(at: str) -> http.StubRoute {
+    http.StubRoute.text(.Get, .Exact { path: "/Orhun/Batatui/$at/package.blood" }, 200, "Package {\n    name: \"tui\"\n}")
+}
+
+test "a file list that cannot be read keeps the old counts and is read again" {
+    let gh = GitHubConfig { token: .Some("fake-token") }
+    let old = core.Project.candidate("Orhun", "Batatui", "manual", 100)
+    old.last_synced_epoch = 100
+    old.tree_sha = "aaa111"
+    old.blood_files = 5
+    old.blood_bytes = 9000
+    let down = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/Orhun/Batatui/git/trees/bbb222" }, 502, "Bad gateway"))
+    let kept = provide { http.Client.Stub(move down) } {
+        enrich_repo_from_snapshot(gh, batatui_snapshot("bbb222"), .Some(old), 200)?
+    }
+    assert kept.blood_files == 5
+    assert kept.blood_bytes == 9000
+
+    let up = http.ClientStubConfig.empty().with_route(batatui_tree("bbb222", 400)).with_route(batatui_manifest("main"))
+    provide { http.Client.Stub(move up) } {
+        let next = enrich_repo_from_snapshot(gh, batatui_snapshot("bbb222"), .Some(kept), 300)?
+        assert next.blood_files == 1
+        assert next.blood_bytes == 400
+    }
+}
+
+test "a new release updates the add command when the files are unchanged" {
+    let gh = GitHubConfig { token: .Some("fake-token") }
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(batatui_tree("aaa111", 400))
+        .with_route(batatui_manifest("main"))
+        .with_route(batatui_manifest("v0.2.0"))
+    provide { http.Client.Stub(move cfg) } {
+        let first = enrich_repo_from_snapshot(gh, batatui_snapshot("aaa111"), .None, 100)?
+        assert first.package_ref == "branch=main"
+        let released = batatui_snapshot("aaa111")
+        released.latest_release = "v0.2.0"
+        let second = enrich_repo_from_snapshot(gh, move released, .Some(first), 200)?
+        assert second.package_ref == "tag=v0.2.0"
+        assert core.add_command(second).contains("--tag=v0.2.0")
+    }
+}
+
+test "a manifest that could not be read is read again" {
+    let gh = GitHubConfig { token: .Some("fake-token") }
+    let down = http.ClientStubConfig.empty()
+        .with_route(batatui_tree("aaa111", 400))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/Orhun/Batatui/main/package.blood" }, 503, "Unavailable"))
+    let first = provide { http.Client.Stub(move down) } {
+        enrich_repo_from_snapshot(gh, batatui_snapshot("aaa111"), .None, 100)?
+    }
+    assert first.package_name == ""
+    let up = http.ClientStubConfig.empty().with_route(batatui_tree("aaa111", 400)).with_route(batatui_manifest("main"))
+    provide { http.Client.Stub(move up) } {
+        let second = enrich_repo_from_snapshot(gh, batatui_snapshot("aaa111"), .Some(first), 200)?
+        assert second.package_name == "tui"
+    }
+}
+
+test "the batch query finds a README in any case and counts pull requests as open issues" {
+    let gql = r##"{"data":{"r0":{"nameWithOwner":"lukeed/zlib","name":"zlib","owner":{"login":"lukeed"},"url":"https://github.com/lukeed/zlib","issues":{"totalCount":2},"pullRequests":{"totalCount":3},"object":null,"readmeLower":{"text":"# zlib"},"readmeTitle":null}}}"##
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200, gql))
+    provide { http.Client.Stub(move cfg) } {
+        let snaps = fetch_repos_graphql(GitHubConfig { token: .Some("fake-token") }, ["lukeed/zlib"])?
+        let .Some(snap) = snaps.get_cloned("lukeed/zlib") else { assert false; return }
+        assert snap.readme == "# zlib"
+        assert snap.open_issues == 5
     }
 }

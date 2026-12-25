@@ -94,6 +94,8 @@ pub struct Project {
     pub blood_bytes: u64 = 0,
     /// Root tree OID from the last scanned default branch.
     pub tree_sha: str = "",
+    /// Version of the scan rules (`SCAN_RULES` in `net/github.blood`) that produced these counts.
+    pub scan_rules: u64 = 0,
     /// `.blood` files under `vendor/` or `third_party/`, excluded from `blood_bytes`.
     pub vendored_blood_files: u64 = 0,
     /// `.blood` files skipped inside `.blood/`, `node_modules/`, `target/`, or `.git/`.
@@ -476,6 +478,7 @@ pub fn write_project_json(mut w: std.json.Writer, p: Project) {
     w.field_u64("blood_files", p.blood_files)
     w.field_u64("blood_bytes", p.blood_bytes)
     w.field_str("tree_sha", p.tree_sha)
+    w.field_u64("scan_rules", p.scan_rules)
     w.field_u64("vendored_blood_files", p.vendored_blood_files)
     w.field_u64("skipped_cache_files", p.skipped_cache_files)
     w.field_bool("has_package_blood", p.has_package_blood)
@@ -579,6 +582,7 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
         blood_files: json_u64(v, "blood_files", 0),
         blood_bytes: json_u64(v, "blood_bytes", 0),
         tree_sha: json_str(v, "tree_sha", ""),
+        scan_rules: json_u64(v, "scan_rules", 0),
         vendored_blood_files: json_u64(v, "vendored_blood_files", 0),
         skipped_cache_files: json_u64(v, "skipped_cache_files", 0),
         has_package_blood: json_bool(v, "has_package_blood", false),

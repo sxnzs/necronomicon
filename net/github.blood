@@ -233,6 +233,9 @@ pub struct TreeScan {
     pub media_paths: Vec<str> = [],
 }
 
+/// Raise this when what a scan counts or reads changes, so that every project is scanned again.
+const SCAN_RULES: u64 = 1
+
 priv fn has_dir_segment(path: str, name: str) -> bool {
     path.starts_with("$name/") || path.contains("/$name/")
 }
@@ -325,7 +328,7 @@ priv fn graphql_chunk_query(chunk: Vec<(str, str)>) -> str {
     let q = "query {"
     for i in 0..chunk.len() {
         let (owner, name) = chunk[i]
-        q.push(" r$i: repository(owner:\"$owner\",name:\"$name\"){nameWithOwner name owner{login} url homepageUrl description licenseInfo{spdxId} defaultBranchRef{name target{... on Commit{tree{oid}}}} repositoryTopics(first:20){nodes{topic{name}}} stargazerCount forkCount watchers{totalCount} issues(states:OPEN){totalCount} isArchived createdAt pushedAt releases(first:5,orderBy:{field:CREATED_AT,direction:DESC}){totalCount nodes{tagName}} languages(first:20,orderBy:{field:SIZE,direction:DESC}){edges{size node{name}}} object(expression:\"HEAD:README.md\"){... on Blob{text}}}")
+        q.push(" r$i: repository(owner:\"$owner\",name:\"$name\"){nameWithOwner name owner{login} url homepageUrl description licenseInfo{spdxId} defaultBranchRef{name target{... on Commit{tree{oid}}}} repositoryTopics(first:20){nodes{topic{name}}} stargazerCount forkCount watchers{totalCount} issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount} isArchived createdAt pushedAt releases(first:5,orderBy:{field:CREATED_AT,direction:DESC}){totalCount nodes{tagName}} languages(first:20,orderBy:{field:SIZE,direction:DESC}){edges{size node{name}}} object(expression:\"HEAD:README.md\"){... on Blob{text}} readmeLower:object(expression:\"HEAD:readme.md\"){... on Blob{text}} readmeTitle:object(expression:\"HEAD:Readme.md\"){... on Blob{text}}}")
     }
     q.push(" }")
     let w = std.json.Writer.new()
@@ -369,9 +372,10 @@ priv fn parse_graphql_snapshot(node: std.json.Value) -> Option<RepoSnapshot> {
         .Some(wv) => core.json_u64(wv, "totalCount", 0),
         .None => 0u64,
     }
-    let open_issues = match node.get_view("issues") {
-        .Some(iv) => core.json_u64(iv, "totalCount", 0),
-        .None => 0u64,
+    // Open issues include pull requests, as they do in GitHub's REST API.
+    let open_issues = 0u64
+    for field in ["issues", "pullRequests"] {
+        if node.get_view(field) is .Some(iv) { open_issues += core.json_u64(iv, "totalCount", 0) }
     }
     let release_count = 0u64
     let latest_release = ""
@@ -402,9 +406,9 @@ priv fn parse_graphql_snapshot(node: std.json.Value) -> Option<RepoSnapshot> {
         if a.bytes < b.bytes { return .Greater }
         std.text.cmp(a.language, b.language)
     })
-    let readme = match node.get_view("object") {
-        .Some(obj) => core.json_str(obj, "text", ""),
-        .None => "",
+    let readme = ""
+    for field in ["object", "readmeLower", "readmeTitle"] {
+        if readme.is_empty() && node.get_view(field) is .Some(obj) { readme = core.json_str(obj, "text", "") }
     }
     .Some(RepoSnapshot {
         full_name: full_name.clone(),
@@ -567,6 +571,7 @@ priv fn finish_project(
         blood_files,
         blood_bytes,
         tree_sha: tree_sha.clone(),
+        scan_rules: SCAN_RULES,
         vendored_blood_files,
         skipped_cache_files,
         has_package_blood: has_pkg,
@@ -592,11 +597,22 @@ priv fn finish_project(
     p
 }
 
-/// Enriches a repository from a GraphQL `RepoSnapshot`. Skips `/git/trees` when `tree_sha` is unchanged.
+/// True when nothing that `old`'s scan depended on has changed. The manifest is read at the newest release or
+/// the default branch, and the pictures and tags come partly from the description.
+priv fn can_reuse_scan(old: core.Project, snap: RepoSnapshot) -> bool {
+    old.last_synced_epoch > 0 && !snap.tree_sha.is_empty() && old.tree_sha == snap.tree_sha
+        && old.scan_rules == SCAN_RULES && old.full_name == snap.full_name
+        && old.default_branch == snap.default_branch && old.latest_release == snap.latest_release
+        && old.description == snap.description
+        // A package without a source may only mean that its manifest could not be read last time.
+        && !(old.has_package_blood && old.package_ref.is_empty())
+}
+
+/// Enriches a repository from a GraphQL `RepoSnapshot`. Skips `/git/trees` when nothing it depends on changed.
 pub fn enrich_repo_from_snapshot(
     cfg: GitHubConfig, move snap: RepoSnapshot, existing: Option<core.Project>, now_epoch: i64,
 ) -> core.Project needs { http.Client } fails { NetError } {
-    if existing is .Some(old) && old.last_synced_epoch > 0 && !snap.tree_sha.is_empty() && old.tree_sha == snap.tree_sha {
+    if existing is .Some(old) && can_reuse_scan(old, snap) {
         return finish_project(
             move snap, existing, old.blood_files, old.blood_bytes, old.vendored_blood_files,
             old.skipped_cache_files, old.tree_sha, old.has_package_blood,
@@ -606,8 +622,18 @@ pub fn enrich_repo_from_snapshot(
     }
     let tree_ref = if !snap.tree_sha.is_empty() { snap.tree_sha.clone() } else { snap.default_branch.clone() }
     let (st, tbody, _, _) = gh_get(cfg, "/repos/${snap.full_name}/git/trees/$tree_ref?recursive=1")?
-    let scan = if st == 200 { scan_tree_json(tbody) } else { TreeScan { tree_sha: snap.tree_sha.clone() } }
-    let tree_sha = if !snap.tree_sha.is_empty() { snap.tree_sha.clone() } else { scan.tree_sha.clone() }
+    let scan = if st == 200 { scan_tree_json(tbody) } else { TreeScan {} }
+    let unread = scan.tree_sha.is_empty()
+    if unread && !snap.tree_sha.is_empty() && existing is .Some(old) && old.last_synced_epoch > 0 {
+        // The files are there but could not be listed. Keep the old counts, with no tree, so the next sync scans again.
+        return finish_project(
+            move snap, existing, old.blood_files, old.blood_bytes, old.vendored_blood_files,
+            old.skipped_cache_files, "", old.has_package_blood,
+            old.package_name, old.package_ref, old.package_runs,
+            old.has_workspace_blood, old.tree_truncated, old.visuals, now_epoch,
+        )
+    }
+    let tree_sha = if unread || snap.tree_sha.is_empty() { scan.tree_sha.clone() } else { snap.tree_sha.clone() }
     let (manifest, package_ref) = resolve_manifest(
         snap.full_name, snap.default_branch, snap.latest_release,
         scan.has_pkg, scan.has_root_pkg, scan.truncated, scan.sha256_repo,
