@@ -160,9 +160,12 @@ pub struct BloodShareSnapshot {
     pub census_note: str = "",
 }
 
+/// Format of `state.json`. Raise it when an older program would damage a newer file.
+pub const SCHEMA_VERSION: u64 = 1
+
 /// Full persisted Necronomicon state.
 pub struct GrimoireState {
-    pub schema_version: u64 = 1,
+    pub schema_version: u64 = SCHEMA_VERSION,
     pub discord_guild_id: str = DEFAULT_DISCORD_GUILD_ID,
     pub discord_channel_id: str = DEFAULT_DISCORD_CHANNEL_ID,
     pub discord_cursors: Vec<ChannelCursor> = [],
@@ -813,8 +816,13 @@ pub fn encode_state_json(state: GrimoireState) -> str {
 
 pub fn decode_state_json(text: str) -> GrimoireState fails { std.json.Bad } {
     let v = std.json.Value.parse(text)?
+    let has_projects = match v.get_view("projects") {
+        .Some(arr) => arr.is_array(),
+        .None => false,
+    }
+    if !has_projects { fail std.json.Bad { at: 0, field: .Some("projects"), expected: "an array", found: .Missing } }
     let projects: Vec<Project> = []
-    if v.get_view("projects") is .Some(arr) && arr.is_array() {
+    if v.get_view("projects") is .Some(arr) {
         for i in 0..arr.len() {
             if arr.at_view(i) is .Some(item) {
                 let p = decode_project_json(item)

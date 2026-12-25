@@ -17,7 +17,8 @@ pub fn default_data_dir() -> str needs { std.sys.Env } {
     ".necronomicon"
 }
 
-/// Loads `state.json` from `data_dir`, returning an empty `GrimoireState` if absent.
+/// Loads `state.json` from `data_dir`, returning an empty `GrimoireState` if absent. A file that is there but is not
+/// a whole index is refused, because the next save would replace it with an almost empty one.
 pub fn load_state(data_dir: str) -> core.GrimoireState needs { std.sys.Fs } fails { StoreError } {
     let path = std.path.join(data_dir, "state.json")
     let exists = try { std.sys.Fs.exists(path)? } catch {
@@ -29,12 +30,13 @@ pub fn load_state(data_dir: str) -> core.GrimoireState needs { std.sys.Fs } fail
     let text = try { std.sys.Fs.read_text(path)? } catch {
         _ => fail StoreError { message: "Failed to read $path" }
     }
-    if std.text.trim(text).is_empty() {
-        return core.GrimoireState {}
+    let state = try { core.decode_state_json(text)? } catch {
+        _ => fail StoreError { message: "$path is damaged: it does not hold a whole index. Put back a good copy, or delete it to start over." }
     }
-    try { core.decode_state_json(text)? } catch {
-        _ => fail StoreError { message: "Malformed JSON in $path" }
+    if state.schema_version > core.SCHEMA_VERSION {
+        fail StoreError { message: "$path was written by a newer Necronomicon (format ${state.schema_version}, and this one reads up to ${core.SCHEMA_VERSION}). Update this program to use it." }
     }
+    state
 }
 
 /// Atomically writes `state.json` into `data_dir`.

@@ -113,3 +113,17 @@ test "a character split between two reads stays whole" {
     assert cutter.feed(raw.view_of()[4..raw.len()]) == [McpLine.Text { line: "caf\u{e9}" }]
     assert cutter.end().is_none()
 }
+
+test "a damaged index file is refused and left alone, and a missing one starts empty" {
+    provide { std.sys.MemFs } {
+        assert load_state("/necro")?.projects.is_empty()
+        std.sys.Fs.make_dir_all("/necro")?
+        for bad in ["", " \n", "[]", "null", "{}", "{\"projects\":\"x\"}", "{\"projects\":[{\"full_na", "{\"schema_version\":99,\"projects\":[]}"] {
+            std.sys.Fs.write_atomic("/necro/state.json", std.bytes.of_str(bad).view_of())?
+            let got = try load_state("/necro")
+            assert got.is_err()
+        }
+        save_state("/necro", core.GrimoireState {})?
+        assert load_state("/necro")?.projects.is_empty()
+    }
+}
