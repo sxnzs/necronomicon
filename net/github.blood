@@ -78,7 +78,8 @@ pub fn gh_get(cfg: GitHubConfig, path_and_query: str) -> (u16, str, Option<u64>,
     needs { http.Client } fails { NetError } {
     let req = gh_request(cfg, path_and_query, JSON_ACCEPT)?
     let resp = try {
-        http.Client.execute(req)?
+        // GitHub answers the old name of a renamed repository with a redirect.
+        http.execute_with_redirects(req, http.RedirectConfig {})?
     } catch {
         err => fail .Http { message: "GitHub request failed ($path_and_query): ${err.describe()}" }
     }
@@ -501,7 +502,7 @@ priv fn parse_graphql_snapshot(node: std.json.Value) -> Option<RepoSnapshot> {
 }
 
 /// Fetches repository metadata in batches of 20 via GitHub GraphQL when `cfg.token` is set.
-/// Returns a map keyed by lowercase `owner/repo`.
+/// Returns a map keyed by the lowercase `owner/repo` that was asked for.
 pub fn fetch_repos_graphql(cfg: GitHubConfig, full_names: Vec<str>) -> Map<str, RepoSnapshot>
     needs { http.Client } fails { NetError } {
     let out: Map<str, RepoSnapshot> = Map.new()
@@ -541,7 +542,9 @@ pub fn fetch_repos_graphql(cfg: GitHubConfig, full_names: Vec<str>) -> Map<str, 
             for i in 0..chunk.len() {
                 if data.get_view("r$i") is .Some(node) {
                     if parse_graphql_snapshot(node) is .Some(snap) {
-                        out.insert(core.ascii_lower(snap.full_name), move snap)
+                        // By the name that was asked for, because a renamed repository answers with its new one.
+                        let (owner, name) = chunk[i]
+                        out.insert(core.ascii_lower("$owner/$name"), move snap)
                     }
                 }
             }
@@ -596,10 +599,7 @@ priv fn finish_project(
     let first_seen = now_epoch
     let sources: Vec<str> = []
     let mentions: Vec<core.DiscordMention> = []
-    let former_names: Vec<str> = []
     if existing is .Some(old) {
-        former_names = old.former_names.clone()
-        if old.key() != core.ascii_lower(snap.full_name) { core.add_unique_str(mut former_names, old.key()) }
         if old.last_synced_epoch > 0 {
             prev_stars = old.stars
             prev_forks = old.forks
@@ -632,7 +632,6 @@ priv fn finish_project(
         pushed_at: snap.pushed_at,
         first_seen_epoch: first_seen,
         last_synced_epoch: now_epoch,
-        former_names,
         prev_stars,
         prev_forks,
         stars_delta,

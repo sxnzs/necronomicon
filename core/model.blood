@@ -86,12 +86,10 @@ pub struct Project {
     pub pushed_at: str = "",
     pub first_seen_epoch: i64 = 0,
     pub last_synced_epoch: i64 = 0,
-    /// When an update was last tried and failed. 0 once one succeeds.
+    /// The turn that a failed update used up. 0 once one succeeds.
     pub last_failed_epoch: i64 = 0,
     /// How many updates in a row found no such repository.
     pub times_missing: u64 = 0,
-    /// Lowercase `owner/repo` names this repository had before it was renamed.
-    pub former_names: Vec<str> = [],
     pub prev_stars: u64 = 0,
     pub prev_forks: u64 = 0,
     pub stars_delta: i64 = 0,
@@ -205,19 +203,29 @@ const MISSES_UNTIL_GONE: u64 = 3
 /// True for a repository that was deleted or made private. One miss may be a slip, so it takes a few.
 pub fn Project.is_gone(p: Project) -> bool { p.times_missing >= MISSES_UNTIL_GONE }
 
-/// True when `key`, a lowercase `owner/repo`, is this project's name or one it had before.
-pub fn Project.answers_to(p: Project, key: str) -> bool { p.key() == key || p.former_names.contains(key) }
-
 /// When this project last had its turn, whether that worked or not.
 pub fn Project.last_turn_epoch(p: Project) -> i64 {
     if p.last_failed_epoch > p.last_synced_epoch { p.last_failed_epoch } else { p.last_synced_epoch }
+}
+
+/// Notes a failed update. The first slip costs nothing, so a passing error does not send a project to the back of
+/// the queue. A repository that is missing, or fails again, waits for its next turn like the rest.
+pub fn Project.note_failure(mut p: Project, missing: bool, now_epoch: i64) {
+    let slipped_before = p.last_failed_epoch > 0
+    p.last_failed_epoch = if missing || slipped_before { now_epoch } else { 1 }
+    if missing { p.times_missing += 1 }
 }
 
 /// Joins what two entries for one repository know, such as after a rename. The one updated last leads.
 priv fn join_entries(move a: Project, move b: Project) -> Project {
     let (lead, other) = if a.last_synced_epoch >= b.last_synced_epoch { (a, b) } else { (b, a) }
     for s in other.sources { add_unique_str(mut lead.sources, s) }
-    for n in other.former_names { add_unique_str(mut lead.former_names, n) }
+    // The star count moved since the entry that was there before, not since the one a new name just made.
+    if lead.stars_delta == 0 && other.last_synced_epoch > 0 {
+        let same_run = other.last_synced_epoch == lead.last_synced_epoch
+        lead.stars_delta = if same_run { other.stars_delta } else { lead.stars.to_i64() - other.stars.to_i64() }
+        lead.forks_delta = if same_run { other.forks_delta } else { lead.forks.to_i64() - other.forks.to_i64() }
+    }
     for m in other.discord_mentions {
         let known = false
         for have in lead.discord_mentions { if !m.message_id.is_empty() && have.message_id == m.message_id { known = true } }
@@ -576,12 +584,9 @@ pub fn write_project_json(mut w: std.json.Writer, p: Project) {
     w.field_str("pushed_at", p.pushed_at)
     w.field_i64("first_seen_epoch", p.first_seen_epoch)
     w.field_i64("last_synced_epoch", p.last_synced_epoch)
-    w.field_i64("last_failed_epoch", p.last_failed_epoch)
-    w.field_u64("times_missing", p.times_missing)
-    w.key("former_names")
-    w.begin_array()
-    for n in p.former_names { w.str(n) }
-    w.end_array()
+    // Rare, so left out of every other record.
+    if p.last_failed_epoch > 0 { w.field_i64("last_failed_epoch", p.last_failed_epoch) }
+    if p.times_missing > 0 { w.field_u64("times_missing", p.times_missing) }
     w.field_u64("prev_stars", p.prev_stars)
     w.field_u64("prev_forks", p.prev_forks)
     w.field_i64("stars_delta", p.stars_delta)
@@ -706,7 +711,6 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
         last_synced_epoch: json_i64(v, "last_synced_epoch", 0),
         last_failed_epoch: json_i64(v, "last_failed_epoch", 0),
         times_missing: json_u64(v, "times_missing", 0),
-        former_names: json_str_vec(v, "former_names"),
         prev_stars: json_u64(v, "prev_stars", 0),
         prev_forks: json_u64(v, "prev_forks", 0),
         stars_delta: json_i64(v, "stars_delta", 0),
@@ -871,6 +875,7 @@ pub fn decode_state_json(text: str) -> GrimoireState fails { std.json.Bad } {
                 }
             }
         }
+        if projects.is_empty() && arr.len() > 0 { fail std.json.Bad { at: 0, field: .Some("projects"), expected: "projects", found: .Other } }
     }
     let latest_share: Option<BloodShareSnapshot> = match v.get_view("latest_share") {
         .Some(sv) => {

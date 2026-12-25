@@ -321,6 +321,7 @@ pub fn render_project_detail(p: Project) -> str {
     for (name, url) in listed_skills(p) { out.push("Skill:     $name, $url (unreviewed — read before using)\n") }
     out.push("License:   ${license_text(p)}\n")
     if p.archived { out.push("Archived:  yes, read-only\n") }
+    if p.is_gone() { out.push("Gone:      GitHub no longer has it, so the addresses above lead nowhere\n") }
     out.push("Chapter:   ${p.category.title()} (${p.category.slug()}) — ${p.category_reason}\n")
     if !p.description.is_empty() {
         out.push("Summary:   ${p.description}\n")

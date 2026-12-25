@@ -287,7 +287,7 @@ pub fn run_cli(args: Vec<str>) -> u8
                 break
             }
             _ => {
-                if tok.starts_with("--") {
+                if tok.starts_with("-") && tok != "-" {
                     eprint_line(core.unknown_name_text("option", tok, known_options()))
                     return 2
                 }
@@ -295,6 +295,24 @@ pub fn run_cli(args: Vec<str>) -> u8
             }
         }
         i += 1
+    }
+
+    let most_words = match cmd {
+        "search" => positionals.len(),
+        "inspect" | "ingest" => 1,
+        _ => 0,
+    }
+    if positionals.len() > most_words {
+        eprint_line("$cmd does not take ${core.quoted(positionals[most_words])}. See necronomicon --help.")
+        return 2
+    }
+    if cmd != "rank" && cmd != "search" && (!cat_str.is_empty() || pure_only) {
+        eprint_line("--category and --pure-only work with rank and search, not with $cmd.")
+        return 2
+    }
+    if enrich && !run_github {
+        eprint_line("--enrich asks GitHub, so it cannot go with --no-github.")
+        return 2
     }
 
     match cmd {
@@ -501,6 +519,7 @@ pub fn run_cli(args: Vec<str>) -> u8
                 for p in items { core.write_project_json(mut w, p) }
                 w.end_array()
                 write_stdout("${w.finish()}\n")
+                if !found.hint.is_empty() { eprint_line(found.hint) }
             } else {
                 write_stdout(core.render_rank_table(items, "Search: $q"))
                 if !found.hint.is_empty() { write_stdout("${found.hint}\n") }

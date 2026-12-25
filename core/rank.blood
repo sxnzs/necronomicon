@@ -81,7 +81,7 @@ pub fn rising_projects(projects: Vec<Project>, now_epoch: i64, limit: u64) -> Ve
         let recently_seen = now_epoch > 0 && p.first_seen_epoch > 0 && (now_epoch - p.first_seen_epoch) <= window
         let rising = p.stars_delta > 0 || p.forks_delta > 0
         let recent_push = recency_points(p.pushed_at, now_epoch) >= 14.0
-        if recently_seen || rising || recent_push {
+        if (recently_seen || rising || recent_push) && !p.is_gone() {
             candidates.push(p.clone())
         }
     }

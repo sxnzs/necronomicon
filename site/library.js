@@ -122,8 +122,10 @@ function update() {
 
   const { hits, full, words: matched } = search(query, scope);
   words = matched;
+  const whole = new Set(hits.slice(0, full).map((h) => books[h.index]));
   const found = hits.map((h) => books[h.index]).filter((b) => (!bloodOnly || b.blood >= 50) && (!skillOnly || b.skill)), shown = found.filter((b) => chapter === "all" || b.chapter === chapter);
-  if (ORDERS[sort]) shown.sort(ORDERS[sort]);
+  // Books that match the whole search stay in front in every order.
+  if (ORDERS[sort]) shown.sort((a, b) => whole.has(b) - whole.has(a) || ORDERS[sort](a, b));
   // Shelved by chapter, or in one run across all of them.
   const run = query !== "" || sort !== "best";
   const filtered = query !== "" || chapter !== "all" || bloodOnly || skillOnly;
@@ -157,8 +159,9 @@ function update() {
     r.parentElement.classList.toggle("bare", !n);
   }
   none.hidden = shown.length > 0;
-  some.hidden = !shown.length || full === hits.length;
-  some.textContent = full ? "Few books match every word, so some match only part of the search." : "No book matches every word. These match some of them.";
+  const wholes = shown.filter((b) => whole.has(b)).length;
+  some.hidden = wholes === shown.length;
+  some.textContent = wholes ? "Few books match every word, so some match only part of the search." : `No book ${chapter === "all" && !bloodOnly ? "" : "here "}matches every word. These match some of them.`;
   clearer.hidden = !filtered;
   status.textContent = `${filtered ? `${shown.length} of ` : ""}${books.length} ${books.length === 1 ? "project" : "projects"}`;
   remember();

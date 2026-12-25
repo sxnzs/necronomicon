@@ -35,7 +35,7 @@ pub fn merge_candidate(
 ) -> bool {
     let key = core.ascii_lower("$owner/$name")
     for p in mut projects {
-        if p.answers_to(key) {
+        if p.key() == key {
             core.add_unique_str(mut p.sources, source)
             if mention is .Some(dm) {
                 let dup = false
@@ -126,9 +126,7 @@ pub fn sync_grimoire(
                 for (full, src) in found {
                     // Cap new entries per pass, so each sync adds the next batch of the ecosystem.
                     let at_cap = opts.max_repos > 0 && report.discovered_repos >= opts.max_repos
-                    let known = false
-                    for p in state.projects { if p.answers_to(core.ascii_lower(full)) { known = true } }
-                    if at_cap && !known { continue }
+                    if at_cap && core.find_project(state.projects, full).is_none() { continue }
                     if split_owner_repo(full) is .Some((owner, name)) {
                         if merge_candidate(mut state.projects, owner, name, src, .None, now_epoch) {
                             report.discovered_repos += 1
@@ -181,9 +179,7 @@ pub fn sync_grimoire(
                 report.skipped_errors.push("$full: ${e.describe()}")
                 if e is .RateLimited { .. } { break }
                 for p in mut state.projects {
-                    if p.full_name != full { continue }
-                    p.last_failed_epoch = now_epoch
-                    if e is .Missing { .. } { p.times_missing += 1 }
+                    if p.full_name == full { p.note_failure(e is .Missing { .. }, now_epoch) }
                 }
             }
         }

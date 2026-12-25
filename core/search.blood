@@ -159,6 +159,7 @@ priv fn partial_matches(projects: Vec<Project>, s: Search, most: u64) -> Vec<Pro
 }
 
 priv fn passes(p: Project, s: Search) -> bool {
+    if p.is_gone() { return false }
     if s.category is .Some(c) && p.category != c { return false }
     if s.pure_only && p.purity != .PureBlood { return false }
     if !s.license.is_empty() && ascii_lower(p.license) != ascii_lower(s.license) { return false }
@@ -235,6 +236,13 @@ pub fn find_by_word(projects: Vec<Project>, word: str) -> Option<Found> {
 /// Like `find_page`, but never leaves a searcher with nothing over one word too many: when few projects hold every
 /// word, those that hold some follow, and the hint says so. An empty page says why.
 pub fn find_explained(projects: Vec<Project>, s: Search) -> Found {
+    if names_a_project(projects, s.query) {
+        // A pasted address finds its project too.
+        let named = s.clone()
+        named.query = repo_id(s.query)
+        let found = find_page(projects, named)
+        if !found.items.is_empty() { return found }
+    }
     let found = find_page(projects, s)
     if found.total < ENOUGH && !names_a_project(projects, s.query) {
         let full = found.total
@@ -248,9 +256,10 @@ pub fn find_explained(projects: Vec<Project>, s: Search) -> Found {
             }
             if !found.items.is_empty() {
                 found.hint = if full == 0 {
-                    "No project has every word, so these have only some of them, closest first.${word_counts(projects, s.query)}"
+                    let unfiltered = find_page(projects, Search { query: s.query.clone(), limit: 1 }).total
+                    if unfiltered > 0 { "${why_nothing(projects, s)} These have only some of the words." } else { "No project has every word, so these have only some of them, closest first.${word_counts(projects, s.query)}" }
                 } else {
-                    "Only the first ${if full == 1 { "project has" } else { "$full have" }} every word. The rest have some of them."
+                    "Only ${if full == 1 { "the first match has" } else { "matches 1 to $full have" }} every word. The rest have some of them."
                 }
             }
         }

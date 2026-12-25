@@ -125,11 +125,30 @@ test "one word too many still finds the closest projects, and says so" {
     assert found.hint.contains("only some") && found.hint.contains("spaceship: 0.")
     // Full matches stay in front, and a rare word outweighs a common one behind them.
     let mixed = find_explained(shelf(), Search { query: "json client", limit: 15 })
-    assert mixed.items[0].name == "webby" && mixed.hint.contains("first project has every word")
+    assert mixed.items[0].name == "webby" && mixed.hint.contains("first match has every word")
     assert find_explained(shelf(), Search { query: "json terminal" }).items[0].name == "batatui"
     // Filters hold for partial matches too, and one unknown word still finds nothing.
     assert find_explained(shelf(), Search { query: "json spaceship", license: "MIT" }).items.is_empty()
     assert find_explained(shelf(), Search { query: "spaceship" }).items.is_empty()
+}
+
+test "a filter that hides the real matches is named, not covered up by lookalikes" {
+    let all = shelf()
+    for i in 0..all.len() { all[i].stars = if i == 0 { 0 } else { 5 } }
+    // Only quickjson has both words, and it has no stars.
+    let found = find_explained(all, Search { query: "json writer", min_stars: 1, limit: 15 })
+    assert !found.items.is_empty() && found.items[0].name != "quickjson"
+    assert found.hint.contains("Without min_stars 1: 1.") && !found.hint.contains("No project has every word")
+}
+
+test "a pasted address finds its project, and a deleted one is in no list" {
+    assert find_explained(shelf(), Search { query: "https://github.com/cat/batatui" }).items[0].name == "batatui"
+    let all = shelf()
+    all[2].times_missing = 3
+    all[2].stars = 9
+    assert find_projects(all, Search { query: "batatui" }).is_empty()
+    assert beloved_projects(all, 0).is_empty()
+    assert render_project_detail(all[2]).contains("no longer has it")
 }
 
 test "pages cover full and partial matches once each" {

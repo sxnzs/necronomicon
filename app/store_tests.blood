@@ -118,7 +118,7 @@ test "a damaged index file is refused and left alone, and a missing one starts e
     provide { std.sys.MemFs } {
         assert load_state("/necro")?.projects.is_empty()
         std.sys.Fs.make_dir_all("/necro")?
-        for bad in ["", " \n", "[]", "null", "{}", "{\"projects\":\"x\"}", "{\"projects\":[{\"full_na", "{\"schema_version\":99,\"projects\":[]}"] {
+        for bad in ["", " \n", "[]", "null", "{}", "{\"projects\":\"x\"}", "{\"projects\":[1,\"x\"]}", "{\"projects\":[{\"full_na", "{\"schema_version\":99,\"projects\":[]}"] {
             std.sys.Fs.write_atomic("/necro/state.json", std.bytes.of_str(bad).view_of())?
             let got = try load_state("/necro")
             assert got.is_err()

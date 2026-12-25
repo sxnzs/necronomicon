@@ -257,7 +257,7 @@ pub fn Project.belongs(p: Project) -> bool {
 pub fn beloved_projects(projects: Vec<Project>, limit: u64) -> Vec<Project> {
     let out: Vec<Project> = []
     for p in projects {
-        if p.love() > 0 && p.belongs() { out.push(p.clone()) }
+        if p.love() > 0 && p.belongs() && !p.is_gone() { out.push(p.clone()) }
     }
     out.sort_by(|a: Project, b: Project| {
         if a.love() > b.love() { return .Less }

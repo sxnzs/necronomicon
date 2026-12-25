@@ -970,7 +970,7 @@ const OPENAPI_LIVE_PATHS: str = r##"    "/api/v1/search": {
           "search"
         ],
         "summary": "Search projects",
-        "description": "Finds projects by what they do, with several words and filters at once. Every word of `q` must appear in the name, topics, description or category, in any order and any ending. The closest match comes first.",
+        "description": "Finds projects by what they do, with several words and filters at once. The words of `q` may appear in the name, topics, description or category, in any order and any ending. Projects with every word come first; when there are few, projects with some of the words follow and `hint` says so.",
         "parameters": [
           {
             "name": "q",
