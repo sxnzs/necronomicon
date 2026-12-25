@@ -88,7 +88,7 @@ test "keywords match whole words, not fragments of other words" {
     }
 
     let plural = Project.candidate("dev", "thing", "manual", 0)
-    plural.description = "TUIs for Blood"
+    plural.description = "TUIs written in Blood"
     let (c, _) = classify_project(plural)
     assert c == .Gates
 }
@@ -99,4 +99,23 @@ test "sign-in for apps is a library, not an app" {
     p.topics.push("authentication")
     let (got, _) = classify_project(p)
     assert got == .Charms
+}
+
+test "words that say nothing about a project do not pick its chapter" {
+    let cases: Vec<(str, str, Category)> = [
+        ("duel", "A battle royale for one player or hundreds, in the browser", .Relics),
+        ("attention", "Grouped-query attention with a sliding window, in pure Blood", .Charms),
+        ("folding", "Accent-insensitive text folding for the Blood programming language", .Charms),
+        ("mapper", "Experimental chat client written in Blood", .Gates),
+        ("tiles", "Pure Blood map tiles. Moved to https://example.com/http-server-app", .Charms),
+        ("songs", "A music player for Linux", .Gates),
+        ("small", "A small language with effects", .Relics),
+        ("lessons", "Learn the Blood programming language in short lessons", .Tomes),
+    ]
+    for (name, description, want) in cases {
+        let p = Project.candidate("dev", name, "manual", 0)
+        p.description = description.clone()
+        let (got, _) = classify_project(p)
+        assert got == want
+    }
 }

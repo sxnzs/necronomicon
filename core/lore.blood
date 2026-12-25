@@ -103,23 +103,43 @@ priv fn score_keywords(haystack: str, keywords: [str], weight: u64, mut hits: Ve
     total
 }
 
+/// The words of `p` that its chapter is guessed from: its name, description and topics in lowercase,
+/// without web addresses, which would otherwise make an "http" project of everything that has a link.
+fn telling_text(p: Project) -> str {
+    let raw = ascii_lower("${p.name} ${p.description}")
+    for t in p.topics {
+        raw.push(" ")
+        raw.push(ascii_lower(t))
+    }
+    let words = ""
+    for w in raw.split(" ") {
+        if w.contains("://") || w.starts_with("www.") { continue }
+        words.push(w)
+        words.push(" ")
+    }
+    // Said of every kind of project: they name the language, and games and tools alike run in a browser.
+    words = words.replace("blood programming language", "blood").replace("programming language blood", "blood")
+    let says_nothing: [str] = [
+        "in the browser", "in your browser", "in a browser", "any browser", "for browsers",
+        "sliding window", "context window", "another window", "user agent",
+    ]
+    for phrase in says_nothing { words = words.replace(phrase, " ") }
+    words
+}
+
 /// Classifies `p` into one of the six Necronomicon chapters and returns a concise reason.
 pub fn classify_project(p: Project) -> (Category, str) {
     // Awesome lists describe every kind of project, so their keywords would point anywhere.
     if ascii_lower(p.name).starts_with("awesome") {
         return (.Tomes, "awesome list")
     }
-    let hay = ascii_lower("${p.name} ${p.description} ")
-    for t in p.topics {
-        hay.push(ascii_lower(t))
-        hay.push(" ")
-    }
+    let hay = telling_text(p)
 
     let h_daemons: Vec<str> = []
     let s_daemons = score_keywords(hay, [
         "agent", "mcp", "daemon", "server", "bot", "llm", "ai", "db", "database",
         "sqlite", "postgres", "redis", "queue", "worker", "scheduler", "orchestrator",
-        "service", "assistant", "opencode", "bloodborne", "computer-use",
+        "service", "assistant", "opencode", "computer-use", "harness", "self-hosted", "backend", "gateway",
     ], 3, mut h_daemons)
     s_daemons += score_keywords(hay, ["mcp server"], 6, mut h_daemons)
 
@@ -130,6 +150,7 @@ pub fn classify_project(p: Project) -> (Category, str) {
         "build", "deploy", "sync", "tracker", "migrator", "command line", "git", "disk", "monitor",
         "scanner", "package manager", "cleanup",
     ], 3, mut h_spells)
+    s_spells += score_keywords(hay, ["command", "convert", "coreutils", "rewrite of"], 2, mut h_spells)
 
     // What a project says it is outweighs what it is about: a "terminal UI library" is a library.
     let h_charms: Vec<str> = []
@@ -139,9 +160,11 @@ pub fn classify_project(p: Project) -> (Category, str) {
     // A package that builds no program is there to be used by others.
     let only_package = !p.package_name.is_empty() && !p.package_runs
     if only_package { s_charms += 2; h_charms.push("package without a program") }
-    s_charms += score_keywords(hay, ["for blood", "for the blood", "caps: []"], 2, mut h_charms)
+    s_charms += score_keywords(hay, ["caps: []", "pure blood", "pure-blood"], 2, mut h_charms)
+    // Often the only sign of a library: "Accounts and sign-in for Blood apps".
+    s_charms += score_keywords(hay, ["for blood", "for the blood"], 3, mut h_charms)
     s_charms += score_keywords(hay, [
-        "lib", "client for", "parse", "parser", "codec", "crypto", "tls", "auth", "authentication", "sign-in", "oauth", "jwt", "hash", "bind", "binding",
+        "lib", "client for", "api client", "parse", "codec", "tokenizer", "encoder", "decoder", "primitives", "orm", "crypto", "tls", "auth", "authentication", "sign-in", "oauth", "jwt", "hash", "hashing", "compression", "bind",
         "math", "regex", "fuzzy", "validator",
     ], 3, mut h_charms)
     // Formats and testing come up in every kind of project, so they decide nothing.
@@ -152,25 +175,31 @@ pub fn classify_project(p: Project) -> (Category, str) {
         "grpc", "quic", "websocket", "net", "network", "proxy", "router", "web",
         "browser", "editor", "ide", "lsp", "protocol", "ssh", "irc", "discord",
         "chat", "window", "app", "desktop", "menu bar", "viewer", "launcher", "keyboard", "dictation",
+        "file manager", "file explorer", "player", "recorder", "compositor", "clipboard", "spreadsheet", "spotlight",
     ], 3, mut h_gates)
     // Naming a platform hints at an app, but command-line tools name theirs too.
-    s_gates += score_keywords(hay, ["macos"], 1, mut h_gates)
+    s_gates += score_keywords(hay, ["macos", "hyprland", "omarchy"], 1, mut h_gates)
 
     let h_relics: Vec<str> = []
+    // A game stays one wherever it runs, so this outweighs a mention of a browser or a window.
     let s_relics = score_keywords(hay, [
-        "compiler", "vm", "interpreter", "programming language", "bytecode", "transpiler", "wasm", "llvm", "jit",
-        "os", "kernel", "driver", "embedded", "gpu", "shader", "wgsl", "3d",
-        "render", "engine", "audio", "synth", "game", "emulator", "simulator",
+        "game", "shooter", "platformer", "roguelike", "rpg", "fps", "arcade", "minesweeper", "battle royale", "playable", "doom",
+    ], 6, mut h_relics)
+    if s_relics > 6 { s_relics = 6 }
+    s_relics += score_keywords(hay, [
+        "compiler", "vm", "interpreter", "programming language", "language with", "bytecode", "transpiler", "wasm", "llvm", "jit",
+        "os", "operating system", "kernel", "driver", "embedded", "gpu", "shader", "wgsl", "3d", "webgl", "webxr", "vr",
+        "render", "engine", "audio", "synth", "emulator", "simulator", "puzzle",
         "cad", "voxel", "physics", "minecraft", "mod", "opengl", "typeface",
     ], 3, mut h_relics)
 
     let h_tomes: Vec<str> = []
     let s_tomes = score_keywords(hay, [
-        "awesome", "book", "guide", "docs", "tutorial", "example", "examples",
-        "demo", "template", "starter", "benchmark", "bench", "experiment",
-        "experiments", "research", "spec", "rfc", "notes", "learn", "course",
-        "snippet", "snippets", "blog",
+        "awesome", "book", "guide", "docs", "tutorial", "example", "demo", "starter", "research", "spec", "rfc",
+        "learn", "course", "lessons", "exercises", "blog",
     ], 3, mut h_tomes)
+    // An experimental client is a client first, and a tool that names its benchmark is a tool.
+    s_tomes += score_keywords(hay, ["experiment", "bench", "template", "snippet", "notes"], 2, mut h_tomes)
 
     let best_cat: Category = .Tomes
     let best_score = 0u64
