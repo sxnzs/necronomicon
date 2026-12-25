@@ -234,6 +234,58 @@ pub fn find_by_word(projects: Vec<Project>, word: str) -> Option<Found> {
     if found.items.is_empty() { .None } else { .Some(found) }
 }
 
+priv fn only_letters(w: str) -> bool {
+    for i in 0..w.len() { if w.byte(i) < 'a' || w.byte(i) > 'z' { return false } }
+    true
+}
+
+/// True when `a` and `b` differ by one letter added, dropped or changed, or by two neighbours swapped.
+priv fn is_one_slip(a: str, b: str) -> bool {
+    let slips = typing_distance(a, b)
+    if slips == 1 { return true }
+    if slips != 2 || a.len() != b.len() { return false }
+    let at = 0u64
+    while a.byte(at) == b.byte(at) { at += 1 }
+    at + 1 < a.len() && a.byte(at) == b.byte(at + 1) && a.byte(at + 1) == b.byte(at) && a[at + 2..a.len()] == b[at + 2..b.len()]
+}
+
+/// The word most projects use that is one typing slip from `word`. Short words and those with digits are left
+/// alone: `sha3` is not a slip for `sha2`.
+priv fn meant_word(projects: Vec<Project>, word: str) -> Option<str> {
+    if word.len() < 5 || !only_letters(word) { return .None }
+    let near: Vec<(str, u64)> = []
+    for p in projects {
+        if p.is_gone() { continue }
+        for w in words_of("${p.name} ${p.description} ${std.text.join(p.topics, " ")}") {
+            if w.len() + 1 < word.len() || w.len() > word.len() + 1 || w.byte(0) != word.byte(0) || !only_letters(w) { continue }
+            let known = false
+            for i in 0..near.len() { if near[i].0 == w { near[i].1 += 1; known = true } }
+            if !known && is_one_slip(word, w) { near.push((w.clone(), 1)) }
+        }
+    }
+    let best: Option<str> = .None
+    let most = 0u64
+    for (w, n) in near { if n > most { most = n; best = .Some(w.clone()) } }
+    best
+}
+
+/// The query with its mistyped words put right, or `None` when no word needs it.
+priv fn meant_query(projects: Vec<Project>, query: str) -> Option<str> {
+    let out: Vec<str> = []
+    let changed = false
+    for w in query_words(query) {
+        if find_page(projects, Search { query: w.clone(), limit: 1 }).total == 0 {
+            if meant_word(projects, w) is .Some(m) {
+                out.push(m)
+                changed = true
+                continue
+            }
+        }
+        out.push(w.clone())
+    }
+    if changed { .Some(std.text.join(out, " ")) } else { .None }
+}
+
 /// Like `find_page`, but never leaves a searcher with nothing over one word too many: when few projects hold every
 /// word, those that hold some follow, and the hint says so. An empty page says why.
 pub fn find_explained(projects: Vec<Project>, s: Search) -> Found {
@@ -243,6 +295,15 @@ pub fn find_explained(projects: Vec<Project>, s: Search) -> Found {
         named.query = repo_id(s.query)
         let found = find_page(projects, named)
         if !found.items.is_empty() { return found }
+    }
+    if meant_query(projects, s.query) is .Some(meant) {
+        let right = s.clone()
+        right.query = meant.clone()
+        // No word of `meant` is unknown and near another, so this goes one level deep.
+        let found = find_explained(projects, right)
+        let said = "No project says ${quoted(s.query)}, so this is for ${quoted(meant)}."
+        found.hint = if found.hint.is_empty() { said } else { "$said ${found.hint}" }
+        return found
     }
     let found = find_page(projects, s)
     if found.total < ENOUGH && !names_a_project(projects, s.query) {

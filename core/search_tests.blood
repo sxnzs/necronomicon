@@ -175,3 +175,17 @@ test "the skill does not hide libraries behind a guessed category" {
     assert !skill.contains("\"category\": \"charms\"")
     for t in agent_tools() { assert !t.description.contains("Set category to") }
 }
+
+test "a mistyped word finds what was meant, and the answer says so" {
+    for typed in ["termnal", "terminla", "terminall", "tarminal"] {
+        let found = find_explained(shelf(), Search { query: typed.clone(), limit: 15 })
+        assert found.items[0].name == "batatui"
+        assert found.hint.contains("No project says \"$typed\"") && found.hint.contains("\"terminal\"")
+    }
+    // One wrong word among good ones, filters kept, and an unknown word left as it is.
+    let mixed = find_explained(shelf(), Search { query: "termnal spaceship", limit: 15 })
+    assert mixed.items[0].name == "batatui" && mixed.hint.contains("\"terminal spaceship\"") && mixed.hint.contains("spaceship: 0.")
+    assert find_explained(shelf(), Search { query: "termnal", license: "Nope" }).items.is_empty()
+    assert find_explained(shelf(), Search { query: "jsno" }).items.is_empty()
+    assert !find_explained(shelf(), Search { query: "terminal" }).hint.contains("No project says")
+}
