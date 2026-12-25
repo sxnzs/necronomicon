@@ -84,6 +84,8 @@ priv fn contains_tailnet_host(text: str) -> bool {
     false
 }
 
+/// False for the files that carry other people's project names and descriptions. Their words may name any
+/// path, host or token, and must not stop the site from being published.
 priv fn is_first_party(rel_path: str) -> bool {
     rel_path != "index.html" && rel_path != "GRIMOIRE.md" && rel_path != "grimoire.json"
 }
@@ -96,13 +98,13 @@ priv fn find_hygiene_issue(rel_path: str, text: str) -> Option<str> {
         if text.contains("file:///") {
             return .Some("file:/// URL")
         }
-    }
-    if contains_tailnet_host(text) {
-        return .Some("tailnet host")
-    }
-    for marker in CREDENTIAL_MARKERS {
-        if text.contains(marker) {
-            return .Some("credential marker ($marker)")
+        if contains_tailnet_host(text) {
+            return .Some("tailnet host")
+        }
+        for marker in CREDENTIAL_MARKERS {
+            if text.contains(marker) {
+                return .Some("credential marker ($marker)")
+            }
         }
     }
     if rel_path.ends_with(".js") {

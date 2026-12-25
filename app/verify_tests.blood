@@ -79,3 +79,13 @@ test "verify_site rejects private discord text in grimoire.json" {
         assert verify_error("/site").contains("Discord text")
     }
 }
+
+test "verify_site lets a project's own words name hosts and tokens" {
+    provide { std.sys.MemFs } {
+        let state = sample_exported_state()
+        state.projects[0].description = "Finds leaked ghp_ and GITHUB_TOKEN= values"
+        state.projects[0].homepage = "https://demo.example.ts.net"
+        export_site("/site", state)?
+        assert verify_error("/site") == ""
+    }
+}
