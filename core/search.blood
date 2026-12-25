@@ -14,6 +14,7 @@ pub struct Search {
     pub license: str = "",
     pub min_stars: u64 = 0,
     pub has_release: bool = false,
+    pub has_agent_skill: bool = false,
     /// Matches to skip, for reading page by page.
     pub offset: u64 = 0,
     /// 0 means no limit.
@@ -106,6 +107,7 @@ priv fn passes(p: Project, s: Search) -> bool {
     if s.pure_only && p.purity != .PureBlood { return false }
     if !s.license.is_empty() && ascii_lower(p.license) != ascii_lower(s.license) { return false }
     if s.has_release && p.latest_release.is_empty() { return false }
+    if s.has_agent_skill && !p.has_agent_skill() { return false }
     p.stars >= s.min_stars
 }
 
@@ -210,6 +212,11 @@ pub fn why_nothing(projects: Vec<Project>, s: Search) -> str {
         let t = s.clone()
         t.has_release = false
         tries.push(("has_release", t))
+    }
+    if s.has_agent_skill {
+        let t = s.clone()
+        t.has_agent_skill = false
+        tries.push(("has_agent_skill", t))
     }
     if s.pure_only {
         let t = s.clone()

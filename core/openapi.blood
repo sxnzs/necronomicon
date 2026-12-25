@@ -288,6 +288,7 @@ __LIVE__    "/api/v1/adoption.json": {
           "blood_ratio",
           "blood_level",
           "archived",
+          "has_agent_skill",
           "pushed_at"
         ],
         "properties": {
@@ -393,6 +394,10 @@ __LIVE__    "/api/v1/adoption.json": {
             "type": "boolean",
             "description": "True when the owner has made it read-only. Avoid depending on it."
           },
+          "has_agent_skill": {
+            "type": "boolean",
+            "description": "True when the repository ships at least one `SKILL.md` agent skill file. Third-party skills are unreviewed: read them before using."
+          },
           "pushed_at": {
             "type": [
               "string",
@@ -430,6 +435,8 @@ __LIVE__    "/api/v1/adoption.json": {
               "has_package_blood",
               "has_workspace_blood",
               "tree_truncated",
+              "agent_skills",
+              "agent_skill_url",
               "created_at",
               "last_synced_epoch",
               "score",
@@ -547,6 +554,21 @@ __LIVE__    "/api/v1/adoption.json": {
               "tree_truncated": {
                 "type": "boolean",
                 "description": "True when GitHub cut the file list short, so the Blood counts are too low."
+              },
+              "agent_skills": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Repository-relative paths to `SKILL.md` files on the default branch. Third-party skills are unreviewed: read them before using."
+              },
+              "agent_skill_url": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "GitHub address of the primary `SKILL.md` file, or null when the repository ships none. Unreviewed third-party file.",
+                "format": "uri"
               },
               "created_at": {
                 "type": [
@@ -995,6 +1017,15 @@ const OPENAPI_LIVE_PATHS: str = r##"    "/api/v1/search": {
             "name": "has_release",
             "in": "query",
             "description": "Only projects that have published a release.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "has_agent_skill",
+            "in": "query",
+            "description": "Only projects that ship an agent skill (`SKILL.md`). Third-party skills are unreviewed.",
             "schema": {
               "type": "boolean",
               "default": false

@@ -109,6 +109,8 @@ pub struct Project {
     pub package_runs: bool = false,
     pub has_workspace_blood: bool = false,
     pub tree_truncated: bool = false,
+    /// Repo-relative paths to `SKILL.md` files found in the default branch tree (unreviewed third-party files).
+    pub agent_skills: Vec<str> = [],
     pub regular_bytes: u64 = 0,
     pub languages: Vec<LangBytes> = [],
     pub blood_ratio: f64 = 0.0,
@@ -180,6 +182,29 @@ pub struct HistoryEntry {
 /// Canonical lowercase key for `Project`.
 pub fn Project.key(p: Project) -> str {
     ascii_lower(p.full_name)
+}
+
+/// True when the project ships at least one `SKILL.md` agent skill file.
+pub fn Project.has_agent_skill(p: Project) -> bool {
+    !p.agent_skills.is_empty()
+}
+
+/// True when `path` is a non-empty slash-separated path of safe segments (no `.`, `..`, or unsafe chars).
+pub fn is_safe_skill_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.ends_with("/") { return false }
+    for part in std.text.split(path, "/") {
+        if !is_safe_segment(part) { return false }
+    }
+    true
+}
+
+/// GitHub blob URL for the project's primary `SKILL.md`, or empty when none is available or safe.
+pub fn agent_skill_url(p: Project) -> str {
+    if p.agent_skills.is_empty() { return "" }
+    if !is_safe_segment(p.owner) || !is_safe_segment(p.name) || !is_safe_ref(p.default_branch) { return "" }
+    let first = p.agent_skills[0]
+    if !is_safe_skill_path(first) { return "" }
+    "https://github.com/${p.full_name}/blob/${p.default_branch}/$first"
 }
 
 /// Creates a minimal candidate `Project` for an `owner/repo` pair.
@@ -487,6 +512,10 @@ pub fn write_project_json(mut w: std.json.Writer, p: Project) {
     w.field_bool("package_runs", p.package_runs)
     w.field_bool("has_workspace_blood", p.has_workspace_blood)
     w.field_bool("tree_truncated", p.tree_truncated)
+    w.key("agent_skills")
+    w.begin_array()
+    for sk in p.agent_skills { w.str(sk) }
+    w.end_array()
     w.field_u64("regular_bytes", p.regular_bytes)
     w.key("languages")
     w.begin_array()
@@ -591,6 +620,7 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
         package_runs: json_bool(v, "package_runs", false),
         has_workspace_blood: json_bool(v, "has_workspace_blood", false),
         tree_truncated: json_bool(v, "tree_truncated", false),
+        agent_skills: json_str_vec(v, "agent_skills"),
         regular_bytes: json_u64(v, "regular_bytes", 0),
         languages,
         blood_ratio: json_f64(v, "blood_ratio", 0.0),

@@ -106,3 +106,13 @@ test "an empty search names the filter or word at fault" {
     let by_word = why_nothing(shelf(), Search { query: "json spaceship" })
     assert by_word.contains("json: 3.") && by_word.contains("spaceship: 0.")
 }
+
+test "has_agent_skill filters projects and explains empty results" {
+    let all = shelf()
+    all[0].agent_skills = ["SKILL.md"]
+    let found = find_projects(all, Search { query: "json", has_agent_skill: true })
+    assert found.len() == 1
+    assert found[0].name == "quickjson"
+    let hint = why_nothing(all, Search { query: "batatui", has_agent_skill: true })
+    assert hint.contains("Without has_agent_skill: 1.")
+}

@@ -290,3 +290,12 @@ test "the batch query finds a README in any case and counts pull requests as ope
         assert snap.open_issues == 5
     }
 }
+
+test "scan_tree_json finds SKILL.md files and skips cache, vendor, test fixtures and unsafe paths" {
+    let body = r#"{"sha":"0123456789abcdef0123456789abcdef01234567","truncated":false,"tree":[{"path":"skills/alpha/SKILL.md","type":"blob","size":100},{"path":"SKILL.md","type":"blob","size":200},{"path":".agents/skills/beta/SKILL.md","type":"blob","size":150},{"path":"vendor/dep/SKILL.md","type":"blob","size":50},{"path":"third_party/x/SKILL.md","type":"blob","size":50},{"path":".blood/pkgs/SKILL.md","type":"blob","size":50},{"path":"node_modules/x/SKILL.md","type":"blob","size":50},{"path":"tests/fixtures/SKILL.md","type":"blob","size":50},{"path":"testdata/SKILL.md","type":"blob","size":50},{"path":"../evil/SKILL.md","type":"blob","size":50},{"path":"bad space/SKILL.md","type":"blob","size":50},{"path":"README.md","type":"blob","size":100}]}"#
+    let scan = scan_tree_json(body)
+    assert scan.agent_skills.len() == 3
+    assert scan.agent_skills[0] == "SKILL.md"
+    assert scan.agent_skills[1] == "skills/alpha/SKILL.md"
+    assert scan.agent_skills[2] == ".agents/skills/beta/SKILL.md"
+}

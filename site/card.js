@@ -49,7 +49,7 @@ export function createCard(shelves, find, matched) {
     const frame = make("div", "cover", book.tile.querySelector(".specimen").cloneNode(true));
     const about = make("p", "about");
     for (const [piece, hit] of highlight(book.about, matched())) about.append(hit ? make("mark", "", piece) : piece);
-    const facts = [book.stars ? `${book.stars.toLocaleString("en")} ${book.stars === 1 ? "star" : "stars"}` : "", book.pushed ? `updated ${book.pushed.slice(0, 10)}` : ""].filter(Boolean).join(", ");
+    const facts = [book.stars ? `${book.stars.toLocaleString("en")} ${book.stars === 1 ? "star" : "stars"}` : "", book.pushed ? `updated ${book.pushed.slice(0, 10)}` : "", book.skill ? "agent skill (unreviewed)" : ""].filter(Boolean).join(", ");
     card.replaceChildren(frame, make("h3", "", book.name), make("p", "quiet", `by ${book.owner}`));
     if (book.about) card.append(about);
     if (facts) card.append(make("p", "love", facts));

@@ -131,7 +131,7 @@ fn push_ribbon(mut out: str, slug: str, title: str, count: u64) {
 /// reveals them, since they do nothing without it.
 fn push_finder(mut out: str, state: GrimoireState) {
     out.push("<div class=\"finder\" role=\"search\" hidden>\n<div class=\"beam\">\n<div class=\"slot\"><label class=\"unseen\" for=\"q\">Search by name or description</label><input id=\"q\" type=\"search\" placeholder=\"Search the library\" aria-keyshortcuts=\"/\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" enterkeyhint=\"search\"><b class=\"unseen\" id=\"found\" role=\"status\">${plural(state.projects.len(), "project", "projects")}</b><button class=\"clear\" type=\"button\" hidden>Clear</button><kbd aria-hidden=\"true\">/</kbd></div>\n")
-    out.push("<div class=\"picks\"><select id=\"scope\" aria-label=\"Search in\"><option value=\"all\">Name and description</option><option value=\"name\">Name only</option><option value=\"about\">Description only</option></select><select id=\"order\" aria-label=\"Order\"><option value=\"best\">Best first</option><option value=\"love\">Most loved</option><option value=\"new\">Last updated</option></select><label class=\"mostly\"><input id=\"mostly-blood\" type=\"checkbox\"><span>Mostly Blood</span></label></div>\n<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
+    out.push("<div class=\"picks\"><select id=\"scope\" aria-label=\"Search in\"><option value=\"all\">Name and description</option><option value=\"name\">Name only</option><option value=\"about\">Description only</option></select><select id=\"order\" aria-label=\"Order\"><option value=\"best\">Best first</option><option value=\"love\">Most loved</option><option value=\"new\">Last updated</option></select><label class=\"mostly\"><input id=\"mostly-blood\" type=\"checkbox\"><span>Mostly Blood</span></label><label class=\"mostly\"><input id=\"has-skill\" type=\"checkbox\"><span>Agent skill</span></label></div>\n<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
     push_view(mut out, "library", "Library")
     push_view(mut out, "chapters", "Chapters")
     push_view(mut out, "list", "List")
@@ -173,7 +173,9 @@ fn push_tile(mut out: str, p: Project) {
     if p.vendored_blood_files > 0 { facts.push("${p.vendored_blood_files} vendored") }
     // Rounded down, so 49.8% does not pass for the half that Mostly Blood asks for.
     let blood_pct = if p.purity == .Unmeasured { "-1" } else { format_fixed(std.f64.floor(p.blood_ratio * 100.0), 0) }
-    out.push("<li class=\"tile ${p.category.slug()}\" data-name=\"${html_escape(p.full_name)}\" data-chapter=\"${p.category.slug()}\" data-love=\"${p.love()}\" data-stars=\"${p.stars}\" data-pushed=\"${html_escape(p.pushed_at)}\" data-blood=\"$blood_pct\" data-style=\"${html_escape("${join_tags(p.visuals.look)} ${join_tags(p.visuals.motion)} ${join_tags(p.topics)}")}\"")
+    let skill_url = agent_skill_url(p)
+    let has_skill = if !skill_url.is_empty() { "1" } else { "0" }
+    out.push("<li class=\"tile ${p.category.slug()}\" data-name=\"${html_escape(p.full_name)}\" data-chapter=\"${p.category.slug()}\" data-love=\"${p.love()}\" data-stars=\"${p.stars}\" data-pushed=\"${html_escape(p.pushed_at)}\" data-blood=\"$blood_pct\" data-skill=\"$has_skill\" data-style=\"${html_escape("${join_tags(p.visuals.look)} ${join_tags(p.visuals.motion)} ${join_tags(p.topics)}")}\"")
     // The tile shows a shortened description. The search reads all of it.
     if p.description.len() > TILE_SUMMARY { out.push(" data-about=\"${html_escape(clean_summary(p.description, 2_000))}\"") }
     out.push(">")
@@ -181,7 +183,15 @@ fn push_tile(mut out: str, p: Project) {
     push_picture(mut out, p)
     out.push("<b>${html_escape(p.name)}</b></a><span class=\"quiet\">${html_escape(p.owner)}</span>")
     if !p.description.is_empty() { out.push("<p>${html_escape(clean_summary(p.description, TILE_SUMMARY))}</p>") }
-    if !facts.is_empty() { out.push("<p class=\"love\">${join_tags(facts)}</p>") }
+    if !facts.is_empty() || !skill_url.is_empty() {
+        out.push("<p class=\"love\">")
+        if !facts.is_empty() { out.push(join_tags(facts)) }
+        if !skill_url.is_empty() {
+            if !facts.is_empty() { out.push(" · ") }
+            out.push("<a class=\"skill-link\" href=\"${html_escape(skill_url)}\" title=\"Unreviewed third-party agent skill — read before using\">Agent skill (unreviewed)</a>")
+        }
+        out.push("</p>")
+    }
     out.push("</li>\n")
 }
 
@@ -251,7 +261,7 @@ fn push_footer(mut out: str) {
     push_way(mut out, "$REPO_URL/blob/main/CONTRIBUTING.md", "Help build it", "Read how to contribute")
     push_way(mut out, REPO_URL, "Source code", "See it on GitHub")
     out.push("</ul>\n<p class=\"fine\">Chapters are chosen by reading each project's own words, so a few books stand on the wrong shelf. Names, pictures and descriptions belong to their authors. Agents can start at <a href=\"llms.txt\">llms.txt</a>.</p>\n")
-    out.push("<details class=\"methodology\"><summary>How projects are counted</summary><p>Projects are discovered from GitHub (<code>topic:blood-lang</code>, <code>filename:package.blood</code>, and <code>seeds.txt</code>) and the Blood Discord showcase. Blood share sums regular <code>.blood</code> bytes in each default branch's Git tree against GitHub's language counts, skipping caches (<code>.blood/</code>, <code>node_modules/</code>, <code>target/</code>, <code>.git/</code>) and excluding <code>vendor/</code> and <code>third_party/</code> files from <code>blood_bytes</code>. Mostly Blood shows projects with at least 50% Blood bytes.</p></details>\n</div>\n</footer>\n")
+    out.push("<details class=\"methodology\"><summary>How projects are counted</summary><p>Projects are discovered from GitHub (<code>topic:blood-lang</code>, <code>filename:package.blood</code>, and <code>seeds.txt</code>) and the Blood Discord showcase. Blood share sums regular <code>.blood</code> bytes in each default branch's Git tree against GitHub's language counts, skipping caches (<code>.blood/</code>, <code>node_modules/</code>, <code>target/</code>, <code>.git/</code>) and excluding <code>vendor/</code> and <code>third_party/</code> files from <code>blood_bytes</code>. Mostly Blood shows projects with at least 50% Blood bytes. Agent skill shows projects that ship a <code>SKILL.md</code> file on their default branch; third-party skills are unreviewed.</p></details>\n</div>\n</footer>\n")
 }
 
 /// Renders the complete `index.html` for the public website.

@@ -231,10 +231,12 @@ pub struct TreeScan {
     pub sha256_repo: bool = false,
     pub tree_sha: str = "",
     pub media_paths: Vec<str> = [],
+    pub agent_skills: Vec<str> = [],
 }
 
 /// Raise this when what a scan counts or reads changes, so that every project is scanned again.
-const SCAN_RULES: u64 = 1
+const SCAN_RULES: u64 = 2
+const MAX_AGENT_SKILLS: u64 = 20
 
 priv fn has_dir_segment(path: str, name: str) -> bool {
     path.starts_with("$name/") || path.contains("/$name/")
@@ -247,6 +249,19 @@ priv fn is_cache_path(path: str) -> bool {
 
 priv fn is_vendor_path(path: str) -> bool {
     has_dir_segment(path, "vendor") || has_dir_segment(path, "third_party")
+}
+
+priv fn is_test_fixture_path(path: str) -> bool {
+    has_dir_segment(path, "tests") || has_dir_segment(path, "test")
+        || has_dir_segment(path, "testdata") || has_dir_segment(path, "fixtures")
+}
+
+priv fn path_depth(path: str) -> u64 {
+    let n = 0u64
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { n += 1 }
+    }
+    n
 }
 
 /// Scans a GitHub `/git/trees/...` JSON body, skipping cache directories and separating vendored `.blood` files.
@@ -284,6 +299,22 @@ pub fn scan_tree_json(tbody: str) -> TreeScan {
         if path == "workspace.blood" || path.ends_with("/workspace.blood") {
             scan.has_ws = true
         }
+        if (path == "SKILL.md" || path.ends_with("/SKILL.md"))
+            && !is_test_fixture_path(path)
+            && core.is_safe_skill_path(path)
+        {
+            core.add_unique_str(mut scan.agent_skills, path)
+        }
+    }
+    scan.agent_skills.sort_by(|a: str, b: str| {
+        let da = path_depth(a)
+        let db = path_depth(b)
+        if da < db { return .Less }
+        if da > db { return .Greater }
+        std.text.cmp(a, b)
+    })
+    if scan.agent_skills.len() > MAX_AGENT_SKILLS {
+        scan.agent_skills = scan.agent_skills.slice(0, MAX_AGENT_SKILLS)
     }
     scan
 }
@@ -521,6 +552,7 @@ priv fn finish_project(
     package_runs: bool,
     has_ws: bool,
     truncated: bool,
+    agent_skills: Vec<str>,
     visuals: core.Visuals,
     now_epoch: i64,
 ) -> core.Project {
@@ -580,6 +612,7 @@ priv fn finish_project(
         package_runs,
         has_workspace_blood: has_ws,
         tree_truncated: truncated,
+        agent_skills: agent_skills.clone(),
         regular_bytes: snap.regular_bytes,
         languages: snap.languages,
         discord_mentions: mentions,
@@ -617,7 +650,7 @@ pub fn enrich_repo_from_snapshot(
             move snap, existing, old.blood_files, old.blood_bytes, old.vendored_blood_files,
             old.skipped_cache_files, old.tree_sha, old.has_package_blood,
             old.package_name, old.package_ref, old.package_runs,
-            old.has_workspace_blood, old.tree_truncated, old.visuals, now_epoch,
+            old.has_workspace_blood, old.tree_truncated, old.agent_skills, old.visuals, now_epoch,
         )
     }
     let tree_ref = if !snap.tree_sha.is_empty() { snap.tree_sha.clone() } else { snap.default_branch.clone() }
@@ -630,7 +663,7 @@ pub fn enrich_repo_from_snapshot(
             move snap, existing, old.blood_files, old.blood_bytes, old.vendored_blood_files,
             old.skipped_cache_files, "", old.has_package_blood,
             old.package_name, old.package_ref, old.package_runs,
-            old.has_workspace_blood, old.tree_truncated, old.visuals, now_epoch,
+            old.has_workspace_blood, old.tree_truncated, old.agent_skills, old.visuals, now_epoch,
         )
     }
     let tree_sha = if unread || snap.tree_sha.is_empty() { scan.tree_sha.clone() } else { snap.tree_sha.clone() }
@@ -643,7 +676,7 @@ pub fn enrich_repo_from_snapshot(
     finish_project(
         move snap, existing, scan.blood_files, scan.blood_bytes, scan.vendored_blood_files,
         scan.skipped_cache_files, tree_sha, scan.has_pkg, manifest.name, package_ref,
-        manifest.runs, scan.has_ws, scan.truncated, visuals, now_epoch,
+        manifest.runs, scan.has_ws, scan.truncated, scan.agent_skills, visuals, now_epoch,
     )
 }
 
@@ -733,7 +766,7 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
     finish_project(
         move snap, existing, scan.blood_files, scan.blood_bytes, scan.vendored_blood_files,
         scan.skipped_cache_files, scan.tree_sha, scan.has_pkg, manifest.name, package_ref,
-        manifest.runs, scan.has_ws, scan.truncated, visuals, now_epoch,
+        manifest.runs, scan.has_ws, scan.truncated, scan.agent_skills, visuals, now_epoch,
     )
 }
 

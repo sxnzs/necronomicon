@@ -97,3 +97,47 @@ test "a project just under half Blood is not marked as half" {
     rank_projects(mut state.projects, 1)
     assert render_site_html(state).contains("data-blood=\"50\"")
 }
+
+test "agent skill filter, unreviewed link, detail and SKILL.md warnings render cleanly" {
+    let p = Project.candidate("orhun", "batatui", "manual", 1)
+    p.last_synced_epoch = 1
+    p.stars = 10
+    p.description = "TUI framework"
+    p.default_branch = "main"
+    p.blood_bytes = 900
+    p.agent_skills = ["skills/tui/SKILL.md"]
+    let state = GrimoireState { last_sync_epoch: 1 }
+    state.projects.push(p)
+    let p2 = Project.candidate("ann", "plain", "manual", 1)
+    p2.last_synced_epoch = 1
+    p2.description = "No skill here"
+    p2.blood_bytes = 900
+    state.projects.push(p2)
+    rank_projects(mut state.projects, 1)
+
+    assert agent_skill_url(state.projects[0]) == "https://github.com/orhun/batatui/blob/main/skills/tui/SKILL.md"
+    assert agent_skill_url(state.projects[1]).is_empty()
+
+    let html = render_site_html(state)
+    assert html.contains("id=\"has-skill\"")
+    assert html.contains("<span>Agent skill</span>")
+    assert html.contains("data-skill=\"1\"")
+    assert html.contains("data-skill=\"0\"")
+    assert html.contains("href=\"https://github.com/orhun/batatui/blob/main/skills/tui/SKILL.md\"")
+    assert html.contains("Agent skill (unreviewed)</a>")
+
+    let detail = render_project_detail(state.projects[0])
+    assert detail.contains("Skill:     https://github.com/orhun/batatui/blob/main/skills/tui/SKILL.md (unreviewed")
+
+    let cmp = render_comparison(state.projects)
+    assert cmp.contains("| Agent skill |")
+    assert cmp.contains("unreviewed (skills/tui/SKILL.md)")
+
+    let skill_md = render_agent_skill_md()
+    assert skill_md.contains("has_agent_skill")
+    assert skill_md.contains("unreviewed")
+
+    let decoded = decode_state_json(encode_state_json(state))?
+    assert decoded.projects[0].agent_skills == ["skills/tui/SKILL.md"]
+    assert decoded.projects[1].agent_skills.is_empty()
+}
