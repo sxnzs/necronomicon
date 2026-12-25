@@ -33,7 +33,7 @@ pub fn merge_candidate(
 ) -> bool {
     let key = core.ascii_lower("$owner/$name")
     for p in mut projects {
-        if p.key() == key {
+        if p.answers_to(key) {
             core.add_unique_str(mut p.sources, source)
             if mention is .Some(dm) {
                 let dup = false
@@ -124,7 +124,9 @@ pub fn sync_grimoire(
                 for (full, src) in found {
                     // Cap new entries per pass, so each sync adds the next batch of the ecosystem.
                     let at_cap = opts.max_repos > 0 && report.discovered_repos >= opts.max_repos
-                    if at_cap && core.find_project(state.projects, full).is_none() { continue }
+                    let known = false
+                    for p in state.projects { if p.answers_to(core.ascii_lower(full)) { known = true } }
+                    if at_cap && !known { continue }
                     if split_owner_repo(full) is .Some((owner, name)) {
                         if merge_candidate(mut state.projects, owner, name, src, .None, now_epoch) {
                             report.discovered_repos += 1
@@ -136,12 +138,12 @@ pub fn sync_grimoire(
         }
     }
 
-    // 3. Prioritize never-synced or stalest projects for enrichment
+    // 3. Prioritize the projects that have waited longest for a turn, so one that keeps failing cannot hold up the rest
     let order: Vec<u64> = []
     for i in 0..state.projects.len() { order.push(i) }
     order.sort_by(|a: u64, b: u64| {
-        let ta = state.projects[a].last_synced_epoch
-        let tb = state.projects[b].last_synced_epoch
+        let ta = state.projects[a].last_turn_epoch()
+        let tb = state.projects[b].last_turn_epoch()
         if ta < tb { return .Less }
         if ta > tb { return .Greater }
         .Equal
@@ -176,9 +178,17 @@ pub fn sync_grimoire(
             .Err(e) => {
                 report.skipped_errors.push("$full: ${e.describe()}")
                 if e is .RateLimited { .. } { break }
+                for p in mut state.projects {
+                    if p.full_name != full { continue }
+                    p.last_failed_epoch = now_epoch
+                    if e is .Missing { .. } { p.times_missing += 1 }
+                }
             }
         }
     }
+
+    // A rename leaves the old name's entry beside the new one.
+    state.projects = core.merge_same_projects(std.mem.take(mut state.projects))
 
     // 4. Rank all tracked projects
     core.rank_projects(mut state.projects, now_epoch)

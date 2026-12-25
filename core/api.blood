@@ -23,7 +23,7 @@ pub fn public_state(state: GrimoireState) -> GrimoireState {
     let out = state.clone()
     let known: Vec<Project> = []
     for p in state.projects {
-        if p.last_synced_epoch > 0 && p.belongs() { known.push(p.clone()) }
+        if p.last_synced_epoch > 0 && !p.is_gone() && p.belongs() { known.push(p.clone()) }
     }
     out.projects = move known
     for p in mut out.projects {

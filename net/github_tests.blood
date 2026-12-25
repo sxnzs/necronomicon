@@ -386,3 +386,65 @@ test "a package with its own license is not taken for a copied project" {
     assert scan.copied_folders == ["llama"]
     assert core.skill_paths(scan.skill_files, scan.copied_folders).len() == 1
 }
+
+priv fn repo_route(asked: str, answered: str) -> http.StubRoute {
+    http.StubRoute.text(.Get, .Exact { path: "/repos/$asked" }, 200, "{\"full_name\":\"$answered\",\"name\":\"x\",\"owner\":{\"login\":\"x\"},\"default_branch\":\"main\",\"stargazers_count\":3}")
+}
+
+test "a deleted repository gives up its turn, and leaves the public index" {
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/a/dead" }, 404, "{}"))
+        .with_route(repo_route("b/live", "b/live"))
+    provide { http.Client.Stub(move cfg) } {
+        let state = core.GrimoireState {}
+        for (owner, name) in [("a", "dead"), ("b", "live")] {
+            let p = core.Project.candidate(owner, name, "manual", 1)
+            // Both were listed before, so the deleted one has a record people still see.
+            p.last_synced_epoch = 10
+            state.projects.push(p)
+        }
+        let opts = SyncOptions { run_discord: false, run_github_discovery: false, run_census: false, max_repos: 1 }
+        let updated = 0u64
+        for day in 1..7i64 {
+            updated += sync_grimoire(mut state, GitHubConfig {}, DiscordConfig {}, opts, day * 100, "2026-12-23T00:00:00Z").enriched_repos
+            if day == 2 {
+                assert updated == 1
+                assert core.public_state(state).projects.len() == 2
+            }
+        }
+        assert updated == 3
+        let shown = core.public_state(state).projects
+        assert shown.len() == 1 && shown[0].full_name == "b/live"
+    }
+}
+
+test "a server error does not count as a deleted repository" {
+    let cfg = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/a/b" }, 502, "{}"))
+    provide { http.Client.Stub(move cfg) } {
+        let state = core.GrimoireState {}
+        let p = core.Project.candidate("a", "b", "manual", 1)
+        p.last_synced_epoch = 10
+        state.projects.push(p)
+        let opts = SyncOptions { run_discord: false, run_github_discovery: false, run_census: false }
+        for day in 1..9i64 { let _ = sync_grimoire(mut state, GitHubConfig {}, DiscordConfig {}, opts, day * 100, "2026-12-23T00:00:00Z") }
+        assert core.public_state(state).projects.len() == 1
+    }
+}
+
+test "a renamed repository keeps one entry, also when its old name turns up again" {
+    let cfg = http.ClientStubConfig.empty().with_route(repo_route("old/lib", "new/lib")).with_route(repo_route("new/lib", "new/lib"))
+    provide { http.Client.Stub(move cfg) } {
+        let state = core.GrimoireState {}
+        merge_candidate(mut state.projects, "old", "lib", "discord", .Some(core.DiscordMention { message_id: "5", channel_id: "1", author: "", timestamp: "", excerpt: "", url: "" }), 50)
+        merge_candidate(mut state.projects, "new", "lib", "github-topic", .None, 90)
+        let opts = SyncOptions { run_discord: false, run_github_discovery: false, run_census: false }
+        let _ = sync_grimoire(mut state, GitHubConfig {}, DiscordConfig {}, opts, 100, "2026-12-23T00:00:00Z")
+        assert state.projects.len() == 1
+        let p = state.projects[0].clone()
+        assert p.full_name == "new/lib" && p.first_seen_epoch == 50
+        assert p.sources.len() == 2 && p.discord_mentions.len() == 1
+        // `seeds.txt` still holds the old name.
+        assert !merge_candidate(mut state.projects, "Old", "lib", "manual", .None, 200)
+        assert state.projects.len() == 1
+    }
+}
