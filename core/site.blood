@@ -174,7 +174,7 @@ fn push_tile(mut out: str, p: Project) {
     // Rounded down, so 49.8% does not pass for the half that Mostly Blood asks for.
     let blood_pct = if p.purity == .Unmeasured { "-1" } else { format_fixed(std.f64.floor(p.blood_ratio * 100.0), 0) }
     let skill_url = agent_skill_url(p)
-    let has_skill = if !skill_url.is_empty() { "1" } else { "0" }
+    let has_skill = if p.has_agent_skill() { "1" } else { "0" }
     out.push("<li class=\"tile ${p.category.slug()}\" data-name=\"${html_escape(p.full_name)}\" data-chapter=\"${p.category.slug()}\" data-love=\"${p.love()}\" data-stars=\"${p.stars}\" data-pushed=\"${html_escape(p.pushed_at)}\" data-blood=\"$blood_pct\" data-skill=\"$has_skill\" data-style=\"${html_escape("${join_tags(p.visuals.look)} ${join_tags(p.visuals.motion)} ${join_tags(p.topics)}")}\"")
     // The tile shows a shortened description. The search reads all of it.
     if p.description.len() > TILE_SUMMARY { out.push(" data-about=\"${html_escape(clean_summary(p.description, 2_000))}\"") }
@@ -183,14 +183,9 @@ fn push_tile(mut out: str, p: Project) {
     push_picture(mut out, p)
     out.push("<b>${html_escape(p.name)}</b></a><span class=\"quiet\">${html_escape(p.owner)}</span>")
     if !p.description.is_empty() { out.push("<p>${html_escape(clean_summary(p.description, TILE_SUMMARY))}</p>") }
-    if !facts.is_empty() || !skill_url.is_empty() {
-        out.push("<p class=\"love\">")
-        if !facts.is_empty() { out.push(join_tags(facts)) }
-        if !skill_url.is_empty() {
-            if !facts.is_empty() { out.push(" · ") }
-            out.push("<a class=\"skill-link\" href=\"${html_escape(skill_url)}\" title=\"Unreviewed third-party agent skill — read before using\">Agent skill (unreviewed)</a>")
-        }
-        out.push("</p>")
+    if !facts.is_empty() { out.push("<p class=\"love\">${join_tags(facts)}</p>") }
+    if !skill_url.is_empty() {
+        out.push("<p class=\"skill-note\"><a class=\"skill-link\" href=\"${html_escape(skill_url)}\" title=\"Unreviewed third-party agent skill — read before using\">Agent skill (unreviewed)</a></p>")
     }
     out.push("</li>\n")
 }

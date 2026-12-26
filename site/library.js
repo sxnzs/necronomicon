@@ -21,7 +21,7 @@ const spines = new Map([...shelves.querySelectorAll(".book")].map((b) => [b.data
 const books = [...document.querySelectorAll(".tile")].map((tile) => ({
   tile, spine: spines.get(tile.dataset.name), chapter: tile.dataset.chapter,
   name: tile.querySelector("b").textContent, owner: tile.querySelector("a + .quiet").textContent,
-  about: tile.dataset.about ?? tile.querySelector("p:not(.love)")?.textContent ?? "",
+  about: tile.dataset.about ?? tile.querySelector("p:not(.love):not(.skill-note)")?.textContent ?? "",
   tags: tile.dataset.style, love: Number(tile.dataset.love),
   stars: Number(tile.dataset.stars), pushed: tile.dataset.pushed,
   blood: Number(tile.dataset.blood ?? -1), skill: tile.dataset.skill === "1",

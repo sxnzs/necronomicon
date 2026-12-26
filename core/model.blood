@@ -198,13 +198,16 @@ pub fn is_safe_skill_path(path: str) -> bool {
     true
 }
 
-/// GitHub blob URL for the project's primary `SKILL.md`, or empty when none is available or safe.
+/// GitHub blob URL for the project's primary safe `SKILL.md`, or empty when none is available or safe.
 pub fn agent_skill_url(p: Project) -> str {
     if p.agent_skills.is_empty() { return "" }
     if !is_safe_segment(p.owner) || !is_safe_segment(p.name) || !is_safe_ref(p.default_branch) { return "" }
-    let first = p.agent_skills[0]
-    if !is_safe_skill_path(first) { return "" }
-    "https://github.com/${p.full_name}/blob/${p.default_branch}/$first"
+    for path in p.agent_skills {
+        if is_safe_skill_path(path) {
+            return "https://github.com/${p.full_name}/blob/${p.default_branch}/$path"
+        }
+    }
+    ""
 }
 
 /// Creates a minimal candidate `Project` for an `owner/repo` pair.
