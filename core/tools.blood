@@ -29,7 +29,7 @@ pub fn agent_tools() -> Vec<AgentTool> {
             name: "get_project",
             title: "Get one project's full record",
             brief: "Gives one project's full record: clone address, `blood pkg add` command, license, releases and languages.",
-            description: "Get the full record of one project: clone address, the command that adds it as a dependency, license, releases, activity, open issues and languages. Use this before recommending or depending on a project. Takes owner/repo or a GitHub address. When the name is wrong, the answer suggests close ones.",
+            description: "Get the full record of one project: clone address, the command that adds it as a dependency, license, releases, activity, open issues, languages and links to any agent skills it ships. Use this before recommending or depending on a project. Takes owner/repo or a GitHub address. When the name is wrong, the answer suggests close ones.",
         },
         AgentTool {
             name: "compare_projects",
@@ -130,7 +130,7 @@ pub fn render_comparison(items: Vec<Project>) -> str {
                 7 => blood_text(p),
                 8 => if p.archived { "yes" } else { "no" },
                 9 => if p.has_package_blood { "yes" } else { "no" },
-                10 => if p.has_agent_skill() { "unreviewed (${p.agent_skills[0]})" } else { "none" },
+                10 => if p.has_agent_skill() { "unreviewed (${p.agent_skills[0].name})" } else { "none" },
                 11 => "https://github.com/${p.full_name}.git",
                 _ => or_none(add_command(p)),
             }

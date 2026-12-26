@@ -396,7 +396,7 @@ __LIVE__    "/api/v1/adoption.json": {
           },
           "has_agent_skill": {
             "type": "boolean",
-            "description": "True when the repository ships at least one `SKILL.md` agent skill file. Third-party skills are unreviewed: read them before using."
+            "description": "True when the repository ships at least one agent skill (`SKILL.md`) for people to install. Third-party skills are unreviewed: read them before using."
           },
           "pushed_at": {
             "type": [
@@ -436,7 +436,6 @@ __LIVE__    "/api/v1/adoption.json": {
               "has_workspace_blood",
               "tree_truncated",
               "agent_skills",
-              "agent_skill_url",
               "created_at",
               "last_synced_epoch",
               "score",
@@ -557,18 +556,25 @@ __LIVE__    "/api/v1/adoption.json": {
               },
               "agent_skills": {
                 "type": "array",
+                "description": "Agent skills (`SKILL.md` files) it ships for people to install, 20 at most. Third-party skills are unreviewed: read them before using.",
                 "items": {
-                  "type": "string"
-                },
-                "description": "Repository-relative paths to `SKILL.md` files on the default branch. Third-party skills are unreviewed: read them before using."
-              },
-              "agent_skill_url": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "description": "GitHub address of the primary `SKILL.md` file, or null when the repository ships none. Unreviewed third-party file.",
-                "format": "uri"
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "url"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "Name in the skill's own header."
+                    },
+                    "url": {
+                      "type": "string",
+                      "description": "The skill on GitHub, at the commit it was found in.",
+                      "format": "uri"
+                    }
+                  }
+                }
               },
               "created_at": {
                 "type": [

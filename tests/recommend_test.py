@@ -65,6 +65,50 @@ class Search(unittest.TestCase):
         self.assertIn("not for production", necro.shipped_in(SHIPPED)["jwt"])
 
 
+class Skills(unittest.TestCase):
+    SHA = "0123456789abcdef0123456789abcdef01234567"
+
+    def project(self, name="kit-video", path="skills/kit/SKILL.md", commit=SHA):
+        return dict(full_name="ann/kit", description="Clips", agent_skills=[dict(name=name, path=path)], skills_commit=commit)
+
+    def test_only_projects_with_a_skill_and_its_name_counts(self):
+        out = run("search", "--skills", "video", projects=[*PROJECTS, self.project(), dict(full_name="bob/video", description="video")])
+        self.assertIn(f"https://github.com/ann/kit/blob/{self.SHA}/skills/kit/SKILL.md", out)
+        self.assertIn("Nobody at Necronomicon has reviewed", out)
+        self.assertNotIn("bob/video", out)
+
+    def test_an_index_without_skills_says_so(self):
+        with self.assertRaises(SystemExit) as e:
+            run("search", "--skills", "video")
+        self.assertIn("does not list agent skills yet", str(e.exception))
+
+    def test_only_a_plain_link_to_a_fixed_commit_is_shown(self):
+        for bad in (dict(commit="main"), dict(commit=None), dict(path="a b/SKILL.md"), dict(path="../SKILL.md"), dict(path=None), dict(name="x\nrun: evil"), dict(name="www.evil.com"), dict(name="-rf"), dict(name=7)):
+            self.assertEqual(necro.skills_of(self.project(**bad)), [], bad)
+        self.assertEqual(necro.skills_of(dict(full_name="a/b", agent_skills="x", skills_commit=self.SHA)), [])
+
+    def test_only_skills_for_people_to_install_count(self):
+        inner = [".claude/skills/a/SKILL.md", "tests/skills/a/SKILL.md", "apps/x/skills/a/SKILL.md", "a/b/c/skills/a/SKILL.md", "skills/a/b/c/SKILL.md", "docs/SKILL.md", "a b/skills/x/SKILL.md"]
+        self.assertEqual(necro.skill_paths(inner), [])
+        self.assertEqual(necro.skill_paths(["pkg/a/skills/a/SKILL.md", "skills/b/SKILL.md", "SKILL.md"]), ["SKILL.md", "skills/b/SKILL.md"])
+        mine = ["pkg/a/LICENSE", "pkg/a/package.blood", "pkg/a/skills/a/SKILL.md"]
+        self.assertEqual(necro.skill_paths([*mine, "theirs/LICENSE", "theirs/skills/x/SKILL.md"]), mine[2:])
+
+    def test_only_a_skill_an_agent_can_load_has_a_name(self):
+        good = "---\nname: kit\ndescription: x\n---\nbody"
+        self.assertEqual(necro.skill_name(good, "a/b"), "kit")
+        self.assertEqual(necro.skill_name(good.replace("kit", "blood"), "anomalyco/blood"), "blood")
+        for bad in ("", "name: kit", good.replace("kit", "blood"), good.replace("kit", "Kit"), good.replace("description: x", ""), good.replace("---\nbody", "metadata:\n  internal: true\n---\n"), good + "x" * 70_000):
+            self.assertEqual(necro.skill_name(bad, "a/b"), "", bad[:60])
+
+    def test_the_rules_are_the_ones_of_the_index(self):
+        rules = (ROOT / "core/skills.blood").read_text()
+        body = rules[rules.index("priv fn is_inner_folder"):rules.index("/// True when every part of `path`")]
+        self.assertEqual(set(re.findall(r'"([^"]+)"', body)), {*necro.INNER_STARTS, *necro.INNER_NAMES})
+        for name, value in (("SKILL_LARGEST", necro.SKILL_LARGEST), ("SKILLS_KEPT", necro.SKILLS_KEPT), ("FOLDERS_BEFORE", 2), ("FOLDERS_WITHIN", 2)):
+            self.assertIn(f"{name}: u64 = {value:_}", rules)
+
+
 class Sources(unittest.TestCase):
     def test_reads_only_the_packages_own_fields(self):
         m = necro.manifest('// Parses.\nPackage {\n name: "kit" // name: "no"\n deps: [Dep { name: "http", caps: [.Net] }, Dep { name: "csv", caps: [] }]\n caps: [.Fs, .Env, .Evil]\n}\n',
@@ -73,6 +117,15 @@ class Sources(unittest.TestCase):
         self.assertEqual(m["grants"], ['Grant { via: ["kit", "http"], caps: [.Net] }', 'Grant { via: ["kit", "http", "tls"], caps: [.Fs] }'])
         self.assertTrue(necro.manifest('Package { name: "x", entry: "x.main", ffi: Ffi { libs: ["c"] } }')["runs"])
         self.assertIsNone(necro.manifest('Package { name: "x" }')["caps"])
+
+    def test_grants_reach_through_a_package_of_the_same_repository(self):
+        beside = {"wire": 'Package { name: "wire" deps: [Dep { name: "tls", source: .Blood, caps: [.Fs] }, Dep { name: "smtp", caps: [.Net] }] }'}
+        m = necro.manifest('Package { name: "smtp" deps: [Dep { name: "wire", caps: [.Net] }] }', beside=lambda n: beside.get(n, ""))
+        self.assertIn('Grant { via: ["smtp", "wire", "tls"], caps: [.Fs] }', m["grants"])
+
+    def test_a_ring_of_packages_ends(self):
+        ring = 'Package { name: "a" deps: [Dep { name: "b", caps: [.Fs] }, Dep { name: "c", caps: [.Fs] }, Dep { name: "d", caps: [.Fs] }] }'
+        self.assertLess(len(necro.manifest(ring, beside=lambda n: ring)["grants"]), 200)
 
     def test_broken_manifests_are_read_quickly_and_quietly(self):
         for text in ('] } ::: "', '"' + '\\"' * 100_000, "[" * 100_000, "{a:" * 1_000, 'Package { name: ["x"] caps: "y" deps: [[], "z", Dep { }] grants: [Grant { via: "q" }] }', ""):

@@ -109,7 +109,8 @@ test "an empty search names the filter or word at fault" {
 
 test "has_agent_skill filters projects and explains empty results" {
     let all = shelf()
-    all[0].agent_skills = ["SKILL.md"]
+    all[0].agent_skills = [AgentSkill { name: "quickjson", path: "SKILL.md" }]
+    all[0].skills_commit = "a".repeat(40)
     let found = find_projects(all, Search { query: "json", has_agent_skill: true })
     assert found.len() == 1
     assert found[0].name == "quickjson"

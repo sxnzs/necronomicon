@@ -1011,3 +1011,10 @@ https://github.com/Heman10x-NGU/llama.blood
 https://github.com/R1shy/python.blood
 https://github.com/sureshkrishnan-ai/bloodcell
 https://github.com/sureshkrishnan-ai/bloodwork
+https://github.com/WillCraig/goatcounter-cli
+https://github.com/WillCraig/keyloom
+https://github.com/alexanderop/blood-motion
+https://github.com/bangedorrunt/bloody-durable
+https://github.com/bilalbayram/siren
+https://github.com/dinogomez/sanguine
+https://github.com/erayack/bath

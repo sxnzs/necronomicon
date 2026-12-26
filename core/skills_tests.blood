@@ -1,0 +1,87 @@
+namespace core
+
+const SHA: str = "0123456789abcdef0123456789abcdef01234567"
+
+test "a skill counts when it is meant for people to install" {
+    let keep: Vec<str> = ["SKILL.md", "skills/kit/SKILL.md", "skill/SKILL.md", "skills/group/kit/SKILL.md"]
+    assert skill_paths(keep, []).len() == 4
+    for path in ["pkg/kit/skills/kit/SKILL.md", "assets/skill/SKILL.md"] { assert skill_paths([path.clone()], []).len() == 1 }
+    for path in [
+        ".claude/skills/dev/SKILL.md", ".agents/skills/dev/SKILL.md", "skills/.hidden/SKILL.md", "tests/skills/a/SKILL.md", "Examples/skills/a/SKILL.md",
+        "fixtures-old/skills/a/SKILL.md", "docs/SKILL.md", "notes/SKILL.md", "a/b/c/skills/d/SKILL.md", "skills/a/b/c/SKILL.md", "skills/kit/skill.md",
+        "skills/a b/SKILL.md", "skills/../SKILL.md", "skills/a\"onclick=x/SKILL.md", "skills//SKILL.md", "/SKILL.md", "", "apps/one/skills/x/SKILL.md", "testdata/skills/x/SKILL.md", "website/skills/x/SKILL.md", "evals/skills/x/SKILL.md",
+    ] { assert skill_paths([path.clone()], []).is_empty() }
+}
+
+test "skills at the top speak for the project, and copied projects do not" {
+    assert skill_paths(["packages/one/skills/x/SKILL.md", "skills/kit/SKILL.md"], []) == ["skills/kit/SKILL.md"]
+    assert skill_paths(["llama.cpp/skills/x/SKILL.md"], ["llama.cpp"]).is_empty()
+    // A license beside the skill itself is only that skill's.
+    assert skill_paths(["pkg/kit/skills/kit/SKILL.md"], ["pkg/kit/skills/kit"]).len() == 1
+    let many: Vec<str> = []
+    for i in 0..50 { many.push("skills/s$i/SKILL.md") }
+    assert skill_paths(many, []).len() == 20
+}
+
+test "a skill needs a header with a plain name and a description" {
+    assert read_skill_name("---\nname: kit\ndescription: Does it.\n---\n# Kit") == .Some("kit")
+    assert read_skill_name("---\r\nname: \"kit-2\"\r\ndescription: >-\r\n  Long text.\r\n---\r\n") == .Some("kit-2")
+    for bad in [
+        "", "# Kit", "---\nname: kit\n---\n", "---\ndescription: x\n---\n", "---\nname: kit\ndescription: x\n", "---\nname: a b\ndescription: x\n---\n",
+        "---\nname: <b>\ndescription: x\n---\n", "---\nname: ../x\ndescription: x\n---\n", "---\nname: kit\ndescription:\n---\n", "\nname: kit\ndescription: x\n---\n", "---\nname: kit\ndescription: x\nmetadata:\n  internal: true\n---\n",
+        "---\nname: www.evil.com\ndescription: x\n---\n", "---\nname: __x__\ndescription: x\n---\n", "---\nname: -rf\ndescription: x\n---\n", "---\nname: Kit\ndescription: x\n---\n",
+    ] { assert read_skill_name(bad).is_none() }
+}
+
+test "copies of Blood's own skill and doubles are left out" {
+    let got: Vec<AgentSkill> = []
+    for (name, path) in [("blood", "skills/blood/SKILL.md"), ("kit", "skills/kit/SKILL.md"), ("kit", "skills/kit2/SKILL.md")] {
+        add_skill(mut got, "Ann/Kit", AgentSkill { name: name.clone(), path: path.clone() })
+    }
+    assert got.len() == 1 && got[0].path == "skills/kit/SKILL.md"
+    let own: Vec<AgentSkill> = []
+    add_skill(mut own, "anomalyco/Blood", AgentSkill { name: "blood", path: "skills/blood/SKILL.md" })
+    assert own.len() == 1
+}
+
+priv fn kit() -> Project {
+    let p = Project.candidate("ann", "kit", "manual", 1)
+    p.agent_skills = [AgentSkill { name: "kit-video", path: "skills/kit/SKILL.md" }]
+    p.skills_commit = SHA
+    p
+}
+
+test "a skill is linked at its commit, or not at all" {
+    let p = kit()
+    let links = listed_skills(p)
+    assert links.len() == 1 && links[0].1 == "https://github.com/ann/kit/blob/$SHA/skills/kit/SKILL.md"
+    for commit in ["", "main", "0123", "g123456789abcdef0123456789abcdef01234567"] {
+        p.skills_commit = commit.clone()
+        assert listed_skills(p).is_empty()
+    }
+    p.skills_commit = SHA
+    p.agent_skills = [AgentSkill { name: "kit", path: "skills/\"><script>/SKILL.md" }, AgentSkill { name: "<script>", path: "SKILL.md" }]
+    assert listed_skills(p).is_empty()
+}
+
+test "skills are kept, found, shown and said to be unreviewed" {
+    let p = kit()
+    let w = std.json.Writer.new()
+    write_project_json(mut w, p)
+    let back = decode_project_json(std.json.Value.parse(w.finish())?)
+    assert listed_skills(back) == listed_skills(p)
+    assert listed_skills(decode_project_json(std.json.Value.parse("{\"full_name\":\"a/b\"}")?)).is_empty()
+
+    let plain = Project.candidate("bob", "video", "manual", 1)
+    let all: Vec<Project> = [plain.clone(), p.clone()]
+    assert find_page(all, Search { has_agent_skill: true }).total == 1
+    assert find_page(all, Search { query: "video", has_agent_skill: true }).items[0].name == "kit"
+    let none = find_explained([plain], Search { query: "video", has_agent_skill: true })
+    assert none.hint.contains("Without has_agent_skill: 1.")
+
+    assert render_tool_list(find_page(all, Search {}), "All").contains("agent skill (unreviewed)")
+    assert render_project_detail(p).contains("Skill:     kit-video, https://github.com/ann/kit/blob/$SHA/skills/kit/SKILL.md (unreviewed")
+    let site = render_site_html(GrimoireState { projects: all })
+    assert site.contains("<a class=\"skill-link\" href=\"https://github.com/ann/kit/blob/$SHA/skills/kit/SKILL.md\"")
+    assert std.text.split(site, "<p class=\"skill-note\"").len() == 2
+}

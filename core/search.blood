@@ -93,6 +93,7 @@ priv fn relevance(p: Project, words: Vec<(str, str)>) -> u64 {
     let kind = words_of("${p.category.slug()} ${p.category.title()}")
     let topics: Vec<str> = []
     for t in p.topics { for w in words_of(t) { topics.push(w.clone()) } }
+    for s in p.agent_skills { for w in words_of(s.name) { topics.push(w.clone()) } }
     let total = 0u64
     for (word, stem) in words {
         let got = 4 * closeness(name, word, stem) + 3 * closeness(topics, word, stem) + 2 * closeness(about, word, stem) + closeness(kind, word, stem)

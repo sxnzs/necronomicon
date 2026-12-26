@@ -2,7 +2,7 @@
 namespace core
 
 /// Names people use for the same thing. The API and the MCP tools pick theirs from here.
-const SAME_MEANING: [str; 9] = [
+const SAME_MEANING: [str; 10] = [
     "q query search term text keywords",
     "limit count size per_page page_size max max_results",
     "offset skip start page cursor next_offset",
@@ -12,6 +12,7 @@ const SAME_MEANING: [str; 9] = [
     "min_stars stars",
     "pure_only pure",
     "has_release release released",
+    "has_agent_skill has_skill skill skills agent_skill agent_skills",
 ]
 
 /// "a, b or c".

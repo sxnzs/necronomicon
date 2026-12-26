@@ -1,0 +1,161 @@
+// Finds the agent skills a project ships: `SKILL.md` files meant for people to install.
+// Only names and places are kept, never a skill's own words, since an agent would follow those.
+namespace core
+
+/// One skill, as `name` in its header and its place in the repository.
+pub struct AgentSkill {
+    pub name: str,
+    pub path: str,
+}
+
+/// Largest `SKILL.md` looked at, in bytes. Agents load the whole file, so real ones are small.
+pub const SKILL_LARGEST: u64 = 65_536
+/// Most skills kept for one project.
+const SKILLS_KEPT: u64 = 20
+/// Most files considered before the best are kept, so that a crafted list costs little.
+const CANDIDATES: u64 = 200
+/// Folders that may stand before `skills/`, as in `pkg/kit/skills/kit/SKILL.md`. Deeper ones serve one app inside a big repository.
+const FOLDERS_BEFORE: u64 = 2
+/// Folders that may stand between `skills/` and the file.
+const FOLDERS_WITHIN: u64 = 2
+
+/// Folders whose skills are for working on the project itself, or only for trying things out.
+priv fn is_inner_folder(name: str) -> bool {
+    let low = ascii_lower(name)
+    for start in [".", "fixture", "bench", "test", "eval", "example", "sample", "experiment"] { if low.starts_with(start) { return true } }
+    match low {
+        // An app's own skills are for the agent inside that app.
+        "app" | "apps" | "demo" | "demos" | "template" | "templates" | "doc" | "docs" | "vendor" | "vendored" | "third_party" | "node_modules"
+            | "target" | "tool" | "tools" | "script" | "scripts" | "spike" | "spikes" | "site" | "website" | "e2e" | "internal" => true,
+        _ => false,
+    }
+}
+
+/// True when every part of `path` is plain enough to stand in a link as it is.
+priv fn is_plain_path(path: str) -> bool {
+    if path.is_empty() || path.len() > 200 { return false }
+    for part in std.text.split(path, "/") { if !is_safe_segment(part) { return false } }
+    true
+}
+
+/// How many folders stand before the skills in `path`, or `None` when it is not a skill for people to install.
+priv fn skill_depth(path: str) -> Option<u64> {
+    if path == "SKILL.md" { return .Some(0) }
+    if !path.ends_with("/SKILL.md") || !is_plain_path(path) { return .None }
+    let parts = std.text.split(path, "/")
+    let folders = parts.len() - 1
+    for i in 0..folders { if is_inner_folder(parts[i]) { return .None } }
+    for i in 0..folders {
+        if parts[i] == "skills" || parts[i] == "skill" {
+            return if i <= FOLDERS_BEFORE && folders - i - 1 <= FOLDERS_WITHIN { .Some(i) } else { .None }
+        }
+    }
+    .None
+}
+
+/// The skills among `paths`, which are all the `SKILL.md` files of a repository. Those at the top speak for the
+/// project, so deeper ones count only without them. `copied_folders` hold other people's projects.
+pub fn skill_paths(paths: Vec<str>, copied_folders: Vec<str>) -> Vec<str> {
+    let top: Vec<str> = []
+    let deeper: Vec<str> = []
+    let strangers: Vec<str> = []
+    for folder in copied_folders {
+        let start = "$folder/"
+        // A license beside a skill covers only that skill.
+        if !start.contains("/skills/") && !start.starts_with("skills/") { strangers.push(start) }
+    }
+    for path in paths {
+        if top.len() + deeper.len() >= CANDIDATES { break }
+        let .Some(depth) = skill_depth(path) else { continue }
+        if depth == 0 {
+            top.push(path.clone())
+            continue
+        }
+        let copied = false
+        for start in strangers { if path.starts_with(start) { copied = true } }
+        if !copied { deeper.push(path.clone()) }
+    }
+    let found = if top.is_empty() { deeper } else { top }
+    found.sort_by(|a: str, b: str| std.text.cmp(a, b))
+    if found.len() > SKILLS_KEPT { found.slice(0, SKILLS_KEPT) } else { found }
+}
+
+/// The value of `key` in the header, without quotes. Empty when it is missing.
+priv fn header_value(header: Vec<str>, key: str) -> str {
+    for i in 0..header.len() {
+        if !header[i].starts_with("$key:") { continue }
+        let value = std.text.trim(header[i][key.len() + 1..header[i].len()].clone())
+        // Longer text may start on the next line.
+        if (value.is_empty() || value.starts_with(">") || value.starts_with("|")) && i + 1 < header.len() && header[i + 1].starts_with(" ") {
+            value = std.text.trim(header[i + 1])
+        }
+        return std.text.trim(std.text.replace(std.text.replace(value, "\"", ""), "'", ""))
+    }
+    ""
+}
+
+/// True for a name as the Agent Skills format wants it: small letters, digits and single hyphens between them.
+/// Nothing else could pass for a web address or for formatting.
+pub fn is_skill_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 || name.starts_with("-") || name.ends_with("-") || name.contains("--") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { return false }
+    }
+    true
+}
+
+/// The name of a skill, from the text of its `SKILL.md`. `None` when an agent could not load it, because the
+/// header has no proper name or no description, or when its author marks it as internal.
+pub fn read_skill_name(text: str) -> Option<str> {
+    let lines = std.text.split(std.text.replace(text, "\r\n", "\n"), "\n")
+    if lines.is_empty() || (std.text.trim(lines[0]) != "---" && lines[0] != "\u{feff}---") { return .None }
+    let header: Vec<str> = []
+    let closed = false
+    for i in 1..lines.len() {
+        if std.text.trim(lines[i]) == "---" {
+            closed = true
+            break
+        }
+        if std.text.trim(lines[i]) == "internal: true" { return .None }
+        header.push(lines[i].clone())
+    }
+    let name = header_value(header, "name")
+    if !closed || !is_skill_name(name) || header_value(header, "description").is_empty() { return .None }
+    .Some(name)
+}
+
+/// Adds `skill`, unless the project has one of that name. Many projects carry a copy of Blood's own `blood` skill,
+/// which would say nothing about them.
+pub fn add_skill(mut skills: Vec<AgentSkill>, full_name: str, skill: AgentSkill) {
+    if skill.name == "blood" && ascii_lower(full_name) != "anomalyco/blood" { return }
+    for s in skills { if s.name == skill.name { return } }
+    skills.push(skill.clone())
+}
+
+/// Where to read a skill, at the commit it was found in, so what people read cannot change under them.
+/// Empty when that commit or a part of the address is not plain.
+pub fn skill_url(p: Project, skill: AgentSkill) -> str {
+    if !is_commit(p.skills_commit) || !is_safe_segment(p.owner) || !is_safe_segment(p.name) || !is_plain_path(skill.path) { return "" }
+    "https://github.com/${p.full_name}/blob/${p.skills_commit}/${skill.path}"
+}
+
+/// True for a whole commit id.
+pub fn is_commit(id: str) -> bool {
+    if id.len() != 40 && id.len() != 64 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')) { return false }
+    }
+    true
+}
+
+/// The skills that can be linked to, each with its address.
+pub fn listed_skills(p: Project) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for s in p.agent_skills {
+        let url = skill_url(p, s)
+        if !url.is_empty() && is_skill_name(s.name) { out.push((s.name.clone(), url)) }
+    }
+    out
+}

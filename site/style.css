@@ -354,7 +354,7 @@ footer::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100
 #list .tile .quiet { grid-column: 3; }
 #list .tile p { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #list .tile p:not(.love):not(.skill-note) { grid-column: 4; }
-#list .tile .skill-note { grid-column: 5; }
+#list .tile .skill-note { grid-area: 1 / 5; }
 #list .tile .love { grid-column: 6; text-align: right; }
 /* A turned page is dealt out card by card, from the side it lies on. */
 .tiles[data-turn="next"] { --from: 2.5rem; }
