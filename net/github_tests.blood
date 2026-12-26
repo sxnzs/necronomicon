@@ -326,6 +326,17 @@ test "a sync keeps the name and commit of a skill, and never its text" {
     assert kept.agent_skills.len() == 1 && kept.skills_commit == newer
 }
 
+test "a skill the raw file host cannot give is read from the API" {
+    let snap = batatui_snapshot("bbb222")
+    snap.commit_sha = KIT_SHA
+    let busy = http.ClientStubConfig.empty().with_route(kit_tree())
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/Orhun/Batatui/$KIT_SHA/skills/tui/SKILL.md" }, 503, "Backend.max_conn reached"))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/Orhun/Batatui/contents/skills/tui/SKILL.md" }, 200, "---\nname: tui\ndescription: Draws\n---\n"))
+    let got = provide { http.Client.Stub(move busy) } { enrich_repo_from_snapshot(GitHubConfig { token: .Some("fake-token") }, move snap, .None, 200)? }
+    assert got.agent_skills.len() == 1 && got.agent_skills[0].name == "tui"
+    assert got.skills_commit == KIT_SHA && got.tree_sha == "bbb222"
+}
+
 test "a skill that cannot be read now is looked for again" {
     let gh = GitHubConfig { token: .Some("fake-token") }
     let snap = batatui_snapshot("bbb222")

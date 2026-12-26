@@ -123,20 +123,28 @@ priv fn fetch_manifest(repo: str, at: str) -> Option<core.Manifest> needs { http
     core.read_manifest(std.text.from_utf8_lossy(resp.body.view_of()))
 }
 
-/// Reads the name of each skill at `commit`, from the raw file host. The text itself is dropped at once.
+/// Reads one file at `commit` from the raw file host, which does not count against the API limit. That host is
+/// sometimes too busy to answer, and then the API gives the file. `Some(None)` when there is no such file.
+priv fn fetch_file(cfg: GitHubConfig, repo: str, commit: str, path: str) -> Option<Option<str>> needs { http.Client } {
+    let built = try http.ClientRequest.get("https://raw.githubusercontent.com/$repo/$commit/$path").with_header("Accept-Encoding", "identity")
+    let .Ok(req) = built else { return .None }
+    if (try http.Client.execute(req)) is .Ok(resp) {
+        if resp.status == 200 { return .Some(.Some(std.text.from_utf8_lossy(resp.body.view_of()))) }
+        if resp.status == 404 { return .Some(.None) }
+    }
+    let .Ok(got) = (try gh_get_together(cfg, [("/repos/$repo/contents/$path?ref=$commit", "application/vnd.github.raw+json")])) else { return .None }
+    let .Some(body) = got.get_cloned(0) else { return .None }
+    if body.is_none() { .None } else { .Some(body) }
+}
+
+/// Reads the name of each skill at `commit`. The text itself is dropped at once.
 /// `None` when a file could not be read, so that the next sync tries again.
-priv fn fetch_skills(repo: str, commit: str, paths: Vec<str>) -> Option<Vec<core.AgentSkill>> needs { http.Client } {
+priv fn fetch_skills(cfg: GitHubConfig, repo: str, commit: str, paths: Vec<str>) -> Option<Vec<core.AgentSkill>> needs { http.Client } {
     let out: Vec<core.AgentSkill> = []
     for path in paths {
-        let built = try http.ClientRequest.get("https://raw.githubusercontent.com/$repo/$commit/$path").with_header("Accept-Encoding", "identity")
-        let .Ok(req) = built else { return .None }
-        let res = try http.Client.execute(req)
-        let .Ok(resp) = res else { return .None }
-        if resp.status == 404 { continue }
-        if resp.status != 200 { return .None }
-        if core.read_skill_name(std.text.from_utf8_lossy(resp.body.view_of())) is .Some(name) {
-            core.add_skill(mut out, repo, core.AgentSkill { name, path: path.clone() })
-        }
+        let .Some(file) = fetch_file(cfg, repo, commit, path) else { return .None }
+        let .Some(text) = file else { continue }
+        if core.read_skill_name(text) is .Some(name) { core.add_skill(mut out, repo, core.AgentSkill { name, path: path.clone() }) }
     }
     .Some(out)
 }
@@ -683,7 +691,7 @@ priv fn read_skills(cfg: GitHubConfig, mut snap: RepoSnapshot, scan: TreeScan) -
     if paths.is_empty() { return .Some([]) }
     if !core.is_commit(snap.commit_sha) { snap.commit_sha = fetch_commit(cfg, snap.full_name, snap.default_branch) }
     if snap.commit_sha.is_empty() { return .None }
-    fetch_skills(snap.full_name, snap.commit_sha, paths)
+    fetch_skills(cfg, snap.full_name, snap.commit_sha, paths)
 }
 
 /// Enriches a repository from a GraphQL `RepoSnapshot`. Skips `/git/trees` when nothing it depends on changed.
