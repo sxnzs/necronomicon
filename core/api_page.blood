@@ -323,6 +323,14 @@ priv fn agent_config(command: str, args: str) -> str {
     "{\n  \"mcpServers\": {\n    \"necronomicon\": {\n      \"command\": \"$command\",\n      \"args\": [$args]\n    }\n  }\n}"
 }
 
+/// The skill in `plugin/`, which works on its own, without the program or MCP.
+priv fn push_skill(mut out: str) {
+    out.push("<section class=\"op\" id=\"recommend\">\n<div class=\"told\">\n<h2>Get recommendations as you work</h2>\n")
+    out.push("<p class=\"about\">This skill reads your project and suggests Blood projects that fit it, each with the line that adds it. It works without MCP and needs Python 3.10 and git.</p>\n<ol class=\"steps\">\n<li><p><b>Install it.</b> The command for most agents needs Node.js, and puts one copy in <code>~/.agents/skills</code>, which Antigravity, Codex, OpenCode, Pi and Bloodborne share. In Claude Code, install the plugin instead.</p></li>\n<li><p><b>Ask</b> for a Blood library, or to have your whole project looked over.</p></li>\n</ol>\n<p class=\"about\">It searches on your computer, and adds nothing until you choose. <a href=\"$REPO_URL#get-recommendations-while-you-work\">Read more</a>, such as how to call it by name.</p>\n</div>\n<div class=\"shown\">\n")
+    push_sample(mut out, "Install the skill", [("Most agents", "npx skills add sxnzs/necronomicon -g \\\n  -a antigravity codex opencode pi"), ("Claude Code", "/plugin install necronomicon --marketplace sxnzs/necronomicon")], false, "")
+    out.push("</div>\n</section>\n")
+}
+
 priv fn push_mcp(mut out: str, base: str, live: bool) {
     out.push("<div class=\"group\" data-tag=\"mcp\">\n")
     push_install(mut out)
@@ -344,7 +352,9 @@ priv fn push_mcp(mut out: str, base: str, live: bool) {
     ], true, "")
     if live { push_sample(mut out, "This server, by address", [("Claude Code", "claude mcp add --scope user --transport http necronomicon $base/mcp")], false, "") }
     push_sample(mut out, "Then ask", [("Prompt", "Find me a Blood library for parsing JSON.\nCompare the top three, then give me the\ncommand to add the best one.")], false, "")
-    out.push("</div>\n</section>\n</div>\n")
+    out.push("</div>\n</section>\n")
+    push_skill(mut out)
+    out.push("</div>\n")
 }
 
 priv fn push_nav(mut out: str, spec: std.json.Value, tags: std.json.Value, paths: std.json.Value, models: Vec<str>) {
@@ -364,7 +374,7 @@ priv fn push_nav(mut out: str, spec: std.json.Value, tags: std.json.Value, paths
     }
     out.push("<div class=\"rail-group\" data-tag=\"mcp\"><h2>MCP</h2><ul><li><a href=\"#install\" data-find=\"download linux mac windows source setup\">Install</a></li><li><a href=\"#mcp\" data-find=\"agent claude tools\">Connect over MCP</a>\n<ul class=\"tools\">")
     for t in agent_tools() { out.push("<li><a href=\"#tool-${t.name}\" data-find=\"mcp tool ${html_escape(t.title)}\"><code>${t.name}</code></a></li>") }
-    out.push("</ul></li></ul></div>\n")
+    out.push("</ul></li><li><a href=\"#recommend\" data-find=\"skill plugin claude codex antigravity opencode pi bloodborne\">Get recommendations</a></li></ul></div>\n")
     if !models.is_empty() {
         out.push("<div class=\"rail-group\" data-tag=\"models\"><h2>Models</h2><ul>")
         for m in models { out.push("<li><a href=\"#model-$m\">$m</a></li>") }

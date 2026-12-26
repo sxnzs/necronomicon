@@ -1,16 +1,14 @@
 ---
-name: recommend
+name: recommend-blood
 description: Finds projects written in the Blood programming language that fit what the user is working on, and recommends the best one or two with the exact line to add or install each. Use when working in a Blood project (package.blood or .blood files) and about to write something a library may already do, when the user asks for a Blood library, package, tool, plugin or agent skill, or asks what they could use for their project.
-argument-hint: "[what you need, or nothing to have your project looked over]"
+compatibility: Needs Python 3.10, git, and access to github.com, raw.githubusercontent.com and sxnzs.github.io.
 ---
 
 # Recommend a Blood project
 
 Your job is to save the user from writing, or choosing badly, something that already exists. One good recommendation beats a list, and "nothing fits, write it yourself" is a good answer.
 
-The user asked for: $ARGUMENTS
-
-`necro.py` below is `${CLAUDE_SKILL_DIR}/scripts/necro.py`, or `scripts/necro.py` beside this file. Run it with `python3` (`py` on Windows). It needs Python 3.10 and git. Searches run on this computer, so nothing about the user's project leaves it.
+`necro.py` below is `scripts/necro.py` in the folder this file stands in, which is not the user's project. Run it by its full path, with `python3` (`py` on Windows). It needs Python 3.10, git and the network, so where a sandbox blocks the network, ask for access first. Searches run on this computer, so nothing about the user's project leaves it.
 
 ## 1. Work out the need
 
@@ -55,7 +53,7 @@ For each need, pick one, and a second only when the choice depends on something 
    - **Library:** the `blood pkg add` line, only for a Blood project, with the `grants` lines when it prints any, which go in first. `--caps` and `--allow-ffi` in it give the package that access, so say in plain words what it may reach. When the tool says that access is not stated, use the line from the README instead. Add `--test` when only their tests need it.
    - **Standard library:** the name to use, such as `std.json`. Nothing has to be added.
    - **Program:** its repository, with the install steps from its README.
-   - **Agent add-on:** the `/plugin` lines, or the link to its skill with the install step from its README or docs, and any program that its README says it needs.
+   - **Agent add-on:** in Claude Code the `/plugin` lines when there are any. In any other agent, or without a plugin, the link to its skill with the install step from its README or docs, and any program that its README says it needs.
 3. The one thing against it: no release, early, unaudited, broad access, native code, no license.
 
 Say what you did not check. You have read about the project, not run it. If nothing fits, say so and what you searched for, and name a building block when one gets them part of the way.

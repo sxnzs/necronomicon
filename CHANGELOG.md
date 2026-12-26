@@ -6,7 +6,7 @@ Changes that people who use Necronomicon will notice. The format follows [Keep a
 
 ### Added
 
-- Get recommendations while you work: a Claude Code plugin with a skill that reads your project and suggests Blood packages, tools and agent add-ons, each with the line that adds it.
+- Get recommendations while you work: one skill for Claude Code, Antigravity, Codex, OpenCode, Pi, Bloodborne and other agents that reads your project and suggests Blood packages, tools and agent add-ons, each with the line that adds it.
 - Find projects that ship an agent skill: a filter on the website, `has_agent_skill` for agents, and a link to each skill at the commit it was found in. Nobody has reviewed the skills.
 - Filter the website by **Mostly Blood** (at least 50% Blood).
 - See on the website how many `.blood` files a project vendors, and how projects are counted.

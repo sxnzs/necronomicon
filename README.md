@@ -88,15 +88,32 @@ The address keeps all of this, so you can share it: `?view=list&q=json&sort=new`
 
 ## Get Recommendations While You Work
 
-In Claude Code, this adds a skill that finds Blood projects for the code in front of you:
+One skill finds Blood projects for the code in front of you, in any agent that reads `SKILL.md` files. For **Antigravity, Codex, OpenCode, Pi and [Bloodborne](https://github.com/sxnzs/bloodborne)**, run this once, with Node.js installed:
+
+```sh
+npx skills add sxnzs/necronomicon -g -a antigravity codex opencode pi
+```
+
+It puts one copy in `~/.agents/skills`, the folder these agents share, and links Antigravity's own folder to it. Bloodborne needs no name in the list, because it reads the same folder. For another agent, add [its name](https://github.com/vercel-labs/skills/blob/main/docs/agents.md), such as `cursor`. The [`skills`](https://github.com/vercel-labs/skills) installer sends anonymous usage data unless you set `DISABLE_TELEMETRY=1`. Without Node.js, copy [`plugin/skills/recommend-blood`](plugin/skills/recommend-blood) into `~/.agents/skills` yourself.
+
+In **Claude Code**, install it as a plugin:
 
 ```sh
 /plugin install necronomicon --marketplace sxnzs/necronomicon
 ```
 
-Then ask "is there a Blood library for this?", or run `/necronomicon:recommend` to have your whole project looked over. It checks Blood's own packages first, then this index, then reads the best matches at their source. You get one or two picks, each with the line that adds it, the access it asks for, and what speaks against it. It also finds command-line tools, agent skills and Claude Code plugins.
+Then ask "is there a Blood library for this?", or ask to have your whole project looked over. You can also call the skill by name:
 
-It needs Python 3.10 and git. It searches on your computer, so your code and your questions are not sent to Necronomicon, and it adds nothing until you choose. Other agents that read `SKILL.md` files can use the folder [`plugin/skills/recommend`](plugin/skills/recommend).
+| Agent | Type |
+|---|---|
+| Claude Code | `/necronomicon:recommend-blood` |
+| Codex | `$recommend-blood` |
+| Pi, Bloodborne | `/skill:recommend-blood` |
+| Antigravity, OpenCode | `/recommend-blood` |
+
+It checks Blood's own packages first, then this index, then reads the best matches at their source. You get one or two picks, each with the line that adds it, the access it asks for, and what speaks against it. It also finds command-line tools, agent skills and Claude Code plugins.
+
+It needs Python 3.10 and git. It searches on your computer, so your code and your questions are not sent to Necronomicon, and it adds nothing until you choose.
 
 ## MCP Integration
 

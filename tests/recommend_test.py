@@ -4,7 +4,7 @@ from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SKILL = ROOT / "plugin/skills/recommend"
+SKILL = ROOT / "plugin/skills/recommend-blood"
 spec = importlib.util.spec_from_file_location("necro", SKILL / "scripts/necro.py")
 necro = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(necro)
@@ -197,6 +197,8 @@ class Packaging(unittest.TestCase):
         self.assertEqual(head[1], SKILL.name)
         self.assertLessEqual(len(head[2]), 1024)
         self.assertNotIn(": ", head[2])
+        # Many agents load this one file, so it cannot lean on what only one of them fills in.
+        self.assertNotRegex(text, r"\$\{?[A-Z]")
         for command in set(re.findall(r"necro\.py (\w+)", text)):
             self.assertEqual(subprocess.run([sys.executable, "-B", str(SKILL / "scripts/necro.py"), command, "--help"], capture_output=True).returncode, 0, command)
 
