@@ -70,6 +70,7 @@ priv fn write_summary_fields(mut w: std.json.Writer, p: Project) {
     if p.purity == .Unmeasured { w.field_null("blood_ratio") } else { w.field_f64("blood_ratio", p.blood_ratio) }
     w.field_str("blood_level", p.purity.slug())
     w.field_bool("archived", p.archived)
+    w.field_bool("has_agent_skill", p.has_agent_skill())
     field_opt_str(mut w, "pushed_at", p.pushed_at)
 }
 
@@ -134,6 +135,15 @@ pub fn write_project_detail(mut w: std.json.Writer, p: Project) {
     w.field_bool("has_package_blood", p.has_package_blood)
     w.field_bool("has_workspace_blood", p.has_workspace_blood)
     w.field_bool("tree_truncated", p.tree_truncated)
+    w.key("agent_skills")
+    w.begin_array()
+    for (name, url) in listed_skills(p) {
+        w.begin_object()
+        w.field_str("name", name)
+        w.field_str("url", url)
+        w.end_object()
+    }
+    w.end_array()
     field_opt_str(mut w, "created_at", p.created_at)
     w.field_i64("last_synced_epoch", p.last_synced_epoch)
     w.field_f64("score", p.score)

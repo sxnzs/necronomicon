@@ -58,7 +58,7 @@ test "search filters and refuses bad parameters" {
         for hit in ["q=library+parsing", "q=codec&license=mit&min_stars=0", "q=parse&has_release=false"] {
             assert body_of(answer_get(cfg, "/api/v1/search", hit)).contains("\"count\":1")
         }
-        for miss in ["q=parser&min_stars=99", "q=parser&license=GPL-3.0", "q=parser&has_release=true"] {
+        for miss in ["q=parser&min_stars=99", "q=parser&license=GPL-3.0", "q=parser&has_release=true", "q=parser&has_agent_skill=true"] {
             assert body_of(answer_get(cfg, "/api/v1/search", miss)).contains("\"count\":0")
         }
         let past = body_of(answer_get(cfg, "/api/v1/search", "q=parser&offset=1"))
@@ -87,7 +87,7 @@ test "search filters and refuses bad parameters" {
         }
         assert body_of(answer_get(cfg, "/api/v1/search", "q=parser&min_stars=99")).contains("Without min_stars 99: 1.")
         assert body_of(answer_get(cfg, "/api/v1/search", "q=parser")).contains("\"hint\":null")
-        for bad in ["", "q=", "q=a&limit=0", "q=a&limit=101", "q=a&category=nope", "q=a&pure_only=maybe", "q=a&has_release=1", "q=a&min_stars=-1", "q=a&offset=x"] {
+        for bad in ["", "q=", "q=a&limit=0", "q=a&limit=101", "q=a&category=nope", "q=a&pure_only=maybe", "q=a&has_release=1", "q=a&has_agent_skill=yes", "q=a&min_stars=-1", "q=a&offset=x"] {
             assert answer_get(cfg, "/api/v1/search", bad).status == 400
         }
     }

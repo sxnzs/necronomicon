@@ -288,6 +288,7 @@ __LIVE__    "/api/v1/adoption.json": {
           "blood_ratio",
           "blood_level",
           "archived",
+          "has_agent_skill",
           "pushed_at"
         ],
         "properties": {
@@ -393,6 +394,10 @@ __LIVE__    "/api/v1/adoption.json": {
             "type": "boolean",
             "description": "True when the owner has made it read-only. Avoid depending on it."
           },
+          "has_agent_skill": {
+            "type": "boolean",
+            "description": "True when the repository ships at least one agent skill (`SKILL.md`) for people to install. Third-party skills are unreviewed: read them before using."
+          },
           "pushed_at": {
             "type": [
               "string",
@@ -430,6 +435,7 @@ __LIVE__    "/api/v1/adoption.json": {
               "has_package_blood",
               "has_workspace_blood",
               "tree_truncated",
+              "agent_skills",
               "created_at",
               "last_synced_epoch",
               "score",
@@ -547,6 +553,28 @@ __LIVE__    "/api/v1/adoption.json": {
               "tree_truncated": {
                 "type": "boolean",
                 "description": "True when GitHub cut the file list short, so the Blood counts are too low."
+              },
+              "agent_skills": {
+                "type": "array",
+                "description": "Agent skills (`SKILL.md` files) it ships for people to install, 20 at most. Third-party skills are unreviewed: read them before using.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "url"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "Name in the skill's own header."
+                    },
+                    "url": {
+                      "type": "string",
+                      "description": "The skill on GitHub, at the commit it was found in.",
+                      "format": "uri"
+                    }
+                  }
+                }
               },
               "created_at": {
                 "type": [
@@ -995,6 +1023,15 @@ const OPENAPI_LIVE_PATHS: str = r##"    "/api/v1/search": {
             "name": "has_release",
             "in": "query",
             "description": "Only projects that have published a release.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "has_agent_skill",
+            "in": "query",
+            "description": "Only projects that ship an agent skill (`SKILL.md`). Third-party skills are unreviewed.",
             "schema": {
               "type": "boolean",
               "default": false

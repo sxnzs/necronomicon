@@ -9,6 +9,7 @@ const finder = library.querySelector(".finder");
 const box = document.getElementById("q");
 const scopes = document.getElementById("scope"), orders = document.getElementById("order");
 const mostlyBlood = document.getElementById("mostly-blood");
+const hasSkill = document.getElementById("has-skill");
 const status = document.getElementById("found"), clearer = finder.querySelector(".clear");
 const none = document.getElementById("no-match");
 const chapters = [...document.querySelectorAll(".chapter")];
@@ -20,10 +21,10 @@ const spines = new Map([...shelves.querySelectorAll(".book")].map((b) => [b.data
 const books = [...document.querySelectorAll(".tile")].map((tile) => ({
   tile, spine: spines.get(tile.dataset.name), chapter: tile.dataset.chapter,
   name: tile.querySelector("b").textContent, owner: tile.querySelector("a + .quiet").textContent,
-  about: tile.dataset.about ?? tile.querySelector("p:not(.love)")?.textContent ?? "",
+  about: tile.dataset.about ?? tile.querySelector("p:not(.love):not(.skill-note)")?.textContent ?? "",
   tags: tile.dataset.style, love: Number(tile.dataset.love),
   stars: Number(tile.dataset.stars), pushed: tile.dataset.pushed,
-  blood: Number(tile.dataset.blood ?? -1),
+  blood: Number(tile.dataset.blood ?? -1), skill: tile.dataset.skill === "1",
 }));
 const search = createIndex(books);
 for (const b of books) mount(b.tile);
@@ -102,6 +103,7 @@ function remember() {
   set("chapter", ribbons.find((r) => r.checked).value, "all");
   set("sort", orders.value, "best");
   set("blood", mostlyBlood.checked ? "1" : "", "");
+  set("skill", hasSkill.checked ? "1" : "", "");
   set("page", view === "list" ? ledger.page : 1, 1);
   for (const [id, p] of pages) set(id, view === "chapters" ? p.page : 1, 1);
   // The name of a chapter opens the chapters, so it leaves with them.
@@ -112,19 +114,19 @@ function remember() {
 let last = "";
 function update() {
   const query = box.value.trim(), scope = scopes.value, chapter = ribbons.find((r) => r.checked).value, sort = orders.value, view = viewNow();
-  const bloodOnly = mostlyBlood.checked;
-  const key = JSON.stringify([query, scope, chapter, sort, view, bloodOnly]);
+  const bloodOnly = mostlyBlood.checked, skillOnly = hasSkill.checked;
+  const key = JSON.stringify([query, scope, chapter, sort, view, bloodOnly, skillOnly]);
   if (key === last) return;
   last = key;
   card.hide();
 
   const { hits, words: matched } = search(query, scope);
   words = matched;
-  const found = hits.map((h) => books[h.index]).filter((b) => !bloodOnly || b.blood >= 50), shown = found.filter((b) => chapter === "all" || b.chapter === chapter);
+  const found = hits.map((h) => books[h.index]).filter((b) => (!bloodOnly || b.blood >= 50) && (!skillOnly || b.skill)), shown = found.filter((b) => chapter === "all" || b.chapter === chapter);
   if (ORDERS[sort]) shown.sort(ORDERS[sort]);
   // Shelved by chapter, or in one run across all of them.
   const run = query !== "" || sort !== "best";
-  const filtered = query !== "" || chapter !== "all" || bloodOnly;
+  const filtered = query !== "" || chapter !== "all" || bloodOnly || skillOnly;
   const counts = new Map();
   for (const b of found) counts.set(b.chapter, (counts.get(b.chapter) ?? 0) + 1);
 
@@ -195,12 +197,14 @@ function clear() {
   box.value = "";
   scopes.value = "all";
   mostlyBlood.checked = false;
+  hasSkill.checked = false;
   ribbons[0].checked = true;
   update();
 }
 
 box.value = asked.get("q") ?? box.value;
 mostlyBlood.checked = asked.get("blood") === "1";
+hasSkill.checked = asked.get("skill") === "1";
 for (const [name, list] of [["in", scopes], ["sort", orders]]) if ([...list.options].some((o) => o.value === asked.get(name))) list.value = asked.get(name);
 (ribbons.find((r) => r.value === asked.get("chapter")) ?? ribbons.find((r) => r.checked) ?? ribbons[0]).checked = true;
 // The name of a chapter in the address opens the chapters.

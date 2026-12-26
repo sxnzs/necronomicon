@@ -109,6 +109,9 @@ pub struct Project {
     pub package_runs: bool = false,
     pub has_workspace_blood: bool = false,
     pub tree_truncated: bool = false,
+    /// The agent skills it ships for people to install, unreviewed, and the commit they were found in.
+    pub agent_skills: Vec<AgentSkill> = [],
+    pub skills_commit: str = "",
     pub regular_bytes: u64 = 0,
     pub languages: Vec<LangBytes> = [],
     pub blood_ratio: f64 = 0.0,
@@ -180,6 +183,11 @@ pub struct HistoryEntry {
 /// Canonical lowercase key for `Project`.
 pub fn Project.key(p: Project) -> str {
     ascii_lower(p.full_name)
+}
+
+/// True when the project ships at least one agent skill that can be linked to.
+pub fn Project.has_agent_skill(p: Project) -> bool {
+    !listed_skills(p).is_empty()
 }
 
 /// Creates a minimal candidate `Project` for an `owner/repo` pair.
@@ -487,6 +495,16 @@ pub fn write_project_json(mut w: std.json.Writer, p: Project) {
     w.field_bool("package_runs", p.package_runs)
     w.field_bool("has_workspace_blood", p.has_workspace_blood)
     w.field_bool("tree_truncated", p.tree_truncated)
+    w.key("agent_skills")
+    w.begin_array()
+    for s in p.agent_skills {
+        w.begin_object()
+        w.field_str("name", s.name)
+        w.field_str("path", s.path)
+        w.end_object()
+    }
+    w.end_array()
+    w.field_str("skills_commit", p.skills_commit)
     w.field_u64("regular_bytes", p.regular_bytes)
     w.key("languages")
     w.begin_array()
@@ -552,6 +570,14 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
             }
         }
     }
+    let skills: Vec<AgentSkill> = []
+    if v.get_view("agent_skills") is .Some(arr) && arr.is_array() {
+        for i in 0..arr.len() {
+            if arr.at_view(i) is .Some(item) && item.is_object() {
+                skills.push(AgentSkill { name: json_str(item, "name", ""), path: json_str(item, "path", "") })
+            }
+        }
+    }
     let cat = Category.parse(json_str(v, "category", "tomes")) ?? .Tomes
     Project {
         full_name: json_str(v, "full_name", ""),
@@ -591,6 +617,8 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
         package_runs: json_bool(v, "package_runs", false),
         has_workspace_blood: json_bool(v, "has_workspace_blood", false),
         tree_truncated: json_bool(v, "tree_truncated", false),
+        agent_skills: skills,
+        skills_commit: json_str(v, "skills_commit", ""),
         regular_bytes: json_u64(v, "regular_bytes", 0),
         languages,
         blood_ratio: json_f64(v, "blood_ratio", 0.0),

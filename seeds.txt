@@ -1004,3 +1004,17 @@ https://github.com/treyorr/platelet
 https://github.com/umararshad4/blood-projects
 https://github.com/voidfab/bloodstream
 https://github.com/welshofer/hemotop
+https://github.com/Aexylus/blood-icons
+https://github.com/danwij/bloodfilled
+https://github.com/Giton22/genai-blood
+https://github.com/Heman10x-NGU/llama.blood
+https://github.com/R1shy/python.blood
+https://github.com/sureshkrishnan-ai/bloodcell
+https://github.com/sureshkrishnan-ai/bloodwork
+https://github.com/WillCraig/goatcounter-cli
+https://github.com/WillCraig/keyloom
+https://github.com/alexanderop/blood-motion
+https://github.com/bangedorrunt/bloody-durable
+https://github.com/bilalbayram/siren
+https://github.com/dinogomez/sanguine
+https://github.com/erayack/bath

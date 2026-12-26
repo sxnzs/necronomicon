@@ -1,0 +1,10 @@
+{
+  "name": "necronomicon",
+  "version": "0.1.0",
+  "description": "Recommends projects written in Blood that fit the code in front of you, with the exact line that adds each one.",
+  "author": { "name": "sxnzs", "url": "https://github.com/sxnzs" },
+  "homepage": "https://sxnzs.github.io/necronomicon/",
+  "repository": "https://github.com/sxnzs/necronomicon",
+  "license": "MIT",
+  "keywords": ["blood", "blood-lang", "libraries", "recommendations"]
+}

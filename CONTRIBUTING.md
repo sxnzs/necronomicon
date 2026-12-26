@@ -22,7 +22,7 @@ You need the [Blood toolchain](https://blood-lang.org/) v0.0.21.
 
 1. Fork the repository and create a branch.
 2. Make your change. [`AGENTS.md`](AGENTS.md) lists the project rules for both people and agents.
-3. Run `blood check`, `blood test`, and `blood lint`. If you changed the website search, also run `node --test tests/*.test.mjs`.
+3. Run `blood check`, `blood test`, and `blood lint`. If you changed the website search, also run `node --test tests/*.test.mjs`. If you changed the plugin, run `python3 -B -m unittest discover -s tests -p '*_test.py'`.
 4. Open a pull request explaining what changed and why. Add a screenshot for visual changes.
 
 The [README](README.md#cli-usage) shows how to sync projects and build the website locally.

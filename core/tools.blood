@@ -29,7 +29,7 @@ pub fn agent_tools() -> Vec<AgentTool> {
             name: "get_project",
             title: "Get one project's full record",
             brief: "Gives one project's full record: clone address, `blood pkg add` command, license, releases and languages.",
-            description: "Get the full record of one project: clone address, the command that adds it as a dependency, license, releases, activity, open issues and languages. Use this before recommending or depending on a project. Takes owner/repo or a GitHub address. When the name is wrong, the answer suggests close ones.",
+            description: "Get the full record of one project: clone address, the command that adds it as a dependency, license, releases, activity, open issues, languages and links to any agent skills it ships. Use this before recommending or depending on a project. Takes owner/repo or a GitHub address. When the name is wrong, the answer suggests close ones.",
         },
         AgentTool {
             name: "compare_projects",
@@ -98,6 +98,7 @@ pub fn render_tool_list(found: Found, title: str) -> str {
     for i in 0..items.len() {
         let p = items[i]
         out.push("${found.offset + i + 1}. ${p.full_name} (${p.category.title()}; ${plural(p.stars, "star", "stars")}; license ${license_text(p)}; release ${or_none(p.latest_release)}; ${blood_text(p)}")
+        if p.has_agent_skill() { out.push("; agent skill (unreviewed)") }
         if p.archived { out.push("; ARCHIVED") }
         out.push(")\n")
         if !p.description.is_empty() { out.push("   ${clean_summary(p.description, 160)}\n") }
@@ -109,7 +110,7 @@ pub fn render_tool_list(found: Found, title: str) -> str {
 
 /// Projects side by side as a Markdown table, one column each.
 pub fn render_comparison(items: Vec<Project>) -> str {
-    let rows: [str; 12] = ["Purpose", "Category", "Stars", "License", "Latest release", "Last push", "Open issues", "Blood code", "Archived", "Has package.blood", "Clone", "Add"]
+    let rows: [str; 13] = ["Purpose", "Category", "Stars", "License", "Latest release", "Last push", "Open issues", "Blood code", "Archived", "Has package.blood", "Agent skill", "Clone", "Add"]
     let out = "| |"
     for p in items { out.push(" ${p.full_name} |") }
     out.push("\n| --- |")
@@ -129,7 +130,8 @@ pub fn render_comparison(items: Vec<Project>) -> str {
                 7 => blood_text(p),
                 8 => if p.archived { "yes" } else { "no" },
                 9 => if p.has_package_blood { "yes" } else { "no" },
-                10 => "https://github.com/${p.full_name}.git",
+                10 => if p.has_agent_skill() { "unreviewed (${p.agent_skills[0].name})" } else { "none" },
+                11 => "https://github.com/${p.full_name}.git",
                 _ => or_none(add_command(p)),
             }
             out.push(" ${clean_summary(cell, 200)} |")

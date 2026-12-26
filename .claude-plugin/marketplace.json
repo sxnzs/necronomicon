@@ -1,0 +1,14 @@
+{
+  "name": "necronomicon",
+  "description": "Find Blood libraries, tools and agent add-ons that fit what you are working on.",
+  "owner": { "name": "sxnzs", "url": "https://github.com/sxnzs" },
+  "plugins": [
+    {
+      "name": "necronomicon",
+      "source": "./plugin",
+      "description": "Recommends projects written in Blood that fit the code in front of you, with the exact line that adds each one.",
+      "category": "development",
+      "tags": ["blood", "libraries", "search", "recommendations"]
+    }
+  ]
+}

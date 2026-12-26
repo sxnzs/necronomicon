@@ -212,7 +212,7 @@ priv fn write_tool_def(mut w: std.json.Writer, tool: core.AgentTool, schema_json
 
 const LIMIT_SCHEMA: str = r#""limit":{"type":"integer","minimum":1,"maximum":100,"default":15,"description":"Most projects to return in one answer"}"#
 const OFFSET_SCHEMA: str = r#""offset":{"type":"integer","minimum":0,"default":0,"description":"Matches to skip. Pass next_offset from the last answer to read on"}"#
-const FILTER_SCHEMA: str = r#""category":{"type":"string","enum":["daemons","spells","charms","gates","relics","tomes"],"description":"charms = libraries and SDKs, spells = command-line tools, daemons = agents, servers and databases, gates = terminal and web interfaces and networking, relics = compilers, systems and games, tomes = guides and lists. Guessed from keywords, so leave it out if a search finds nothing"},"pure_only":{"type":"boolean","description":"Only projects that are at least 90% Blood"},"license":{"type":"string","description":"Only this license, as an SPDX identifier such as MIT or Apache-2.0"},"min_stars":{"type":"integer","minimum":0,"description":"Only projects with at least this many GitHub stars"},"has_release":{"type":"boolean","description":"Only projects that have published a release"}"#
+const FILTER_SCHEMA: str = r#""category":{"type":"string","enum":["daemons","spells","charms","gates","relics","tomes"],"description":"charms = libraries and SDKs, spells = command-line tools, daemons = agents, servers and databases, gates = terminal and web interfaces and networking, relics = compilers, systems and games, tomes = guides and lists. Guessed from keywords, so leave it out if a search finds nothing"},"pure_only":{"type":"boolean","description":"Only projects that are at least 90% Blood"},"license":{"type":"string","description":"Only this license, as an SPDX identifier such as MIT or Apache-2.0"},"min_stars":{"type":"integer","minimum":0,"description":"Only projects with at least this many GitHub stars"},"has_release":{"type":"boolean","description":"Only projects that have published a release"},"has_agent_skill":{"type":"boolean","description":"Only projects that ship an agent skill (SKILL.md). Third-party skills are unreviewed"}"#
 
 /// The arguments a tool takes, as JSON Schema. Calls are checked against it.
 priv fn tool_schema(name: str) -> str {
@@ -298,6 +298,7 @@ priv fn tools_call(id: Option<view std.json.Value>, params: std.json.Value, ix: 
         license: core.json_str(args, "license", ""),
         min_stars: core.json_u64(args, "min_stars", 0),
         has_release: core.json_bool(args, "has_release", false),
+        has_agent_skill: core.json_bool(args, "has_agent_skill", false),
         offset: core.json_u64(args, "offset", 0),
         limit,
     }

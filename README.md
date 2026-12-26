@@ -78,13 +78,42 @@ On Windows, build with `-o out/necronomicon.exe`, and run `.\out\necronomicon.ex
 
 ## The Website
 
-One search covers names, owners, descriptions, and tags, and forgives small typos. Press `/` to start. Filter by chapter or **Mostly Blood** (at least 50% Blood), and sort by best match, most loved, or last updated.
+One search covers names, owners, descriptions, and tags, and forgives small typos. Press `/` to start. Filter by chapter, **Mostly Blood** (at least 50% Blood) or **Agent skill**, and sort by best match, most loved, or last updated.
 
 - **Library**: a bookcase where the most loved projects have the tallest books. Hover one, or use the arrow keys, to see its GitHub cover.
 - **Chapters**: cards with pictures, 8 per page.
 - **List**: one line per project, 14 per page.
 
 The address keeps all of this, so you can share it: `?view=list&q=json&sort=new`. AI agents can start at [`llms.txt`](https://sxnzs.github.io/necronomicon/llms.txt).
+
+## Get Recommendations While You Work
+
+One skill finds Blood projects for the code in front of you, in any agent that reads `SKILL.md` files. For **Antigravity, Codex, OpenCode, Pi and [Bloodborne](https://github.com/sxnzs/bloodborne)**, run this once, with Node.js installed:
+
+```sh
+npx skills add sxnzs/necronomicon -g -a antigravity codex opencode pi
+```
+
+It puts one copy in `~/.agents/skills`, the folder these agents share, and links Antigravity's own folder to it. Bloodborne needs no name in the list, because it reads the same folder. For another agent, add [its name](https://github.com/vercel-labs/skills/blob/main/docs/agents.md), such as `cursor`. The [`skills`](https://github.com/vercel-labs/skills) installer sends anonymous usage data unless you set `DISABLE_TELEMETRY=1`. Without Node.js, copy [`plugin/skills/recommend-blood`](plugin/skills/recommend-blood) into `~/.agents/skills` yourself.
+
+In **Claude Code**, install it as a plugin:
+
+```sh
+/plugin install necronomicon --marketplace sxnzs/necronomicon
+```
+
+Then ask "is there a Blood library for this?", or ask to have your whole project looked over. You can also call the skill by name:
+
+| Agent | Type |
+|---|---|
+| Claude Code | `/necronomicon:recommend-blood` |
+| Codex | `$recommend-blood` |
+| Pi, Bloodborne | `/skill:recommend-blood` |
+| Antigravity, OpenCode | `/recommend-blood` |
+
+It checks Blood's own packages first, then this index, then reads the best matches at their source. You get one or two picks, each with the line that adds it, the access it asks for, and what speaks against it. It also finds command-line tools, agent skills and Claude Code plugins.
+
+It needs Python 3.10 and git. It searches on your computer, so your code and your questions are not sent to Necronomicon, and it adds nothing until you choose.
 
 ## MCP Integration
 
@@ -132,7 +161,7 @@ The server speaks MCP `2026-07-28`, `2025-11-25`, and `2025-06-18`. Its tools:
 - **Choose:** `get_project` (full record, with its `blood pkg add` command) and `compare_projects` (2 to 5 side by side)
 - **Learn:** `compare_languages` and `get_skill`, a guide that teaches agents to use the rest
 
-Search matches every word, in any order and ending. `search_projects` and `list_projects` filter by category, license, stars, releases, and share of Blood (`pure_only` means at least 90%).
+Search matches every word, in any order and ending. `search_projects` and `list_projects` filter by category, license, stars, releases, agent skills (`has_agent_skill`), and share of Blood (`pure_only` means at least 90%).
 
 Clients that support the MCP [skills extension](https://modelcontextprotocol.io/extensions/skills/overview) also find the guide at `skill://necronomicon/SKILL.md`.
 
@@ -182,6 +211,14 @@ Each `sync` adds and refreshes up to `--limit` repositories (default 25), so the
 | Interfaces & Networking | `gates` | TUIs, UIs, terminals, HTTP, networking, editors |
 | Systems & Games | `relics` | Compilers, VMs, OS, hardware, GPU, audio, games |
 | Guides & Lists | `tomes` | Guides, awesome lists, specs, benchmarks, examples |
+
+## Agent Skills
+
+Some projects ship an [agent skill](https://agentskills.io): a `SKILL.md` that teaches an AI agent to use them. Necronomicon finds these, so you can look for a skill as you look for a library: tick **Agent skill** on the website, or ask your agent.
+
+**Nobody has reviewed them.** A skill tells your agent what to do, so read it before you install it. Every link goes to the commit the skill was found in, and Necronomicon keeps only its name and place, never its text.
+
+A skill is listed when it has a name and a description, and stands at the root or in a `skills` folder near the top. Skills for working on the project itself (such as `.claude/skills`), tests, examples, projects copied in from elsewhere, and copies of Blood's own `blood` skill are left out.
 
 ## What It Tracks
 

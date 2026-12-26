@@ -123,6 +123,41 @@ priv fn fetch_manifest(repo: str, at: str) -> Option<core.Manifest> needs { http
     core.read_manifest(std.text.from_utf8_lossy(resp.body.view_of()))
 }
 
+/// Reads one file at `commit` from the raw file host, which does not count against the API limit. That host is
+/// sometimes too busy to answer, and then the API gives the file. `Some(None)` when there is no such file.
+priv fn fetch_file(cfg: GitHubConfig, repo: str, commit: str, path: str) -> Option<Option<str>> needs { http.Client } {
+    let built = try http.ClientRequest.get("https://raw.githubusercontent.com/$repo/$commit/$path").with_header("Accept-Encoding", "identity")
+    let .Ok(req) = built else { return .None }
+    if (try http.Client.execute(req)) is .Ok(resp) {
+        if resp.status == 200 { return .Some(.Some(std.text.from_utf8_lossy(resp.body.view_of()))) }
+        if resp.status == 404 { return .Some(.None) }
+    }
+    let .Ok(got) = (try gh_get_together(cfg, [("/repos/$repo/contents/$path?ref=$commit", "application/vnd.github.raw+json")])) else { return .None }
+    let .Some(body) = got.get_cloned(0) else { return .None }
+    if body.is_none() { .None } else { .Some(body) }
+}
+
+/// Reads the name of each skill at `commit`. The text itself is dropped at once.
+/// `None` when a file could not be read, so that the next sync tries again.
+priv fn fetch_skills(cfg: GitHubConfig, repo: str, commit: str, paths: Vec<str>) -> Option<Vec<core.AgentSkill>> needs { http.Client } {
+    let out: Vec<core.AgentSkill> = []
+    for path in paths {
+        let .Some(file) = fetch_file(cfg, repo, commit, path) else { return .None }
+        let .Some(text) = file else { continue }
+        if core.read_skill_name(text) is .Some(name) { core.add_skill(mut out, repo, core.AgentSkill { name, path: path.clone() }) }
+    }
+    .Some(out)
+}
+
+/// The commit a branch is at.
+priv fn fetch_commit(cfg: GitHubConfig, repo: str, branch: str) -> str needs { http.Client } {
+    if !core.is_safe_ref(branch) { return "" }
+    let .Ok(got) = (try gh_get_together(cfg, [("/repos/$repo/commits/$branch", "application/vnd.github.sha")])) else { return "" }
+    let .Some(body) = got.get_cloned(0) else { return "" }
+    let id = std.text.trim(body ?? "")
+    if core.is_commit(id) { id } else { "" }
+}
+
 /// Reads `full_name` from each search result, looking inside `nested_key` when it is non-empty.
 priv fn search_full_names(body: str, nested_key: str) -> Vec<str> {
     let names: Vec<str> = []
@@ -231,10 +266,13 @@ pub struct TreeScan {
     pub sha256_repo: bool = false,
     pub tree_sha: str = "",
     pub media_paths: Vec<str> = [],
+    /// Every `SKILL.md`, and the folders that look like other people's projects.
+    pub skill_files: Vec<str> = [],
+    pub copied_folders: Vec<str> = [],
 }
 
 /// Raise this when what a scan counts or reads changes, so that every project is scanned again.
-const SCAN_RULES: u64 = 1
+const SCAN_RULES: u64 = 3
 
 priv fn has_dir_segment(path: str, name: str) -> bool {
     path.starts_with("$name/") || path.contains("/$name/")
@@ -249,6 +287,15 @@ priv fn is_vendor_path(path: str) -> bool {
     has_dir_segment(path, "vendor") || has_dir_segment(path, "third_party")
 }
 
+/// The folder of a license file below the root.
+priv fn license_folder(path: str) -> Option<str> {
+    let parts = std.text.split(path, "/")
+    if parts.len() < 2 { return .None }
+    let file = core.ascii_lower(parts[parts.len() - 1])
+    if !(file.starts_with("license") || file.starts_with("licence") || file.starts_with("copying")) { return .None }
+    .Some(path[0..path.len() - file.len() - 1].clone())
+}
+
 /// Scans a GitHub `/git/trees/...` JSON body, skipping cache directories and separating vendored `.blood` files.
 pub fn scan_tree_json(tbody: str) -> TreeScan {
     let scan = TreeScan {}
@@ -257,6 +304,8 @@ pub fn scan_tree_json(tbody: str) -> TreeScan {
     scan.tree_sha = core.json_str(tv, "sha", "")
     scan.sha256_repo = scan.tree_sha.len() == 64
     let .Some(entries) = tv.get_view("tree") else { return scan }
+    let licensed_folders: Vec<str> = []
+    let package_folders: Vec<str> = []
     if !entries.is_array() { return scan }
     for i in 0..entries.len() {
         let .Some(entry) = entries.at_view(i) else { continue }
@@ -276,15 +325,22 @@ pub fn scan_tree_json(tbody: str) -> TreeScan {
             scan.blood_files += 1
             scan.blood_bytes += size
         }
+        if (path == "SKILL.md" || path.ends_with("/SKILL.md")) && size <= core.SKILL_LARGEST { scan.skill_files.push(path.clone()) }
+        if license_folder(path) is .Some(folder) { if !licensed_folders.contains(folder) { licensed_folders.push(folder) } }
         if core.is_media_path(path) { scan.media_paths.push(path.clone()) }
         if path == "package.blood" || path.ends_with("/package.blood") {
             scan.has_pkg = true
+            if path != "package.blood" { package_folders.push(path[0..path.len() - 14].clone()) }
             if path == "package.blood" { scan.has_root_pkg = true }
         }
         if path == "workspace.blood" || path.ends_with("/workspace.blood") {
             scan.has_ws = true
         }
     }
+    // A package with its own license is still the project's own. Anything else was copied in.
+    let copied: Vec<str> = []
+    for folder in licensed_folders { if !package_folders.contains(folder) { copied.push(folder.clone()) } }
+    scan.copied_folders = copied
     scan
 }
 
@@ -299,6 +355,8 @@ pub struct RepoSnapshot {
     pub license: str = "",
     pub default_branch: str = "main",
     pub tree_sha: str = "",
+    /// The commit `tree_sha` belongs to.
+    pub commit_sha: str = "",
     pub topics: Vec<str> = [],
     pub stars: u64 = 0,
     pub forks: u64 = 0,
@@ -328,7 +386,7 @@ priv fn graphql_chunk_query(chunk: Vec<(str, str)>) -> str {
     let q = "query {"
     for i in 0..chunk.len() {
         let (owner, name) = chunk[i]
-        q.push(" r$i: repository(owner:\"$owner\",name:\"$name\"){nameWithOwner name owner{login} url homepageUrl description licenseInfo{spdxId} defaultBranchRef{name target{... on Commit{tree{oid}}}} repositoryTopics(first:20){nodes{topic{name}}} stargazerCount forkCount watchers{totalCount} issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount} isArchived createdAt pushedAt releases(first:5,orderBy:{field:CREATED_AT,direction:DESC}){totalCount nodes{tagName}} languages(first:20,orderBy:{field:SIZE,direction:DESC}){edges{size node{name}}} object(expression:\"HEAD:README.md\"){... on Blob{text}} readmeLower:object(expression:\"HEAD:readme.md\"){... on Blob{text}} readmeTitle:object(expression:\"HEAD:Readme.md\"){... on Blob{text}}}")
+        q.push(" r$i: repository(owner:\"$owner\",name:\"$name\"){nameWithOwner name owner{login} url homepageUrl description licenseInfo{spdxId} defaultBranchRef{name target{... on Commit{oid tree{oid}}}} repositoryTopics(first:20){nodes{topic{name}}} stargazerCount forkCount watchers{totalCount} issues(states:OPEN){totalCount} pullRequests(states:OPEN){totalCount} isArchived createdAt pushedAt releases(first:5,orderBy:{field:CREATED_AT,direction:DESC}){totalCount nodes{tagName}} languages(first:20,orderBy:{field:SIZE,direction:DESC}){edges{size node{name}}} object(expression:\"HEAD:README.md\"){... on Blob{text}} readmeLower:object(expression:\"HEAD:readme.md\"){... on Blob{text}} readmeTitle:object(expression:\"HEAD:Readme.md\"){... on Blob{text}}}")
     }
     q.push(" }")
     let w = std.json.Writer.new()
@@ -352,11 +410,13 @@ priv fn parse_graphql_snapshot(node: std.json.Value) -> Option<RepoSnapshot> {
     }
     let default_branch = "main"
     let tree_sha = ""
+    let commit_sha = ""
     if node.get_view("defaultBranchRef") is .Some(br) && br.is_object() {
         let bname = core.json_str(br, "name", "")
         if !bname.is_empty() { default_branch = bname }
         if br.get_view("target") is .Some(tgt) && tgt.get_view("tree") is .Some(tr) {
             tree_sha = core.json_str(tr, "oid", "")
+            commit_sha = core.json_str(tgt, "oid", "")
         }
     }
     let topics: Vec<str> = []
@@ -420,6 +480,7 @@ priv fn parse_graphql_snapshot(node: std.json.Value) -> Option<RepoSnapshot> {
         license,
         default_branch,
         tree_sha,
+        commit_sha,
         topics,
         stars: core.json_u64(node, "stargazerCount", 0),
         forks: core.json_u64(node, "forkCount", 0),
@@ -522,6 +583,7 @@ priv fn finish_project(
     has_ws: bool,
     truncated: bool,
     visuals: core.Visuals,
+    agent_skills: Vec<core.AgentSkill>,
     now_epoch: i64,
 ) -> core.Project {
     let prev_stars = snap.stars
@@ -580,6 +642,8 @@ priv fn finish_project(
         package_runs,
         has_workspace_blood: has_ws,
         tree_truncated: truncated,
+        agent_skills: agent_skills.clone(),
+        skills_commit: if agent_skills.is_empty() { "" } else { snap.commit_sha },
         regular_bytes: snap.regular_bytes,
         languages: snap.languages,
         discord_mentions: mentions,
@@ -608,16 +672,40 @@ priv fn can_reuse_scan(old: core.Project, snap: RepoSnapshot) -> bool {
         && !(old.has_package_blood && old.package_ref.is_empty())
 }
 
+/// The skills in a scanned tree, and in `snap` the commit they stand in. When they cannot be read, those known
+/// before stay, at the commit they were found in, and the second value is false: scan again.
+priv fn scan_skills(cfg: GitHubConfig, mut snap: RepoSnapshot, scan: TreeScan, existing: Option<core.Project>) -> (Vec<core.AgentSkill>, bool) needs { http.Client } {
+    if existing is .Some(old) && core.is_commit(old.skills_commit) && old.scan_rules == SCAN_RULES && old.full_name == snap.full_name
+        && !scan.tree_sha.is_empty() && old.tree_sha == scan.tree_sha {
+        if !core.is_commit(snap.commit_sha) { snap.commit_sha = old.skills_commit.clone() }
+        return (old.agent_skills.clone(), true)
+    }
+    if !scan.tree_sha.is_empty() && read_skills(cfg, mut snap, scan) is .Some(found) { return (found, true) }
+    let .Some(old) = existing else { return ([], false) }
+    snap.commit_sha = old.skills_commit.clone()
+    (old.agent_skills.clone(), false)
+}
+
+priv fn read_skills(cfg: GitHubConfig, mut snap: RepoSnapshot, scan: TreeScan) -> Option<Vec<core.AgentSkill>> needs { http.Client } {
+    let paths = core.skill_paths(scan.skill_files, scan.copied_folders)
+    if paths.is_empty() { return .Some([]) }
+    if !core.is_commit(snap.commit_sha) { snap.commit_sha = fetch_commit(cfg, snap.full_name, snap.default_branch) }
+    if snap.commit_sha.is_empty() { return .None }
+    fetch_skills(cfg, snap.full_name, snap.commit_sha, paths)
+}
+
 /// Enriches a repository from a GraphQL `RepoSnapshot`. Skips `/git/trees` when nothing it depends on changed.
 pub fn enrich_repo_from_snapshot(
     cfg: GitHubConfig, move snap: RepoSnapshot, existing: Option<core.Project>, now_epoch: i64,
 ) -> core.Project needs { http.Client } fails { NetError } {
     if existing is .Some(old) && can_reuse_scan(old, snap) {
+        // The same files, so the skills are just as true at the newer commit.
+        if !core.is_commit(snap.commit_sha) { snap.commit_sha = old.skills_commit.clone() }
         return finish_project(
             move snap, existing, old.blood_files, old.blood_bytes, old.vendored_blood_files,
             old.skipped_cache_files, old.tree_sha, old.has_package_blood,
             old.package_name, old.package_ref, old.package_runs,
-            old.has_workspace_blood, old.tree_truncated, old.visuals, now_epoch,
+            old.has_workspace_blood, old.tree_truncated, old.visuals, old.agent_skills, now_epoch,
         )
     }
     let tree_ref = if !snap.tree_sha.is_empty() { snap.tree_sha.clone() } else { snap.default_branch.clone() }
@@ -626,11 +714,12 @@ pub fn enrich_repo_from_snapshot(
     let unread = scan.tree_sha.is_empty()
     if unread && !snap.tree_sha.is_empty() && existing is .Some(old) && old.last_synced_epoch > 0 {
         // The files are there but could not be listed. Keep the old counts, with no tree, so the next sync scans again.
+        snap.commit_sha = old.skills_commit.clone()
         return finish_project(
             move snap, existing, old.blood_files, old.blood_bytes, old.vendored_blood_files,
             old.skipped_cache_files, "", old.has_package_blood,
             old.package_name, old.package_ref, old.package_runs,
-            old.has_workspace_blood, old.tree_truncated, old.visuals, now_epoch,
+            old.has_workspace_blood, old.tree_truncated, old.visuals, old.agent_skills, now_epoch,
         )
     }
     let tree_sha = if unread || snap.tree_sha.is_empty() { scan.tree_sha.clone() } else { snap.tree_sha.clone() }
@@ -640,10 +729,12 @@ pub fn enrich_repo_from_snapshot(
     )
     let visuals = core.read_visuals(snap.full_name, snap.description, snap.readme, scan.media_paths)
     if preview_is_moving_webp(visuals.preview_url) { visuals.mark_moving() }
+    let (skills, skills_read) = scan_skills(cfg, mut snap, scan, existing)
+    if !skills_read { tree_sha = "" }
     finish_project(
         move snap, existing, scan.blood_files, scan.blood_bytes, scan.vendored_blood_files,
         scan.skipped_cache_files, tree_sha, scan.has_pkg, manifest.name, package_ref,
-        manifest.runs, scan.has_ws, scan.truncated, visuals, now_epoch,
+        manifest.runs, scan.has_ws, scan.truncated, visuals, skills, now_epoch,
     )
 }
 
@@ -730,10 +821,11 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
         languages: langs,
         readme,
     }
+    let (skills, skills_read) = scan_skills(cfg, mut snap, scan, existing)
     finish_project(
         move snap, existing, scan.blood_files, scan.blood_bytes, scan.vendored_blood_files,
-        scan.skipped_cache_files, scan.tree_sha, scan.has_pkg, manifest.name, package_ref,
-        manifest.runs, scan.has_ws, scan.truncated, visuals, now_epoch,
+        scan.skipped_cache_files, if skills_read { scan.tree_sha.clone() } else { "" }, scan.has_pkg, manifest.name, package_ref,
+        manifest.runs, scan.has_ws, scan.truncated, visuals, skills, now_epoch,
     )
 }
 

@@ -15,7 +15,7 @@ pub struct ServeConfig {
     pub site_dir: str = "site",
 }
 
-priv fn search_params() -> Vec<str> { ["q", "category", "license", "min_stars", "has_release", "pure_only", "limit", "offset"] }
+priv fn search_params() -> Vec<str> { ["q", "category", "license", "min_stars", "has_release", "has_agent_skill", "pure_only", "limit", "offset"] }
 
 /// An answer before it becomes an `http.Response`.
 pub struct Reply {
@@ -66,6 +66,10 @@ priv fn search_reply(cfg: ServeConfig, query: str) -> Reply {
             "has_release" => {
                 if value != "true" && value != "false" { return bad_request("has_release must be true or false, not ${core.quoted(value)}.") }
                 s.has_release = value == "true"
+            }
+            "has_agent_skill" => {
+                if value != "true" && value != "false" { return bad_request("has_agent_skill must be true or false, not ${core.quoted(value)}.") }
+                s.has_agent_skill = value == "true"
             }
             "license" => s.license = std.text.trim(value),
             "min_stars" => {

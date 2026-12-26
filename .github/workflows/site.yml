@@ -45,6 +45,7 @@ jobs:
           blood test
           blood build app.main --release -o out/necronomicon
           node --test tests/*.test.mjs
+          python3 -B -m unittest discover -s tests -p '*_test.py'
 
       # The catalog carries over between runs, so star changes and new projects add up.
       - name: Restore the catalog
