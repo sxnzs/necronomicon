@@ -29,30 +29,34 @@ test "site escapes third-party text and ranks by love" {
     loved.description = "CLI <script>alert('x')</script>"
     loved.visuals.preview_url = "https://raw.githubusercontent.com/b/loved/HEAD/a.gif"
     loved.visuals.preview_alt = "\"><img onerror=x>"
+    loved.visuals.preview_moves = true
     loved.discord_mentions.push(DiscordMention { message_id: "1", channel_id: "2", author: "someone", timestamp: "", excerpt: "private words", url: "", reactions: 9 })
-    state.projects = [quiet, loved]
+    let drawn = Project.candidate("c", "drawn", "manual", 1)
+    drawn.visuals.preview_url = "https://raw.githubusercontent.com/c/drawn/HEAD/card.svg"
+    state.projects = [quiet, loved, drawn]
     rank_projects(mut state.projects, 1)
     assert beloved_projects(state.projects, 1)[0].full_name == "b/loved"
     let html = render_site_html(state)
     assert !html.contains("<script>alert")
     assert !html.contains("<img onerror")
+    assert html.contains("<span role=\"img\" aria-label=\"&quot;&gt;&lt;img onerror=x&gt;\"><picture><source media=\"(prefers-reduced-motion: reduce)\" srcset=\"still.svg\"><img src=\"https://raw.githubusercontent.com/b/loved/HEAD/a.gif\" alt=\"\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></picture></span></span>")
+    assert !html.contains("<span class=\"picture\" role=")
+    assert html.contains("<span class=\"picture whole\"><svg class=\"specimen\" viewBox=\"0 -.5 32 20\"")
+    assert html.contains("</svg><span role=\"img\" aria-label=\"Preview of drawn\"><picture><img src=\"https://raw.githubusercontent.com/c/drawn/HEAD/card.svg\" alt=\"\"")
+    assert !html.contains("<span class=\"picture whole\" role=")
+    assert html.contains("src=\"https://opengraph.githubassets.com/1/a/quiet\" alt=\"\"")
     assert html.contains("2 stars and 9 reactions")
     assert html.contains("<li class=\"book ") && html.contains("size4")
     assert !html.contains("private words")
 }
 
-test "site gives the search each full description, escaped" {
+test "a card shows a short, escaped description" {
     let p = Project.candidate("a", "wordy", "manual", 1)
-    p.stars = 7
-    p.pushed_at = "2026-12-20T10:00:00Z"
-    p.description = "${"long ".repeat(40)}\"><b>tail"
-    let state = GrimoireState { projects: [p] }
-    let html = render_site_html(state)
-    assert html.contains(" data-about=\"long ") && html.contains("&quot;&gt;&lt;b&gt;tail\">")
-    assert html.contains("data-name=\"a/wordy\"><a href")
+    p.description = "\"><b>head ${"long ".repeat(40)}zebra"
+    let html = render_site_html(GrimoireState { projects: [p] })
+    assert html.contains("&quot;&gt;&lt;b&gt;head long") && !html.contains("zebra") && !html.contains("<b>head")
     assert html.contains("name=\"chapter\" value=\"tomes\"")
     assert html.contains("https://opengraph.githubassets.com;")
-    assert html.contains(" data-stars=\"7\" data-pushed=\"2026-12-20T10:00:00Z\"")
 }
 
 test "a mostly foreign repository found by code search does not count as beloved" {
@@ -72,9 +76,15 @@ test "specimens are stable, differ by name, and stay on the canvas" {
     let a = specimen_svg("orhun/batatui")
     assert a == specimen_svg("orhun/batatui")
     assert a != specimen_svg("rvcas/spatter")
+    assert a.contains("<svg class=\"specimen\" viewBox=\"0 -.5 32 20\" shape-rendering=\"crispEdges\" aria-hidden=\"true\">")
+    assert a.contains("<path class=\"c\" stroke-width=\"2\" d=\"M16 3.5v12\"/>")
+    // Neighbouring cells become one stroke, so the same rows always give the same run encoding.
+    assert a.contains("<path class=\"b\" d=\"M14 5h1m2 0h1M12 6h3m2 0h3")
     for i in 0..60 {
         let svg = specimen_svg("owner/project-$i")
         assert !svg.contains("M-") && !svg.contains("M32 ") && !svg.contains("M33 ")
+        // The page draws one for every project.
+        assert svg.len() < 1_100
     }
 }
 

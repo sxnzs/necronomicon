@@ -128,7 +128,8 @@ fn push_spire(mut path: str, x: u64, w: u64, shoulder: u64, tip: u64, base: u64)
 }
 
 /// An inline moonlit cathedral backdrop: crimson sky, blood moon halo, two deterministic Gothic skylines,
-/// drifting fog bands and embers. Motion lives in CSS and respects reduced motion.
+/// drifting fog bands and embers. Motion lives in CSS and respects reduced motion. What moves is in drawings of
+/// its own, moved whole, so the browser never has to draw the still city again.
 fn push_cathedral(mut out: str) {
     out.push("<svg class=\"cathedral\" viewBox=\"0 0 1440 900\" preserveAspectRatio=\"xMidYMax slice\" aria-hidden=\"true\">\n")
     out.push("<defs>\n")
@@ -184,19 +185,21 @@ fn push_cathedral(mut out: str) {
     }
     out.push("<path class=\"skyline front\" d=\"$front\" fill=\"#12060a\"/>\n")
     out.push("<path class=\"windows\" d=\"$windows\" fill=\"#ff9a55\" opacity=\"0.38\"/>\n")
-    out.push("<g class=\"fog fog-a\" fill=\"url(#cathedral-fog)\"><ellipse cx=\"320\" cy=\"720\" rx=\"620\" ry=\"90\"/><ellipse cx=\"1080\" cy=\"690\" rx=\"560\" ry=\"76\"/></g>\n")
-    out.push("<ellipse class=\"fog fog-b\" cx=\"760\" cy=\"790\" rx=\"760\" ry=\"84\" fill=\"url(#cathedral-fog)\"/>\n")
-    out.push("<ellipse class=\"fog fog-c\" cx=\"380\" cy=\"840\" rx=\"720\" ry=\"72\" fill=\"url(#cathedral-fog)\"/>\n")
-    let embers = ""
-    let eseed = 777u64
-    for _ in 0..26 {
-        let ex = 40 + site_next(mut eseed, 1360)
-        let ey = 300 + site_next(mut eseed, 560)
-        let er = 1 + site_next(mut eseed, 2)
-        embers.push("<circle class=\"ember\" cx=\"$ex\" cy=\"$ey\" r=\"$er\"/>")
-    }
-    out.push("<g class=\"embers\">$embers</g>\n")
     out.push("</svg>\n")
+    let fog = "viewBox=\"0 600 1440 300\" preserveAspectRatio=\"xMidYMax slice\" aria-hidden=\"true\""
+    out.push("<svg class=\"fog fog-a\" $fog><g fill=\"url(#cathedral-fog)\"><ellipse cx=\"320\" cy=\"720\" rx=\"620\" ry=\"90\"/><ellipse cx=\"1080\" cy=\"690\" rx=\"560\" ry=\"76\"/></g></svg>\n")
+    out.push("<svg class=\"fog fog-b\" $fog><g fill=\"url(#cathedral-fog)\"><ellipse cx=\"760\" cy=\"790\" rx=\"760\" ry=\"84\"/><ellipse cx=\"380\" cy=\"840\" rx=\"720\" ry=\"72\"/></g></svg>\n")
+    let eseed = 777u64
+    for group in 0..4 {
+        out.push("<svg class=\"embers e$group\" viewBox=\"0 300 1440 600\" preserveAspectRatio=\"xMidYMax slice\" aria-hidden=\"true\">")
+        for _ in 0..7 {
+            let ex = 40 + site_next(mut eseed, 1360)
+            let ey = 300 + site_next(mut eseed, 560)
+            let er = 1 + site_next(mut eseed, 2)
+            out.push("<circle cx=\"$ex\" cy=\"$ey\" r=\"$er\"/>")
+        }
+        out.push("</svg>\n")
+    }
 }
 
 /// A chapter's name in the hero, linked to where that chapter is in one of the views.
@@ -264,17 +267,19 @@ fn push_picture(mut out: str, p: Project) {
     let v = p.visuals
     if v.preview_url.is_empty() {
         // The cover only repeats the name and description beside it, so it needs no words of its own.
-        out.push("<span class=\"picture cover\">${specimen_svg(p.full_name)}<img src=\"${html_escape(cover_url(p))}\" alt=\"\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></span>")
+        out.push("<span class=\"picture cover\">${specimen_svg(p.full_name)}<picture><img src=\"${html_escape(cover_url(p))}\" alt=\"\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></picture></span>")
         return
     }
     let alt = if v.preview_alt.is_empty() { "Preview of ${p.name}" } else { v.preview_alt }
     let whole = ascii_lower(v.preview_url).ends_with(".svg")
-    out.push("<span class=\"picture${if whole { " whole" } else { "" }}\">${specimen_svg(p.full_name)}<picture>")
+    // The words are on the picture inside the frame, so list mode hides them with it. A picture without its own
+    // takes no room if it fails, so its insect shows.
+    out.push("<span class=\"picture${if whole { " whole" } else { "" }}\">${specimen_svg(p.full_name)}<span role=\"img\" aria-label=\"${html_escape(alt)}\"><picture>")
     if v.preview_moves {
         // A still image for people who ask for reduced motion.
         out.push("<source media=\"(prefers-reduced-motion: reduce)\" srcset=\"still.svg\">")
     }
-    out.push("<img src=\"${html_escape(v.preview_url)}\" alt=\"${html_escape(alt)}\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></picture></span>")
+    out.push("<img src=\"${html_escape(v.preview_url)}\" alt=\"\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></picture></span></span>")
 }
 
 /// One framed picture on the wall. The large and wide frames show the description; CSS hides it on the rest.
@@ -482,7 +487,7 @@ priv fn push_library(mut out: str, state: GrimoireState, buckets: Vec<Vec<u64>>,
             let mostly = if site_mostly(p) { "1" } else { "0" }
             let skill = if site_has_skill(p) { "1" } else { "0" }
             let title = html_escape(site_book_title(p))
-            out.push("<li class=\"book ${c.slug()} size${book_size(p.love())} cloth$cloth${if p.name.len() > SPINE_NAME { " long" } else { "" }}\" data-mostly=\"$mostly\" data-skill=\"$skill\" data-name=\"${html_escape(p.full_name)}\"><a href=\"${project_link(p)}\" tabindex=\"-1\" title=\"$title\"><span>${html_escape(p.name)}</span></a></li>\n")
+            out.push("<li class=\"book ${c.slug()} size${book_size(p.love())} cloth$cloth${if p.name.len() > SPINE_NAME { " long" } else { "" }}\" data-mostly=\"$mostly\" data-skill=\"$skill\"><a href=\"${project_link(p)}\" tabindex=\"-1\" title=\"$title\"><span>${html_escape(p.name)}</span></a></li>\n")
         }
     }
     out.push("<li class=\"prop skull\" aria-hidden=\"true\"></li>\n<li class=\"prop candles\" aria-hidden=\"true\"></li>\n</ul>\n")
@@ -495,17 +500,10 @@ fn push_tile(mut out: str, p: Project, terms: Vec<str>) {
     if p.stars > 0 { facts.push(plural(p.stars, "star", "stars")) }
     if p.purity != .Unmeasured { facts.push("${format_fixed(p.blood_ratio * 100.0, 0)}% Blood") }
     if p.vendored_blood_files > 0 { facts.push("${p.vendored_blood_files} vendored") }
-    // Rounded down, so 49.8% does not pass for the half that Mostly Blood asks for.
-    let blood_pct = if p.purity == .Unmeasured { "-1" } else { format_fixed(std.f64.floor(p.blood_ratio * 100.0), 0) }
     let mostly = if site_mostly(p) { "1" } else { "0" }
     let skills = listed_skills(p)
     let has_skill = if skills.is_empty() { "0" } else { "1" }
-    let skill_names = ""
-    for (name, _) in skills { skill_names.push(" $name") }
-    out.push("<li class=\"tile ${p.category.slug()}\" data-name=\"${html_escape(p.full_name)}\" data-chapter=\"${p.category.slug()}\" data-love=\"${p.love()}\" data-stars=\"${p.stars}\" data-pushed=\"${html_escape(p.pushed_at)}\" data-blood=\"$blood_pct\" data-mostly=\"$mostly\" data-skill=\"$has_skill\" data-style=\"${html_escape("${join_tags(p.visuals.look)} ${join_tags(p.visuals.motion)} ${join_tags(p.topics)}$skill_names")}\"")
-    // The tile shows a shortened description. The search reads all of it.
-    if p.description.len() > TILE_SUMMARY { out.push(" data-about=\"${html_escape(clean_summary(p.description, 2_000))}\"") }
-    out.push(">")
+    out.push("<li class=\"tile ${p.category.slug()}\" data-mostly=\"$mostly\" data-skill=\"$has_skill\">")
     out.push("<a href=\"${project_link(p)}\">")
     push_picture(mut out, p)
     out.push("<b>${site_mark_text(p.name, terms)}</b></a><span class=\"quiet\">${html_escape(p.owner)}</span>")

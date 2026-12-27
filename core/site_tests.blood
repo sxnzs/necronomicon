@@ -45,7 +45,7 @@ test "site is pure HTML with zero scripts and an inline cathedral hero" {
     assert html.contains("<svg class=\"cathedral\" viewBox=\"0 0 1440 900\" preserveAspectRatio=\"xMidYMax slice\" aria-hidden=\"true\">")
     assert html.contains("id=\"cathedral-sky\"") && html.contains("id=\"cathedral-halo\"") && html.contains("id=\"cathedral-moon\"")
     assert html.contains("radialGradient") && html.contains("class=\"skyline back\"") && html.contains("class=\"skyline front\"")
-    assert html.contains("class=\"fog fog-a\"") && html.contains("class=\"fog fog-b\"") && html.contains("class=\"embers\"") && html.contains("class=\"ember\"")
+    assert html.contains("class=\"fog fog-a\"") && html.contains("class=\"fog fog-b\"") && html.contains("class=\"embers e0\"")
     assert html.contains("<span class=\"nest\"><span class=\"lancet\"")
     assert html.contains("class=\"insect i0\"") && html.contains("class=\"insect i1\"")
     // At most three specimens per chapter, even with more projects.
@@ -69,15 +69,10 @@ test "site is pure HTML with zero scripts and an inline cathedral hero" {
 
 test "site marks mostly Blood and agent skills on both spines and cards" {
     let html = render_site_html(site_test_state())
-    let charms_book = "<li class=\"book charms size4 cloth"
-    assert html.contains(charms_book)
-    assert html.contains("data-mostly=\"1\" data-skill=\"1\" data-name=\"ann/parserkit\"><a href")
-    assert html.contains("data-mostly=\"0\" data-skill=\"0\" data-name=\"bob/daemonrun\"><a href")
-    assert html.contains("title=\"parserkit by ann — 12 stars, Parser library for JSON\"")
-    assert html.contains("data-mostly=\"1\" data-skill=\"1\" data-style=")
-    assert html.contains("data-mostly=\"0\" data-skill=\"0\" data-style=")
-    assert html.contains("data-mostly=\"0\"") && html.contains("data-mostly=\"1\"")
-    assert html.contains("data-skill=\"0\"") && html.contains("data-skill=\"1\"")
+    assert html.contains("<li class=\"book charms size4 cloth2\" data-mostly=\"1\" data-skill=\"1\"><a href=\"https://github.com/ann/parserkit\" tabindex=\"-1\" title=\"parserkit by ann — 12 stars, Parser library for JSON\">")
+    assert html.contains("<li class=\"book daemons size3 cloth2\" data-mostly=\"0\" data-skill=\"0\"><a href=\"https://github.com/bob/daemonrun\" tabindex=\"-1\" title=\"daemonrun by bob — 3 stars, Agent runner &lt;script&gt;alert(1)&lt;/script&gt;\">")
+    assert html.contains("<li class=\"tile charms\" data-mostly=\"1\" data-skill=\"1\"><a href=\"https://github.com/ann/parserkit\">")
+    assert html.contains("<li class=\"tile daemons\" data-mostly=\"0\" data-skill=\"0\"><a href=\"https://github.com/bob/daemonrun\">")
     assert html.contains("data-chapter=\"charms\"") && html.contains("id=\"charms\"")
     assert html.contains("<a class=\"skill-link\" href=\"https://github.com/ann/parserkit/blob/0123456789abcdef0123456789abcdef01234567/skills/kit/SKILL.md\"")
 }

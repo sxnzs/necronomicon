@@ -91,11 +91,11 @@ test "a project just under half Blood is not marked as half" {
     state.projects.push(p)
     rank_projects(mut state.projects, 1)
     assert state.projects[0].purity == .Hybrid
-    assert render_site_html(state).contains("data-blood=\"49\"")
+    assert render_site_html(state).contains("data-mostly=\"0\"")
     state.projects[0].blood_bytes = 500
     state.projects[0].regular_bytes = 500
     rank_projects(mut state.projects, 1)
-    assert render_site_html(state).contains("data-blood=\"50\"")
+    assert render_site_html(state).contains("data-mostly=\"1\"")
 }
 
 test "agent skill filter, unreviewed link, detail and SKILL.md warnings render cleanly" {
