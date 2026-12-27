@@ -6,7 +6,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [".github/workflows/release.yml", ".github/scripts/smoke.py", "Dockerfile", ".dockerignore"]
+    paths: [".github/workflows/release.yml", "Dockerfile", ".dockerignore"]
   workflow_dispatch:
 
 permissions:
@@ -70,7 +70,7 @@ jobs:
           blood pkg fetch
           blood check
           blood test
-          blood build app.main --release -o "out/necronomicon$exe"
+          blood build app.main --release --opt 3 -o "out/necronomicon$exe"
           folder="necronomicon-${{ matrix.name }}"
           mkdir "$folder"
           cp -r "out/necronomicon$exe" site LICENSE README.md "$folder/"
@@ -80,8 +80,7 @@ jobs:
       - name: Check that it runs
         run: |
           set -euo pipefail
-          python=$(command -v python3 || command -v python)
-          "$python" .github/scripts/smoke.py "$BIN" "$FOLDER/site"
+          "$BIN" smoke "$BIN" "$FOLDER/site"
 
       # README.md promises Ubuntu 22.04, which has glibc 2.35.
       - name: Check that it runs on older Linux
@@ -132,7 +131,10 @@ jobs:
           docker run --rm necronomicon --help | head -1
           printf '#!/bin/sh\nexec docker run --rm -i --network host necronomicon "$@"\n' > ../in-docker
           chmod +x ../in-docker
-          python3 .github/scripts/smoke.py ../in-docker /app/site
+          cid=$(docker create necronomicon)
+          docker cp "$cid:/app/necronomicon" ../necro-smoke
+          docker rm "$cid"
+          ../necro-smoke smoke ../in-docker /app/site
 
       # The exact commands README.md and the API page give.
       - name: Check the commands in the docs

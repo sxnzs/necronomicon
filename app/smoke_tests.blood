@@ -1,0 +1,25 @@
+namespace app
+
+test "smoke checks MCP answers and HTTP responses" {
+    let good = ""
+    good.push("{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"isError\":false,\"structuredContent\":{\"count\":42}}}\n")
+    good.push("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":false,\"content\":[]}}\n")
+    good.push("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"isError\":false,\"content\":[]}}\n")
+    assert check_mcp_smoke_output(good) == .Ok(3)
+
+    let zero = ""
+    zero.push("{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"isError\":false,\"structuredContent\":{\"count\":0}}}\n")
+    zero.push("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":false}}\n")
+    zero.push("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"isError\":false}}\n")
+    assert check_mcp_smoke_output(zero).is_err()
+
+    let errored = ""
+    errored.push("{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"isError\":true,\"structuredContent\":{\"count\":5}}}\n")
+    errored.push("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":false}}\n")
+    errored.push("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"isError\":false}}\n")
+    assert check_mcp_smoke_output(errored).is_err()
+
+    assert parse_http_smoke_response("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello") == .Ok((200u16, 5u64))
+    assert parse_http_smoke_response("HTTP/1.1 404 Not Found\r\n\r\nno") == .Ok((404u16, 2u64))
+    assert parse_http_smoke_response("not http").is_err()
+}

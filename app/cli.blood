@@ -54,6 +54,7 @@ priv fn help_text() -> str {
     out.push("  necronomicon export [--out DIR]    Export GRIMOIRE.md, grimoire.json, and SKILL.md\n")
     out.push("  necronomicon site --out DIR        Write the website's pages from the tracked projects\n")
     out.push("  necronomicon verify --out DIR      Verify built website files, privacy, and JS hygiene\n")
+    out.push("  necronomicon smoke BIN SITE_DIR    Smoke-test a built binary's MCP and HTTP server\n")
     out.push("  necronomicon serve [options]       Serve the website, JSON API and MCP over HTTP\n")
     out.push("  necronomicon mcp [--remote]        Start stdio MCP server\n\n")
     out.push("Options:\n")
@@ -196,6 +197,7 @@ priv fn run_one_sync(
 priv fn misused(cmd: str, words: Vec<str>, filters: bool, enrich_offline: bool) -> str {
     let most_words = match cmd {
         "inspect" | "ingest" => 1,
+        "smoke" => 2,
         "sync" | "watch" | "rank" | "beloved" | "site" | "verify" | "new" | "share" | "export" | "mcp" | "serve" => 0,
         // A search takes any number, and an unknown command is told so.
         _ => words.len(),
@@ -208,7 +210,7 @@ priv fn misused(cmd: str, words: Vec<str>, filters: bool, enrich_offline: bool) 
 
 /// Executes the Necronomicon CLI against `args` (excluding argv[0]).
 pub fn run_cli(args: Vec<str>) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, http.Client } {
     if args.is_empty() {
         write_stdout(help_text())
         return 0
@@ -587,6 +589,13 @@ pub fn run_cli(args: Vec<str>) -> u8
             0
         }
         "mcp" => run_mcp_stdio(mut open_index(data_dir, remote)),
+        "smoke" => {
+            if positionals.len() < 2 {
+                eprint_line("usage: necronomicon smoke <BINARY> <SITE_DIR>")
+                return 2
+            }
+            run_smoke(positionals[0], positionals[1])
+        }
         "serve" => {
             let port = (try std.text.parse_u64(port_str)).ok() ?? 0
             if port == 0 || port > 65_535 {

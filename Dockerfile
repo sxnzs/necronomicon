@@ -26,7 +26,7 @@ COPY . .
 RUN set -eu; \
     if [ "$(uname -m)" = x86_64 ]; then export BLOOD_CPU=x86-64; fi; \
     blood pkg fetch; \
-    blood build app.main --release -o /out/necronomicon
+    blood build app.main --release --opt 3 --lto thin -o /out/necronomicon
 
 # Only glibc, certificates and a user without rights.
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f

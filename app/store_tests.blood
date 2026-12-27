@@ -156,6 +156,7 @@ test "watch refuses an interval shorter than 60 seconds" {
         std.sys.Clock.Test,
         std.sys.Net.Live,
         std.sys.Poll.Test,
+        std.sys.SystemProcess,
         http.Client.Stub(http.ClientStubConfig.empty()),
     } {
         assert run_cli(["watch", "--interval", "0"]) == 2
