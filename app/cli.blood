@@ -67,7 +67,7 @@ priv fn help_text() -> str {
     out.push("  --category CAT           daemons|spells|charms|gates|relics|tomes\n")
     out.push("  --pure-only              Only show Pure Blood (>=90% .blood bytes)\n")
     out.push("  --limit N                Max items to discover/enrich/display\n")
-    out.push("  --interval SEC           Watch interval in seconds (default: 900)\n")
+    out.push("  --interval SEC           Watch interval in seconds, at least 60 (default: 900)\n")
     out.push("  --cycles N               Watch cycle limit (0 = infinite)\n")
     out.push("  --enrich                 Enrich ingested repos immediately via GitHub\n")
     out.push("  --json                   Emit JSON output\n")
@@ -101,6 +101,15 @@ priv fn known_options() -> Vec<str> {
         out.push(words[0..end ?? words.len()].clone())
     }
     out
+}
+
+/// Smallest watch pause allowed, so a tight loop cannot exhaust GitHub's rate limit.
+priv const MIN_INTERVAL_SECS: u64 = 60
+
+/// Says why `secs` is too short for `--interval`, or nothing when it is allowed.
+priv fn interval_problem(secs: u64) -> str {
+    if secs < MIN_INTERVAL_SECS { return "--interval must be at least $MIN_INTERVAL_SECS seconds." }
+    ""
 }
 
 /// The number given to `flag`, or `None` after saying what is wrong with it.
@@ -263,6 +272,11 @@ pub fn run_cli(args: Vec<str>) -> u8
             "--interval" => {
                 let .Some(v) = flag_value(args, mut i, tok) else { eprint_line("missing value for --interval"); return 2 }
                 let .Some(n) = whole_number(tok, v) else { return 2 }
+                let problem = interval_problem(n)
+                if !problem.is_empty() {
+                    eprint_line(problem)
+                    return 2
+                }
                 interval_secs = n
             }
             "--cycles" => {
