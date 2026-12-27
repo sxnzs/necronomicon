@@ -509,3 +509,47 @@ test "a sync lists the packages of Blood's latest release, and keeps the old lis
         assert report.skipped_errors[0].contains("v0.0.23 lists no packages")
     }
 }
+
+test "a sync keeps the last good language counts when GitHub cannot be reached" {
+    let old = core.compute_share_snapshot(
+        [],
+        190,
+        0,
+        0,
+        [core.LanguageCensusEntry { language: "Rust", repo_count: 1_000_000 }],
+        100,
+        "2026-12-23T00:00:00Z",
+        false,
+        "",
+    )
+    let state = core.GrimoireState {
+        last_census_epoch: 100,
+        latest_share: .Some(old.clone()),
+        share_history: [old],
+    }
+    let opts = SyncOptions {
+        run_discord: false,
+        run_github_discovery: false,
+        run_updates: false,
+        run_census: true,
+        force_census: true,
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let report = sync_grimoire(mut state, GitHubConfig {}, DiscordConfig {}, opts, 200, "2026-12-23T00:01:00Z")
+        assert !report.census_updated
+        assert state.last_census_epoch == 100
+        assert state.share_history.len() == 1
+        let .Some(share) = state.latest_share else { assert false; return }
+        assert share.regular_languages.len() == 1
+        assert share.regular_languages[0].language == "Rust"
+        assert share.regular_languages[0].repo_count == 1_000_000
+    }
+    // A first sync with no earlier counts still works.
+    let fresh = core.GrimoireState {}
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let report = sync_grimoire(mut fresh, GitHubConfig {}, DiscordConfig {}, opts, 200, "2026-12-23T00:01:00Z")
+        assert report.census_updated
+        assert fresh.latest_share.is_some()
+        assert fresh.last_census_epoch == 200
+    }
+}
