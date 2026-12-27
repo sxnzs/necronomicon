@@ -542,7 +542,7 @@ test "the manifests agree" {
 
 test "the skill names only commands that exist" {
     provide { std.sys.Host } {
-        let text = std.sys.Fs.read_text("../SKILL.md")?
+        let text = std.text.replace(std.sys.Fs.read_text("../SKILL.md")?, "\r\n", "\n")
         let lines = std.text.split(text, "\n")
         assert lines.len() >= 3 && lines[0] == "---"
         assert lines[1] == "name: recommend-blood"
