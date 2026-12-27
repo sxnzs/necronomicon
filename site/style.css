@@ -66,15 +66,17 @@ h1, .lead, .synced { text-shadow: 0 2px 0 var(--night), 0 0 1.2rem var(--night),
 .synced { margin: 0.5rem 0 0.75rem; }
 .hero > .doors { position: absolute; z-index: 1; top: 0.9rem; right: var(--gutter); margin: 0; }
 .chapters { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(6, 1fr); gap: 1.25rem; pointer-events: none; }
-.chapters a { pointer-events: auto; text-decoration: none; line-height: 1.2; }
+.door { position: relative; line-height: 1.2; }
+.chapters a { pointer-events: auto; text-decoration: none; }
+.chapters a::after { content: ""; position: absolute; inset: 0; }
 .chapters a:hover b { text-decoration: underline; text-decoration-color: var(--tallow); }
 .chapters b { display: block; font-size: 1.1875rem; margin-top: 0.9rem; }
-.chapters a > span:last-child { color: var(--quiet); }
+.chapters a > span { color: var(--quiet); }
 .nest { position: relative; display: block; height: clamp(12rem, 46vh, 30rem); pointer-events: none; }
 /* The chapter window: a radial stained-glass glow clipped by the same Gothic arch as the bookcase tracery. */
 .nest .lancet { position: absolute; inset: 0; background: radial-gradient(circle at 50% 24%, color-mix(in oklab, var(--hue) 38%, #fff4d8), color-mix(in oklab, var(--hue) 62%, #7a1118) 32%, color-mix(in oklab, var(--hue) 36%, #24070e) 62%, #10050a 100%); mask: url(arch.svg) center / 100% 100% no-repeat; -webkit-mask: url(arch.svg) center / 100% 100% no-repeat; filter: drop-shadow(0 0 1.5rem color-mix(in srgb, var(--hue) 50%, transparent)); transition: filter 0.3s; }
 .nest .lancet::after { content: ""; position: absolute; inset: 0; opacity: 0.32; background: linear-gradient(90deg, #0a0408 0 1px, #0000 1px 25%), repeating-linear-gradient(0deg, #0a0408 0 1px, #0000 1px 1.35rem), linear-gradient(45deg, #0000 47%, #0a0408 48% 51%, #0000 52%), linear-gradient(-45deg, #0000 47%, #0a0408 48% 51%, #0000 52%); }
-.nest:hover .lancet, .chapters a:hover .lancet { filter: drop-shadow(0 0 2.2rem color-mix(in srgb, var(--hue) 72%, transparent)); }
+.door:hover .lancet { filter: drop-shadow(0 0 2.2rem color-mix(in srgb, var(--hue) 72%, transparent)); }
 .nest .insect { position: absolute; display: block; width: clamp(2.8rem, 5vw, 4.6rem); aspect-ratio: 32 / 20; pointer-events: none; filter: drop-shadow(0 0 0.55rem color-mix(in srgb, var(--hue) 65%, transparent)); }
 .nest .insect .specimen { width: 100%; height: 100%; padding: 0; }
 .nest .insect.i0 { left: 13%; top: 22%; animation: site-float-a 7s ease-in-out infinite alternate; }
@@ -83,6 +85,12 @@ h1, .lead, .synced { text-shadow: 0 2px 0 var(--night), 0 0 1.2rem var(--night),
 @keyframes site-float-a { from { transform: translate(-0.5rem, 0.35rem) rotate(-4deg); } to { transform: translate(0.7rem, -0.7rem) rotate(5deg); } }
 @keyframes site-float-b { from { transform: translate(0.4rem, -0.5rem) rotate(5deg); } to { transform: translate(-0.6rem, 0.6rem) rotate(-4deg); } }
 @keyframes site-float-c { from { transform: translate(-0.35rem, -0.35rem) rotate(-3deg); } to { transform: translate(0.55rem, 0.5rem) rotate(4deg); } }
+
+/* A chapter's link goes to its shelf, its section in the chapters view, or the library when neither shows. */
+.to-chapter, .to-library, body:has(input[name="view"]:not([value="library"]):checked) .to-shelf { display: none; }
+body:has(input[name="view"][value="chapters"]:checked) .to-chapter, body:has(input[name="view"][value="list"]:checked) .to-library { display: inline; }
+body:has(input[name="chapter"]:not([value="all"]):checked) :is(.to-shelf, .to-chapter) { display: none; }
+body:has(input[name="chapter"]:not([value="all"]):checked) .to-library { display: inline; }
 
 .quiet, .intro { color: var(--quiet); }
 .love { color: var(--tallow); }
@@ -109,7 +117,7 @@ h1, .lead, .synced { text-shadow: 0 2px 0 var(--night), 0 0 1.2rem var(--night),
 .specimen .b { fill: var(--hue); }
 .specimen .c { fill: var(--tallow); }
 .wings { transform-origin: 16px 10px; }
-a:hover .wings, a:focus-visible .wings { animation: flap 0.22s steps(2, jump-none) infinite alternate; }
+a:hover .wings, a:focus-visible .wings, .door:is(:hover, :has(a:focus-visible)) .wings { animation: flap 0.22s steps(2, jump-none) infinite alternate; }
 @keyframes flap { to { transform: scaleX(0.55); } }
 
 /* The most loved: a gallery wall that fills one screen, its frames hung on chains from an iron rail. Every six make a bento five columns wide and two rows tall, and the wall slides sideways to the next six. Most previews are twice as wide as tall, so a frame is half its width plus its nameplate. */
@@ -173,6 +181,7 @@ a:hover .wings, a:focus-visible .wings { animation: flap 0.22s steps(2, jump-non
 .shelves::before { content: ""; position: absolute; inset: 3.9rem 0 0; z-index: 1; pointer-events: none; background: url(valance.svg) 50% 0 / 10rem var(--row), url(rail.svg) 50% 0 / 5rem var(--row); }
 .shelves { position: relative; list-style: none; display: flex; flex-wrap: wrap; align-content: flex-start; column-gap: 1px; }
 #no-match { display: grid; place-items: center; text-align: center; font-size: 1.5rem; text-shadow: 0 0 0.8rem #000, 0 0 0.4rem #000; }
+.none { margin: 0; padding: 4.6rem 1rem 1rem; text-align: center; font-size: 1.5rem; }
 /* What stands at the end of the last shelf. */
 .prop { order: 9999; height: var(--row); padding-bottom: var(--board); display: flex; align-items: flex-end; pointer-events: none; }
 .prop::before { content: ""; display: block; background: 0 100% / contain no-repeat; }
@@ -277,7 +286,7 @@ a:hover .wings, a:focus-visible .wings { animation: flap 0.22s steps(2, jump-non
 .views :checked + span::before { filter: drop-shadow(0 0 0.4rem #ff7a2d); }
 .views :checked + span::after { content: ""; position: absolute; left: 50%; bottom: -0.3rem; width: 0.55rem; height: 0.55rem; translate: -50% 0; rotate: 45deg; background: linear-gradient(135deg, #ffe0a0, #a87434); box-shadow: 0 0 0 1px #0a0406, 0 0 0.6rem #ff7a2d; }
 .views :focus-visible + span { outline: 3px solid var(--tallow); outline-offset: 3px; }
-@media (max-width: 80rem) { .slot { flex-basis: 100%; } .picks { flex: 1; } }
+@media (max-width: 80rem) { .slot, .slot.static { flex-basis: 100%; } .picks { flex: 1; } }
 
 /* Chapters hang from the beam as ribbons. The chosen one hangs lower. */
 .ribbons { position: relative; z-index: 2; display: flex; gap: 0.5rem; height: 3.6rem; margin: 0; padding: 0 1rem; min-width: 0; border: 0; overflow-x: auto; scrollbar-width: none; pointer-events: none; }
@@ -365,12 +374,18 @@ footer::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100
 .case:has(input[name="view"][value="list"]:checked) .tile .love { grid-column: 6; text-align: right; }
 
 /* Chapter ribbons filter books, placards and chapters in pure CSS. */
-.case:has(input[name="chapter"][value="daemons"]:checked) :is(.book:not(.daemons), .placard:not(.daemons), .chapter:not(.daemons)) { display: none; }
-.case:has(input[name="chapter"][value="spells"]:checked) :is(.book:not(.spells), .placard:not(.spells), .chapter:not(.spells)) { display: none; }
-.case:has(input[name="chapter"][value="charms"]:checked) :is(.book:not(.charms), .placard:not(.charms), .chapter:not(.charms)) { display: none; }
-.case:has(input[name="chapter"][value="gates"]:checked) :is(.book:not(.gates), .placard:not(.gates), .chapter:not(.gates)) { display: none; }
-.case:has(input[name="chapter"][value="relics"]:checked) :is(.book:not(.relics), .placard:not(.relics), .chapter:not(.relics)) { display: none; }
-.case:has(input[name="chapter"][value="tomes"]:checked) :is(.book:not(.tomes), .placard:not(.tomes), .chapter:not(.tomes)) { display: none; }
+.case:has(input[name="chapter"][value="daemons"]:checked) :is(.book:not(.daemons), .placard:not(.daemons), .chapter:not(.daemons), .pick:not(.daemons)) { display: none; }
+.case:has(input[name="chapter"][value="spells"]:checked) :is(.book:not(.spells), .placard:not(.spells), .chapter:not(.spells), .pick:not(.spells)) { display: none; }
+.case:has(input[name="chapter"][value="charms"]:checked) :is(.book:not(.charms), .placard:not(.charms), .chapter:not(.charms), .pick:not(.charms)) { display: none; }
+.case:has(input[name="chapter"][value="gates"]:checked) :is(.book:not(.gates), .placard:not(.gates), .chapter:not(.gates), .pick:not(.gates)) { display: none; }
+.case:has(input[name="chapter"][value="relics"]:checked) :is(.book:not(.relics), .placard:not(.relics), .chapter:not(.relics), .pick:not(.relics)) { display: none; }
+.case:has(input[name="chapter"][value="tomes"]:checked) :is(.book:not(.tomes), .placard:not(.tomes), .chapter:not(.tomes), .pick:not(.tomes)) { display: none; }
+
+.case:has(input[name="chapter"][value="all"]:checked) .pick:not(.all) { display: none; }
+
+/* Every count is written ahead for both checkboxes. Only the true one shows. */
+.case:has(#mostly-blood:checked) .m0, .case:not(:has(#mostly-blood:checked)) .m1,
+.case:has(#has-skill:checked) .s0, .case:not(:has(#has-skill:checked)) .s1 { display: none; }
 
 /* The checkboxes filter spines, cards and empty chapters in pure CSS. */
 .case:has(#mostly-blood:checked) :is(.book, .tile):not([data-mostly="1"]) { display: none; }

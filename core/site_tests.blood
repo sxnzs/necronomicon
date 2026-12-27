@@ -56,7 +56,7 @@ test "site is pure HTML with zero scripts and an inline cathedral hero" {
     // Static finder is visible and carries no dead search input or buttons.
     assert html.contains("<div class=\"finder\" role=\"search\">")
     assert !html.contains("finder\" role=\"search\" hidden")
-    assert html.contains("<a class=\"button small\" href=\"api/\">Search via API / MCP</a>")
+    assert html.contains("<a class=\"button small\" href=\"api/\">Search with your agent</a>")
     assert html.contains("id=\"mostly-blood\"") && html.contains("id=\"has-skill\"")
     assert html.contains("name=\"view\" value=\"library\" checked")
     assert html.contains("name=\"view\" value=\"chapters\"") && html.contains("name=\"view\" value=\"list\"")
@@ -80,6 +80,34 @@ test "site marks mostly Blood and agent skills on both spines and cards" {
     assert html.contains("data-skill=\"0\"") && html.contains("data-skill=\"1\"")
     assert html.contains("data-chapter=\"charms\"") && html.contains("id=\"charms\"")
     assert html.contains("<a class=\"skill-link\" href=\"https://github.com/ann/parserkit/blob/0123456789abcdef0123456789abcdef01234567/skills/kit/SKILL.md\"")
+}
+
+test "every count and empty message the filters can ask for is written ahead" {
+    let state = site_test_state()
+    let html = render_site_html(state)
+    // Four projects: two mostly Blood, one of them with an agent skill.
+    assert html.contains("<span class=\"pick all m0 s0\">4 projects</span><span class=\"pick all m0 s1\">1 project</span><span class=\"pick all m1 s0\">2 projects</span><span class=\"pick all m1 s1\">1 project</span>")
+    assert html.contains("<span class=\"pick charms m0 s0\">2 projects</span>") && html.contains("<span class=\"pick daemons m1 s0\">0 projects</span>")
+    assert html.contains("<span class=\"count\"><span class=\"m0 s0\">2</span><span class=\"m0 s1\">1</span><span class=\"m1 s0\">2</span><span class=\"m1 s1\">1</span></span>")
+    assert html.contains("<p class=\"tally\"><span class=\"m0 s0\">2 projects</span>")
+    assert html.contains("<p class=\"pick none daemons m1 s0\">") && !html.contains("<p class=\"pick none charms ")
+    // A live search counts what it found.
+    let live = render_site_html_with(state, SiteQuery { query: "library", live: true })
+    assert live.contains("<span class=\"pick all m0 s0\">2 projects</span>")
+}
+
+test "hero chapters link to a place that exists in each view" {
+    let state = site_test_state()
+    let html = render_site_html(state)
+    for slug in ["charms", "daemons", "spells"] {
+        assert html.contains("<a class=\"to-shelf\" href=\"#shelf-$slug\">") && html.contains("id=\"shelf-$slug\"")
+        assert html.contains("<a class=\"to-chapter\" href=\"#$slug\">") && html.contains(" id=\"$slug\"")
+    }
+    // Nothing on the shelves for this chapter, so its link stops at the library.
+    assert !html.contains("#shelf-tomes") && html.contains("<a class=\"to-empty\" href=\"#library\">")
+    assert html.contains("Browse all 4 projects")
+    let live = render_site_html_with(state, SiteQuery { query: "library", live: true })
+    assert live.contains("#shelf-charms") && !live.contains("#shelf-daemons") && live.contains("Search all 4 projects")
 }
 
 test "live homepage renders a GET form, Blood search marks and no-match state" {
