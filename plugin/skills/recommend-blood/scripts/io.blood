@@ -20,21 +20,31 @@ pub fn write_stdout(text: str) needs { std.sys.Stdio } {
 }
 
 pub fn cache_dir() -> str needs { std.sys.Env } {
-    let base = std.sys.Env.var("XDG_CACHE_HOME")
-        ?? std.sys.Env.var("LOCALAPPDATA")
-        ?? std.path.join(std.sys.Env.var("HOME") ?? ".", ".cache")
+    let base = std.sys.Env.var_non_empty("XDG_CACHE_HOME")
+        ?? std.sys.Env.var_non_empty("LOCALAPPDATA")
+        ?? std.path.join(std.sys.Env.var_non_empty("HOME") ?? std.sys.Env.var_non_empty("USERPROFILE") ?? ".", ".cache")
     std.path.join(base, "necronomicon")
+}
+
+priv fn keep_utf8(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes { return text.clone() }
+    let at = std.text.floor_char_boundary(text, max_bytes)
+    text[0..at].clone()
 }
 
 priv fn http_get_text(url: str, max_bytes: u64) -> Result<(u16, str), str> needs { http.Client } {
     let built = try http.ClientRequest.get(url).with_header("Accept-Encoding", "identity")
     let .Ok(req) = built else { return .Err("bad request for $url") }
-    let res = try http.Client.execute(req)
+    let req = req.with_max_response_bytes(max_bytes)
+    let res = try http.execute_with_redirects(req, http.RedirectConfig { max_redirects: 5u32 })
     let .Ok(resp) = res else { return .Err("network request failed") }
     if resp.body.len() > max_bytes {
         return .Err("it is not the file that was expected")
     }
-    .Ok((resp.status, std.text.from_utf8_lossy(resp.body.view_of())))
+    let status = resp.status
+    let body_res = try std.text.from_utf8(resp.body)
+    let .Ok(body) = body_res else { return .Err("it is not valid UTF-8") }
+    .Ok((status, body))
 }
 
 pub struct CacheTarget {
@@ -144,23 +154,23 @@ pub fn load_shipped(blood_ref: str) -> Vec<(str, str)>
 pub fn shipped_file(name: str, blood_ref: str, file: str) -> Result<str, str> needs { http.Client } {
     let sub = std.text.replace(name, ".", "/")
     let url = "$BLOOD_RAW_BASE/$blood_ref/pkg/$sub/$file"
-    match http_get_text(url, 200_000) {
+    match http_get_text(url, MOST_BYTES) {
         .Ok((status, body)) => {
             if status == 404 { return .Ok("") }
             if status != 200 { return .Err("HTTP $status") }
-            .Ok(body)
+            .Ok(keep_utf8(body, 200_000))
         }
         .Err(e) => .Err(e),
     }
 }
 
 priv fn is_stripped_git_env(key: str) -> bool {
-    match key {
-        "GIT_DIR" | "GIT_WORK_TREE" | "GIT_INDEX_FILE" | "GIT_COMMON_DIR"
-            | "GIT_OBJECT_DIRECTORY" | "GIT_ALTERNATE_OBJECT_DIRECTORIES"
-            | "GIT_NAMESPACE" | "GIT_PREFIX"
-            | "GIT_TERMINAL_PROMPT" | "GIT_ALLOW_PROTOCOL" | "GIT_LFS_SKIP_SMUDGE"
-            | "GIT_ASKPASS" | "SSH_ASKPASS" | "GCM_INTERACTIVE" => true,
+    match ascii_lower(key) {
+        "git_dir" | "git_work_tree" | "git_index_file" | "git_common_dir"
+            | "git_object_directory" | "git_alternate_object_directories"
+            | "git_namespace" | "git_prefix"
+            | "git_terminal_prompt" | "git_allow_protocol" | "git_lfs_skip_smudge"
+            | "git_askpass" | "ssh_askpass" | "gcm_interactive" => true,
         _ => false,
     }
 }
@@ -185,7 +195,7 @@ pub fn clean_git_env() -> Vec<str> needs { std.sys.Env } {
 
 /// Runs `git` over HTTPS only with sanitized environment, 60s timeout, and a hard stdout byte cap.
 pub fn run_git_bounded(url: str, args: Vec<str>, cwd: str, max_bytes: u64) -> Result<str, str>
-    needs { std.sys.Env, std.sys.Clock, std.sys.Process } {
+    needs { std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Fs } {
     let cmd = std.sys.command("git")
     let full_args: Vec<str> = ["-c", "core.askPass=", "-c", "url.$url.insteadOf=$url"]
     for a in args { full_args.push(a.clone()) }
@@ -193,11 +203,15 @@ pub fn run_git_bounded(url: str, args: Vec<str>, cwd: str, max_bytes: u64) -> Re
     cmd.cwd = cwd.clone()
     cmd.env = .Some(clean_git_env())
     cmd.timeout_ns = 60_000_000_000
-    let spawned = try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())
+    let err_path = std.path.join(std.sys.temp_dir(), "necro-git-${std.sys.Process.pid()}-${std.sys.Clock.now()}.err")
+    defer remove_file_quietly(err_path)
+    let options = std.sys.SpawnOptions.piped()
+    // A file keeps a noisy child from blocking forever on a full stderr pipe.
+    options.stderr = .File { path: err_path.clone() }
+    let spawned = try std.sys.spawn_io(cmd, options)
     let .Ok(child) = spawned else { return .Err("git is not installed or could not start") }
     child.close_stdin()
     let out = std.bytes.Bytes.with_capacity(4096)
-    let err = std.bytes.Bytes.with_capacity(1024)
     let deadline = std.sys.Clock.now() + 60_000_000_000
     loop {
         let now = std.sys.Clock.now()
@@ -214,11 +228,6 @@ pub fn run_git_bounded(url: str, args: Vec<str>, cwd: str, max_bytes: u64) -> Re
                     return .Err("the repository is too big to look through")
                 }
                 if n == 0 {
-                    // Drain a bit of stderr if available and check exit.
-                    let _ = match try child.read_stderr_within(mut err, 5_000_000) {
-                        .Ok(_) => 0u64,
-                        .Err(_) => 0u64,
-                    }
                     if (try child.try_wait()) is .Ok(.Some(_)) { break }
                 }
             }
@@ -230,7 +239,14 @@ pub fn run_git_bounded(url: str, args: Vec<str>, cwd: str, max_bytes: u64) -> Re
     let closed = try child.close()
     let .Ok(done) = closed else { return .Err("git failed") }
     if done.status != .Code(0) {
-        let combined_err = "${err.into_str_lossy()} ${done.stderr}"
+        let combined_err = ""
+        if (try std.sys.Fs.read_regular_bounded(err_path, 200_000)) is .Ok(bytes) {
+            combined_err = bytes.into_str_lossy()
+        }
+        if !done.stderr.is_empty() {
+            if !combined_err.is_empty() { combined_err.push(" ") }
+            combined_err.push(done.stderr)
+        }
         let msg = plain(combined_err, 160)
         return .Err(if msg.is_empty() { "git failed" } else { msg })
     }
@@ -240,18 +256,25 @@ pub fn run_git_bounded(url: str, args: Vec<str>, cwd: str, max_bytes: u64) -> Re
 }
 
 pub fn run_git(url: str, args: Vec<str>, cwd: str) -> Result<str, str>
-    needs { std.sys.Env, std.sys.Clock, std.sys.Process } {
+    needs { std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Fs } {
     run_git_bounded(url, args, cwd, MOST_GIT_BYTES)
 }
 
 priv fn make_scratch_dir(tag: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
-    let base = std.sys.Env.var("TMPDIR") ?? std.sys.Env.var("TEMP") ?? "/tmp"
+    let base = std.sys.temp_dir()
     let pid = std.sys.Process.pid()
     let ts = std.sys.Clock.now()
     let dir = std.path.join(base, "necro-$tag-$pid-$ts")
     match try std.sys.Fs.make_dir_all(dir) {
         .Ok(_) => .Ok(dir),
         .Err(_) => .Err("could not create temporary folder"),
+    }
+}
+
+priv fn remove_file_quietly(path: str) needs { std.sys.Fs } {
+    match try std.sys.Fs.remove(path) {
+        .Ok(_) => {}
+        .Err(_) => {}
     }
 }
 
@@ -291,14 +314,25 @@ priv fn slash_count(s: str) -> u64 {
     n
 }
 
-priv fn read_blob(url: str, tmp: str, path: str) -> str needs { std.sys.Env, std.sys.Clock, std.sys.Process } {
-    match run_git(url, ["cat-file", "blob", "HEAD:$path"], tmp) {
-        .Ok(text) => if text.len() > 200_000 { text[0..200_000].clone() } else { text },
-        .Err(_) => "",
+priv fn read_blob(
+    git_fn: (str, Vec<str>, str) -> Result<str, str>,
+    url: str,
+    tmp: str,
+    path: str,
+) -> Result<str, str> {
+    match git_fn(url, ["cat-file", "blob", "HEAD:$path"], tmp) {
+        .Ok(text) => .Ok(keep_utf8(text, 200_000)),
+        .Err(e) => .Err(e),
     }
 }
 
-priv fn readme_in(url: str, tmp: str, files: Vec<str>, folder: str) -> str needs { std.sys.Env, std.sys.Clock, std.sys.Process } {
+priv fn readme_in(
+    git_fn: (str, Vec<str>, str) -> Result<str, str>,
+    url: str,
+    tmp: str,
+    files: Vec<str>,
+    folder: str,
+) -> Result<str, str> {
     let want_folder = if folder.is_empty() { "" } else { ascii_lower("$folder/readme.md") }
     let best = ""
     for f in files {
@@ -307,7 +341,7 @@ priv fn readme_in(url: str, tmp: str, files: Vec<str>, folder: str) -> str needs
             if f.len() > best.len() { best = f.clone() }
         }
     }
-    if best.is_empty() { "" } else { read_blob(url, tmp, best) }
+    if best.is_empty() { .Ok("") } else { read_blob(git_fn, url, tmp, best) }
 }
 
 priv struct RepoAt {
@@ -318,11 +352,17 @@ priv struct RepoAt {
 }
 
 priv fn add_ons_in(
-    at: RepoAt, files: Vec<str>,
-) -> (Vec<SkillLink>, u64, Vec<str>) needs { std.sys.Env, std.sys.Clock, std.sys.Process } {
+    git_fn: (str, Vec<str>, str) -> Result<str, str>,
+    at: RepoAt,
+    files: Vec<str>,
+) -> Result<(Vec<SkillLink>, u64, Vec<str>), str> {
     let plugins: Vec<str> = []
     if files.contains(".claude-plugin/marketplace.json") {
-        let raw = read_blob(at.url, at.tmp, ".claude-plugin/marketplace.json")
+        let raw_res = read_blob(git_fn, at.url, at.tmp, ".claude-plugin/marketplace.json")
+        let .Ok(raw) = raw_res else {
+            let .Err(e) = raw_res else { return .Err("could not read a plugin marketplace") }
+            return .Err(e)
+        }
         if (try std.json.Value.parse(raw)) is .Ok(shop) {
             if shop.get_view("name") is .Some(sn) && sn.as_str() is .Some(shop_name) {
                 if shop.get_view("plugins") is .Some(parr) && parr.is_array() {
@@ -341,13 +381,18 @@ priv fn add_ons_in(
     let cap = if found.len() > 6 { 6u64 } else { found.len() }
     for i in 0..cap {
         let f = found[i]
-        let name = skill_name(read_blob(at.url, at.tmp, f), at.repo)
+        let blob_res = read_blob(git_fn, at.url, at.tmp, f)
+        let .Ok(blob) = blob_res else {
+            let .Err(e) = blob_res else { return .Err("could not read a skill") }
+            return .Err(e)
+        }
+        let name = skill_name(blob, at.repo)
         if !name.is_empty() {
             skills.push(SkillLink { name, url: "https://github.com/${at.repo}/blob/${at.sha}/$f" })
         }
     }
     let more_skills = if found.len() > 6 { found.len() - 6 } else { 0 }
-    (skills, more_skills, plugins)
+    .Ok((skills, more_skills, plugins))
 }
 
 pub struct LookResult {
@@ -443,8 +488,18 @@ pub fn look_with(
             remove_dir_quietly(tmp)
             continue
         }
-        let around = if files.contains("workspace.blood") { read_blob(url, tmp, "workspace.blood") } else { "" }
-        let siblings: Vec<(str, str)> = []
+        let around = if files.contains("workspace.blood") {
+            let around_res = read_blob(git_fn, url, tmp, "workspace.blood")
+            let .Ok(written) = around_res else {
+                let .Err(e) = around_res else { remove_dir_quietly(tmp); return .Err("could not read workspace.blood") }
+                remove_dir_quietly(tmp)
+                return .Err(e)
+            }
+            written.clone()
+        } else {
+            ""
+        }
+        let sibling_paths: Vec<(str, str)> = []
         for f in every {
             if f.contains("/") {
                 let dir = f[0..f.len() - 14].clone()
@@ -453,56 +508,111 @@ pub fn look_with(
                 let db: [u8] = dir
                 for di in 0..db.len() { if db[di] == '/' { last_s = di } }
                 if last_s < dir.len() { base = dir[last_s + 1..dir.len()].clone() }
-                siblings.push((normalize_folder_key(base), read_blob(url, tmp, f)))
+                sibling_paths.push((normalize_folder_key(base), f.clone()))
             }
         }
+        let loaded: Vec<(str, str)> = []
         let packages: Vec<(str, PkgManifest)> = []
         let more: Vec<str> = []
         for wi in 0..wanted.len() {
             let f = wanted[wi]
             let pdir = if f == "package.blood" { "" } else { f[0..f.len() - 14].clone() }
             if wi < MOST_PACKAGES {
-                packages.push((pdir, parse_manifest(read_blob(url, tmp, f), around, siblings)))
+                let blob_res = read_blob(git_fn, url, tmp, f)
+                let .Ok(blob) = blob_res else {
+                    let .Err(e) = blob_res else { remove_dir_quietly(tmp); return .Err("could not read a package manifest") }
+                    remove_dir_quietly(tmp)
+                    return .Err(e)
+                }
+                let parsed = parse_manifest_with(blob, around, |key: str| -> Result<str, str> {
+                    for (k, v) in loaded {
+                        if k == key { return .Ok(v.clone()) }
+                    }
+                    let path = ""
+                    for (k, p) in sibling_paths {
+                        if k == key { path = p.clone() }
+                    }
+                    if path.is_empty() { return .Ok("") }
+                    match read_blob(git_fn, url.clone(), tmp.clone(), path) {
+                        .Ok(text) => {
+                            loaded.push((key.clone(), text.clone()))
+                            .Ok(text)
+                        }
+                        .Err(e) => .Err(e),
+                    }
+                })
+                let m = match parsed {
+                    .Ok(value) => value,
+                    .Err(e) => {
+                        remove_dir_quietly(tmp)
+                        return .Err(e)
+                    }
+                }
+                packages.push((pdir, m))
             } else {
                 more.push(pdir)
             }
         }
-        let readme = readme_in(url, tmp, files, folder)
-        let (skills, more_skills, plugins): (Vec<SkillLink>, u64, Vec<str>) = if sha == head_sha {
-            add_ons_in(RepoAt { repo: repo.clone(), sha: sha.clone(), url: url.clone(), tmp: tmp.clone() }, files)
+        let readme_res = readme_in(git_fn, url, tmp, files, folder)
+        let .Ok(readme_raw) = readme_res else {
+            let .Err(e) = readme_res else { remove_dir_quietly(tmp); return .Err("could not read the README") }
+            remove_dir_quietly(tmp)
+            return .Err(e)
+        }
+        let readme = readme_raw.clone()
+        let additions_res: Result<(Vec<SkillLink>, u64, Vec<str>), str> = if sha == head_sha {
+            add_ons_in(git_fn, RepoAt { repo: repo.clone(), sha: sha.clone(), url: url.clone(), tmp: tmp.clone() }, files)
         } else {
             let tip_res = make_scratch_dir("tip")
             match tip_res {
                 .Ok(tip) => {
-                    let tip_clone = run_git(url, ["clone", "-q", "--bare", "--depth=1", "--filter=blob:none", url.clone(), tip.clone()], "")
-                    let res: (Vec<SkillLink>, u64, Vec<str>) = if tip_clone.is_ok() {
-                        let tsha = match run_git(url, ["rev-parse", "HEAD"], tip) {
+                    let tip_clone = git_fn(url.clone(), ["clone", "-q", "--bare", "--depth=1", "--filter=blob:none", url.clone(), tip.clone()], "")
+                    let res: Result<(Vec<SkillLink>, u64, Vec<str>), str> = if tip_clone.is_ok() {
+                        let tsha = match git_fn(url.clone(), ["rev-parse", "HEAD"], tip.clone()) {
                             .Ok(s) => std.text.trim(s).clone(),
                             .Err(_) => head_sha.clone(),
                         }
                         let tfiles: Vec<str> = []
-                        if run_git(url, ["ls-tree", "-r", "-z", "--name-only", "HEAD"], tip) is .Ok(tr) {
+                        if git_fn(url.clone(), ["ls-tree", "-r", "-z", "--name-only", "HEAD"], tip.clone()) is .Ok(tr) {
                             for entry in std.text.split(tr, "\0") {
                                 if !entry.is_empty() && entry.len() <= 300 { tfiles.push(entry.clone()) }
                             }
                         }
-                        if readme.is_empty() {
-                            let newer = readme_in(url, tip, tfiles, folder)
-                            if !newer.is_empty() {
-                                readme = "(Its release has no README. This one is newer and may describe more than the release has.)\n\n$newer"
+                        let newer_check: Result<(), str> = if readme.is_empty() {
+                            let newer_res = readme_in(git_fn, url, tip, tfiles, folder)
+                            match newer_res {
+                                .Ok(newer) => {
+                                    if !newer.is_empty() {
+                                        readme = "(Its release has no README. This one is newer and may describe more than the release has.)\n\n$newer"
+                                    }
+                                    .Ok(())
+                                }
+                                .Err(e) => .Err(e),
                             }
+                        } else {
+                            .Ok(())
                         }
-                        add_ons_in(RepoAt { repo: repo.clone(), sha: tsha, url: url.clone(), tmp: tip.clone() }, tfiles)
+                        match newer_check {
+                            .Ok(_) => add_ons_in(git_fn, RepoAt { repo: repo.clone(), sha: tsha, url: url.clone(), tmp: tip.clone() }, tfiles),
+                            .Err(e) => .Err(e),
+                        }
                     } else {
-                        ([], 0u64, [])
+                        .Ok(([], 0u64, []))
                     }
                     remove_dir_quietly(tip)
                     res
                 }
-                .Err(_) => ([], 0u64, []),
+                .Err(_) => .Ok(([], 0u64, [])),
             }
         }
-        let pushed = match run_git(url, ["log", "-1", "--format=%cs"], tmp) {
+        let (skills, more_skills, plugins) = match additions_res {
+            .Ok(value) => value,
+            .Err(e) => {
+                remove_dir_quietly(tmp)
+                return .Err(e)
+            }
+        }
+        let pushed = match git_fn(url.clone(), ["log", "-1", "--format=%cs"], tmp.clone()) {
             .Ok(s) => std.text.trim(s).clone(),
             .Err(_) => "unknown",
         }

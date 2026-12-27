@@ -11,34 +11,55 @@ pub fn help_text(sub: str) -> str {
     }
 }
 
+priv fn prefix_bytes(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let at = std.text.floor_char_boundary(text, limit)
+    text[0..at].clone()
+}
+
 priv fn cmd_search(args: Vec<str>) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, http.Client } {
     let skills_only = false
     let limit = 6u64
     let blood_ref = "HEAD"
     let needs: Vec<str> = []
+    let options_done = false
     let i = 0u64
     while i < args.len() {
         let tok = args[i]
-        if tok == "-h" || tok == "--help" {
+        if !options_done && tok == "--" {
+            options_done = true
+        } else if !options_done && (tok == "-h" || tok == "--help") {
             write_stdout(help_text("search"))
             return 0
-        } else if tok == "--skills" {
+        } else if !options_done && tok == "--skills" {
             skills_only = true
-        } else if tok == "--limit" {
-            if i + 1 >= args.len() { eprint_line("necro: missing value for --limit"); return 2 }
-            i += 1
-            let parsed: Option<u64> = try std.text.parse_u64(args[i])
+        } else if !options_done && (tok == "--limit" || tok.starts_with("--limit=")) {
+            let val = ""
+            if tok == "--limit" {
+                if i + 1 >= args.len() { eprint_line("necro: missing value for --limit"); return 2 }
+                i += 1
+                val = args[i].clone()
+            } else {
+                val = tok[8..tok.len()].clone()
+            }
+            let parsed: Option<u64> = try std.text.parse_u64(val)
             let .Some(n) = parsed else { eprint_line("necro: --limit takes a whole number"); return 2 }
             limit = n
-        } else if tok == "--blood" {
-            if i + 1 >= args.len() { eprint_line("necro: missing value for --blood"); return 2 }
-            i += 1
-            match parse_blood_version(args[i]) {
+        } else if !options_done && (tok == "--blood" || tok.starts_with("--blood=")) {
+            let val = ""
+            if tok == "--blood" {
+                if i + 1 >= args.len() { eprint_line("necro: missing value for --blood"); return 2 }
+                i += 1
+                val = args[i].clone()
+            } else {
+                val = tok[8..tok.len()].clone()
+            }
+            match parse_blood_version(val) {
                 .Ok(v) => blood_ref = v,
                 .Err(e) => { eprint_line("necro: $e"); return 2 }
             }
-        } else if tok.starts_with("-") {
+        } else if !options_done && tok.starts_with("-") {
             eprint_line("necro: unknown option ${plain(tok, 60)}")
             return 2
         } else {
@@ -173,7 +194,7 @@ pub fn format_search(
             let p = projects[h.doc_index]
             let lic = plain(p.license, 20)
             if lic.is_empty() { lic = "unknown" }
-            let pushed_raw = if p.pushed_at.len() >= 10 { p.pushed_at[0..10].clone() } else { p.pushed_at.clone() }
+            let pushed_raw = prefix_bytes(p.pushed_at, 10)
             let pushed = plain(pushed_raw, 20)
             if pushed.is_empty() { pushed = "unknown" }
             let facts: Vec<str> = ["${p.stars} stars", "license $lic", "pushed $pushed"]
@@ -199,20 +220,29 @@ priv fn cmd_inspect(args: Vec<str>) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Client } {
     let blood_ref = "HEAD"
     let places: Vec<str> = []
+    let options_done = false
     let i = 0u64
     while i < args.len() {
         let tok = args[i]
-        if tok == "-h" || tok == "--help" {
+        if !options_done && tok == "--" {
+            options_done = true
+        } else if !options_done && (tok == "-h" || tok == "--help") {
             write_stdout(help_text("inspect"))
             return 0
-        } else if tok == "--blood" {
-            if i + 1 >= args.len() { eprint_line("necro: missing value for --blood"); return 2 }
-            i += 1
-            match parse_blood_version(args[i]) {
+        } else if !options_done && (tok == "--blood" || tok.starts_with("--blood=")) {
+            let val = ""
+            if tok == "--blood" {
+                if i + 1 >= args.len() { eprint_line("necro: missing value for --blood"); return 2 }
+                i += 1
+                val = args[i].clone()
+            } else {
+                val = tok[8..tok.len()].clone()
+            }
+            match parse_blood_version(val) {
                 .Ok(v) => blood_ref = v,
                 .Err(e) => { eprint_line("necro: $e"); return 2 }
             }
-        } else if tok.starts_with("-") {
+        } else if !options_done && tok.starts_with("-") {
             eprint_line("necro: unknown option ${plain(tok, 60)}")
             return 2
         } else if !places.contains(tok) {
@@ -235,20 +265,29 @@ priv fn cmd_readme(args: Vec<str>) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Client } {
     let blood_ref = "HEAD"
     let place = ""
+    let options_done = false
     let i = 0u64
     while i < args.len() {
         let tok = args[i]
-        if tok == "-h" || tok == "--help" {
+        if !options_done && tok == "--" {
+            options_done = true
+        } else if !options_done && (tok == "-h" || tok == "--help") {
             write_stdout(help_text("readme"))
             return 0
-        } else if tok == "--blood" {
-            if i + 1 >= args.len() { eprint_line("necro: missing value for --blood"); return 2 }
-            i += 1
-            match parse_blood_version(args[i]) {
+        } else if !options_done && (tok == "--blood" || tok.starts_with("--blood=")) {
+            let val = ""
+            if tok == "--blood" {
+                if i + 1 >= args.len() { eprint_line("necro: missing value for --blood"); return 2 }
+                i += 1
+                val = args[i].clone()
+            } else {
+                val = tok[8..tok.len()].clone()
+            }
+            match parse_blood_version(val) {
                 .Ok(v) => blood_ref = v,
                 .Err(e) => { eprint_line("necro: $e"); return 2 }
             }
-        } else if tok.starts_with("-") {
+        } else if !options_done && tok.starts_with("-") {
             eprint_line("necro: unknown option ${plain(tok, 60)}")
             return 2
         } else if place.is_empty() {
@@ -276,7 +315,7 @@ priv fn cmd_readme(args: Vec<str>) -> u8
         eprint_line("necro: ${plain(place, 140)}: ${plain(e, 200)}")
         return 1
     }
-    let bounded = if raw.len() > 60_000 { raw[0..60_000].clone() } else { raw }
+    let bounded = prefix_bytes(raw, 60_000)
     let lines: Vec<str> = []
     for line in std.text.split(bounded, "\n") {
         let cleaned = plain(line, 300)

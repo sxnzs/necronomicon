@@ -44,6 +44,7 @@ pub fn plain(text: str, most: u64) -> str {
         let b = bytes[i]
         let next = if i + 1 < n { bytes[i + 1] } else { 0 }
         let third = if i + 2 < n { bytes[i + 2] } else { 0 }
+        let fourth = if i + 3 < n { bytes[i + 3] } else { 0 }
         if b == ' ' || b == '\n' || b == '\r' || b == '\t' || b == 0x0B || b == 0x0C {
             if emitted_any { pending_space = true }
             i += 1
@@ -59,10 +60,32 @@ pub fn plain(text: str, most: u64) -> str {
             i += 2
             continue
         }
+        // Arabic letter mark U+061C (D8 9C)
+        if b == 0xD8 && next == 0x9C {
+            i += 2
+            continue
+        }
         // Non-breaking space U+00A0 (C2 A0) -> space
         if b == 0xC2 && next == 0xA0 {
             if emitted_any { pending_space = true }
             i += 2
+            continue
+        }
+        // Ogham space mark U+1680 (E1 9A 80) -> space
+        if b == 0xE1 && next == 0x9A && third == 0x80 {
+            if emitted_any { pending_space = true }
+            i += 3
+            continue
+        }
+        // Mongolian vowel separator U+180E (E1 A0 8E)
+        if b == 0xE1 && next == 0xA0 && third == 0x8E {
+            i += 3
+            continue
+        }
+        // Unicode spaces U+2000..U+200A (E2 80 80..8A) -> space
+        if b == 0xE2 && next == 0x80 && third >= 0x80 && third <= 0x8A {
+            if emitted_any { pending_space = true }
+            i += 3
             continue
         }
         // U+200B..U+200F (ZWSP/ZWNJ/ZWJ/LRM/RLM), U+202A..U+202E (bidi), U+2060..U+206F (format)
@@ -74,8 +97,20 @@ pub fn plain(text: str, most: u64) -> str {
             i += 3
             continue
         }
-        // Line/paragraph separator U+2028/U+2029 -> space
-        if b == 0xE2 && next == 0x80 && (third == 0xA8 || third == 0xA9) {
+        // Line/paragraph separator U+2028/U+2029 and narrow no-break space U+202F -> space
+        if b == 0xE2 && next == 0x80 && (third == 0xA8 || third == 0xA9 || third == 0xAF) {
+            if emitted_any { pending_space = true }
+            i += 3
+            continue
+        }
+        // Medium mathematical space U+205F (E2 81 9F) -> space
+        if b == 0xE2 && next == 0x81 && third == 0x9F {
+            if emitted_any { pending_space = true }
+            i += 3
+            continue
+        }
+        // Ideographic space U+3000 (E3 80 80) -> space
+        if b == 0xE3 && next == 0x80 && third == 0x80 {
             if emitted_any { pending_space = true }
             i += 3
             continue
@@ -83,6 +118,16 @@ pub fn plain(text: str, most: u64) -> str {
         // BOM U+FEFF (EF BB BF)
         if b == 0xEF && next == 0xBB && third == 0xBF {
             i += 3
+            continue
+        }
+        // Interlinear annotation U+FFF9..U+FFFB (EF BF B9..BB)
+        if b == 0xEF && next == 0xBF && third >= 0xB9 && third <= 0xBB {
+            i += 3
+            continue
+        }
+        // Tag characters U+E0000..U+E007F (F3 A0 80 80..F3 A0 81 BF)
+        if b == 0xF3 && next == 0xA0 && (third == 0x80 || third == 0x81) && fourth >= 0x80 && fourth <= 0xBF {
+            i += 4
             continue
         }
         if pending_space {
@@ -95,15 +140,11 @@ pub fn plain(text: str, most: u64) -> str {
     }
     let s = cleaned.into_str_lossy()
     let count = 0u64
-    let cut_byte = s.len()
-    for ch in s.chars() {
-        if count == most {
-            cut_byte = 0
-            break
-        }
+    let truncated = for _ in s.chars() {
+        if count == most { break true }
         count += 1
-    }
-    if cut_byte != 0 || count <= most { return s }
+    } else { false }
+    if !truncated { return s }
     // Exceeds `most` Unicode scalar values: rebuild first `most` chars, strip trailing spaces, append "...".
     let out = ""
     let taken = 0u64
@@ -114,6 +155,12 @@ pub fn plain(text: str, most: u64) -> str {
     }
     let trimmed = std.text.trim_end(out)
     "$trimmed..."
+}
+
+priv fn char_len(s: str) -> u64 {
+    let n = 0u64
+    for _ in s.chars() { n += 1 }
+    n
 }
 
 pub fn stem(w: str) -> str {
@@ -128,73 +175,84 @@ pub fn stem(w: str) -> str {
         ("s", ""),
     ]
     for (end, rep) in ends {
-        if cur.ends_with(end) && cur.len() >= end.len() + 3 && !cur.ends_with("ss") {
+        if cur.ends_with(end) && char_len(cur) >= end.len() + 3 && !cur.ends_with("ss") {
             let base = cur[0..cur.len() - end.len()].clone()
             cur = "$base$rep"
             break
         }
     }
-    if cur.len() > 3 && cur.ends_with("e") {
+    if char_len(cur) > 3 && cur.ends_with("e") {
         cur = cur[0..cur.len() - 1].clone()
     }
     cur
 }
 
-priv fn is_word_byte(b: u8) -> bool { is_ascii_alnum(b) || b >= 128 }
+priv fn is_lower_char(c: std.text.Char) -> bool { c >= 'a' && c <= 'z' }
+priv fn is_upper_char(c: std.text.Char) -> bool { c >= 'A' && c <= 'Z' }
+priv fn is_digit_char(c: std.text.Char) -> bool { c >= '0' && c <= '9' }
+
+priv fn lower_chars(s: str) -> str {
+    let out = ""
+    for ch in s.chars() { out.push_char(std.text.lower_char(ch)) }
+    out
+}
 
 /// Splits `text` into stemmed tokens, also splitting camelCase boundaries and keeping joined camelCase tokens.
 pub fn words(text: str) -> Vec<str> {
-    let bytes: [u8] = text
-    let n = bytes.len()
     // First collect raw camelCase tokens (before splitting camelCase) that have [a-z0-9][A-Z].
     let raw_camel: Vec<str> = []
-    let i = 0u64
-    while i < n {
-        while i < n && !is_word_byte(bytes[i]) { i += 1 }
-        let start = i
-        let has_camel = false
-        while i < n && is_word_byte(bytes[i]) {
-            if i > start && (is_ascii_lower(bytes[i - 1]) || is_ascii_digit(bytes[i - 1])) && is_ascii_upper(bytes[i]) {
-                has_camel = true
+    let token = ""
+    let has_camel = false
+    let prev_lower_digit = false
+    for ch in text.chars() {
+        if !std.text.is_alphanumeric(ch) {
+            if !token.is_empty() {
+                if has_camel { raw_camel.push(lower_chars(token)) }
+                token = ""
+                has_camel = false
             }
-            i += 1
+            prev_lower_digit = false
+            continue
         }
-        if has_camel {
-            raw_camel.push(ascii_lower(text[start..i].clone()))
-        }
+        if prev_lower_digit && is_upper_char(ch) { has_camel = true }
+        token.push_char(ch)
+        prev_lower_digit = is_lower_char(ch) || is_digit_char(ch)
     }
-    // Insert space between [a-z0-9][A-Z] and lowercase.
-    let split_buf = std.bytes.Bytes.with_capacity(n + 8)
-    for k in 0..n {
-        let b = bytes[k]
-        if k > 0 && (is_ascii_lower(bytes[k - 1]) || is_ascii_digit(bytes[k - 1])) && is_ascii_upper(b) {
-            split_buf.push_byte(' ')
-        }
-        split_buf.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
-    }
-    let lowered = split_buf.into_str_lossy()
-    let lb: [u8] = lowered
+    if !token.is_empty() && has_camel { raw_camel.push(lower_chars(token)) }
+    // Split at camelCase boundaries, lowercase, and stem.
     let out: Vec<str> = []
-    let j = 0u64
-    while j < lb.len() {
-        while j < lb.len() && !is_word_byte(lb[j]) { j += 1 }
-        let start = j
-        while j < lb.len() && is_word_byte(lb[j]) { j += 1 }
-        if j > start {
-            out.push(stem(lowered[start..j].clone()))
+    let cur = ""
+    prev_lower_digit = false
+    for ch in text.chars() {
+        if !std.text.is_alphanumeric(ch) {
+            if !cur.is_empty() {
+                out.push(stem(cur))
+                cur = ""
+            }
+            prev_lower_digit = false
+            continue
         }
+        if prev_lower_digit && is_upper_char(ch) {
+            if !cur.is_empty() {
+                out.push(stem(cur))
+                cur = ""
+            }
+        }
+        cur.push_char(std.text.lower_char(ch))
+        prev_lower_digit = is_lower_char(ch) || is_digit_char(ch)
     }
+    if !cur.is_empty() { out.push(stem(cur)) }
     for tok in raw_camel { out.push(tok.clone()) }
     out
 }
 
 priv fn is_filler_stem(w: str) -> bool {
     match w {
-        "a" | "an" | "and" | "any" | "ar" | "as" | "at" | "be" | "blood" | "bloodlang"
+        "a" | "an" | "and" | "any" | "ar" | "are" | "as" | "at" | "be" | "blood" | "bloodlang"
             | "by" | "can" | "do" | "for" | "from" | "get" | "how" | "i" | "in" | "into"
-            | "is" | "it" | "lang" | "languag" | "library" | "mak" | "my" | "need" | "of"
+            | "is" | "it" | "its" | "lang" | "languag" | "library" | "mak" | "my" | "need" | "of"
             | "on" | "or" | "packag" | "project" | "som" | "that" | "the" | "them" | "then"
-            | "thi" | "to" | "tool" | "us" | "want" | "when" | "which" | "with" | "without"
+            | "thi" | "to" | "tool" | "us" | "use" | "using" | "want" | "when" | "which" | "with" | "without"
             | "writ" | "written" | "your" => true,
         _ => false,
     }
@@ -222,19 +280,19 @@ pub fn telling(need: str) -> Vec<str> {
 }
 
 pub fn as_typed(need: str, stems: Vec<str>) -> str {
-    let lowered = ascii_lower(need)
-    let lb: [u8] = lowered
+    let normalized = ""
+    for ch in need.chars() {
+        if std.text.is_alphanumeric(ch) {
+            normalized.push_char(std.text.lower_char(ch))
+        } else {
+            normalized.push_byte(' ')
+        }
+    }
     let out: Vec<str> = []
-    let i = 0u64
-    while i < lb.len() {
-        while i < lb.len() && !is_word_byte(lb[i]) { i += 1 }
-        let start = i
-        while i < lb.len() && is_word_byte(lb[i]) { i += 1 }
-        if i > start {
-            let tok = lowered[start..i].clone()
-            if stems.contains(stem(tok)) && !out.contains(tok) {
-                out.push(tok)
-            }
+    for tok in std.text.split(normalized, " ") {
+        if tok.is_empty() { continue }
+        if stems.contains(stem(tok)) && !out.contains(tok) {
+            out.push(tok.clone())
         }
     }
     std.text.join(out, ", ")

@@ -8,7 +8,7 @@ compatibility: Needs Blood 0.0.24, git, and access to github.com, raw.githubuser
 
 Your job is to save the user from writing, or choosing badly, something that already exists. One good recommendation beats a list, and "nothing fits, write it yourself" is a good answer.
 
-The `scripts/` folder next to this file holds the pure-Blood `necro` package (which is not the user's project). Run commands from that `scripts/` folder with `blood run necro.main -- ...` (for example `(cd path/to/recommend-blood/scripts && blood run necro.main -- search ...)`). It needs Blood, git and the network, so where a sandbox blocks the network, ask for access first. Searches run on this computer, so nothing about the user's project leaves it.
+The `scripts/` folder next to this file holds the pure-Blood `necro` package (which is not the user's project). Run `blood pkg fetch` once in that `scripts/` folder before the first command so its dependencies are present, then run commands from there with `blood run necro.main -- ...` (for example `(cd path/to/recommend-blood/scripts && blood pkg fetch && blood run necro.main -- search ...)`). It needs Blood, git and the network, so where a sandbox blocks the network, ask for access first. Searches run on this computer, so nothing about the user's project leaves it.
 
 ## 1. Work out the need
 

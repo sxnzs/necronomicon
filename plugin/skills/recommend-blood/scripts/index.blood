@@ -117,7 +117,10 @@ pub struct ProjectEntry {
 
 priv fn j_str(v: std.json.Value, key: str) -> str {
     let .Some(f) = v.get_view(key) else { return "" }
-    f.as_str() ?? ""
+    match f.as_str() {
+        .Some(s) => s,
+        .None => "",
+    }
 }
 
 priv fn j_stars(v: std.json.Value, key: str) -> u64 {
@@ -309,7 +312,13 @@ pub fn search_index(ix: Bm25Index, need: str, most: u64) -> Vec<SearchHit> {
             }
         }
         if hit.is_empty() || (all_shape && hit.len() < typed.len()) { continue }
-        let bag_len = base_bag.len() + if has_extra { extra.len() } else { 0 }
+        let extra_len = 0u64
+        if has_extra {
+            for (ew, _) in extra.entries() {
+                if !base_bag.contains(ew) { extra_len += 1 }
+            }
+        }
+        let bag_len = base_bag.len() + extra_len
         let denom_scale = 1.2 * (0.4 + 0.6 * bag_len.to_f64() / ix.average)
         let score = 0.0
         let hit_rarity = 0.0
