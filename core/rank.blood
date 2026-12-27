@@ -54,7 +54,7 @@ priv fn cmp_project_desc(a: Project, b: Project) -> Ordering {
     if a.stars < b.stars { return .Greater }
     if a.blood_bytes > b.blood_bytes { return .Less }
     if a.blood_bytes < b.blood_bytes { return .Greater }
-    std.text.cmp(ascii_lower(a.full_name), ascii_lower(b.full_name))
+    ascii_cmp_ignore_case(a.full_name, b.full_name)
 }
 
 /// Recomputes purity, category, score, and LoreRank for every project and sorts best-first.
@@ -103,7 +103,7 @@ pub fn search_projects(projects: Vec<Project>, query: str, category: Option<Cate
 pub fn find_project(projects: Vec<Project>, repo: str) -> Option<Project> {
     let want = repo_id(repo)
     for p in projects {
-        if ascii_lower(p.full_name) == want {
+        if ascii_eq_ignore_case(p.full_name, want) {
             return .Some(p.clone())
         }
     }

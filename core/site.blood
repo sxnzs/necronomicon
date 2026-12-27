@@ -7,13 +7,37 @@ const TILE_SUMMARY: u64 = 130
 /// A longer name is set smaller on its spine and its nameplate.
 const SPINE_NAME: u64 = 14
 
-/// Escapes text for HTML content and quoted attributes.
+/// Escapes text for HTML content and quoted attributes in a single pass.
 pub fn html_escape(s: str) -> str {
-    let t = std.text.replace(s, "&", "&amp;")
-    t = std.text.replace(t, "<", "&lt;")
-    t = std.text.replace(t, ">", "&gt;")
-    t = std.text.replace(t, "\"", "&quot;")
-    std.text.replace(t, "'", "&#39;")
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let first = n
+    for i in 0..n {
+        let b = bytes[i]
+        if b == '&' || b == '<' || b == '>' || b == '"' || b == '\'' {
+            first = i
+            break
+        }
+    }
+    if first == n { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(n + 16)
+    let start = 0u64
+    for i in first..n {
+        let b = bytes[i]
+        let esc = match b {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            _ => continue,
+        }
+        if i > start { out.push_bytes(bytes[start..i]) }
+        out.push_str(esc)
+        start = i + 1
+    }
+    if start < n { out.push_bytes(bytes[start..n]) }
+    out.into_str_lossy()
 }
 
 fn plural(n: u64, one: str, many: str) -> str {
@@ -42,14 +66,34 @@ fn push_head(mut out: str) {
     out.push("<link rel=\"stylesheet\" href=\"style.css\">\n<link rel=\"modulepreload\" href=\"scene.js\">\n<script type=\"module\" src=\"swarm.js\"></script>\n<script type=\"module\" src=\"wall.js\"></script>\n<script type=\"module\" src=\"library.js\"></script>\n</head>\n")
 }
 
-fn push_hero(mut out: str, state: GrimoireState) {
+/// Buckets live projects by category index (`Category.all()` order) once so site rendering never re-scans or clones projects.
+fn bucket_by_category(projects: Vec<Project>) -> Vec<Vec<u64>> {
+    let cats = Category.all()
+    let buckets: Vec<Vec<u64>> = []
+    for _ in cats { buckets.push([]) }
+    for i in 0..projects.len() {
+        let p = projects[i]
+        if p.is_gone() { continue }
+        for ci in 0..cats.len() {
+            if p.category == cats[ci] {
+                buckets[ci].push(i)
+                break
+            }
+        }
+    }
+    buckets
+}
+
+fn push_hero(mut out: str, state: GrimoireState, buckets: Vec<Vec<u64>>) {
     out.push("<header class=\"hero\" id=\"top\">\n<canvas id=\"swarm\" aria-hidden=\"true\"></canvas>\n")
     out.push("<p class=\"doors\"><a class=\"button small\" href=\"api/\">Connect your agent</a></p>\n<div class=\"hero-text\">\n")
     out.push("<h1>Necronomicon</h1>\n<p class=\"lead\">A living index of projects written in <a href=\"https://blood-lang.org\">Blood</a>.</p>\n")
     out.push("<p class=\"synced\">${plural(state.projects.len(), "project", "projects")}, last updated <time datetime=\"${html_escape(state.last_sync_at)}\">${html_escape(short_time(state.last_sync_at))}</time></p>\n</div>\n")
     out.push("<nav class=\"chapters\" aria-label=\"Chapters\">\n")
-    for c in Category.all() {
-        let count = search_projects(state.projects, "", .Some(c), false, 0).len()
+    let cats = Category.all()
+    for ci in 0..cats.len() {
+        let c = cats[ci]
+        let count = buckets[ci].len()
         out.push("<a href=\"#${c.slug()}\" data-chapter=\"${c.slug()}\"><span class=\"nest\"></span><b>${html_escape(c.title())}</b> <span>${plural(count, "project", "projects")}</span></a>\n")
     }
     out.push("</nav>\n<p id=\"swarm-label\" class=\"swarm-label\" hidden></p>\n</header>\n")
@@ -129,7 +173,7 @@ fn push_ribbon(mut out: str, slug: str, title: str, count: u64) {
 
 /// The search, carved into the top of the bookcase, and a ribbon for each chapter. `library.js`
 /// reveals them, since they do nothing without it.
-fn push_finder(mut out: str, state: GrimoireState) {
+fn push_finder(mut out: str, state: GrimoireState, buckets: Vec<Vec<u64>>) {
     out.push("<div class=\"finder\" role=\"search\" hidden>\n<div class=\"beam\">\n<div class=\"slot\"><label class=\"unseen\" for=\"q\">Search by name or description</label><input id=\"q\" type=\"search\" placeholder=\"Search the library\" aria-keyshortcuts=\"/\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" enterkeyhint=\"search\"><b class=\"unseen\" id=\"found\" role=\"status\">${plural(state.projects.len(), "project", "projects")}</b><button class=\"clear\" type=\"button\" hidden>Clear</button><kbd aria-hidden=\"true\">/</kbd></div>\n")
     out.push("<div class=\"picks\"><select id=\"scope\" aria-label=\"Search in\"><option value=\"all\">Name and description</option><option value=\"name\">Name only</option><option value=\"about\">Description only</option></select><select id=\"order\" aria-label=\"Order\"><option value=\"best\">Best first</option><option value=\"love\">Most loved</option><option value=\"new\">Last updated</option></select><label class=\"mostly\"><input id=\"mostly-blood\" type=\"checkbox\"><span>Mostly Blood</span></label><label class=\"mostly\"><input id=\"has-skill\" type=\"checkbox\"><span>Agent skill</span></label></div>\n<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
     push_view(mut out, "library", "Library")
@@ -138,8 +182,10 @@ fn push_finder(mut out: str, state: GrimoireState) {
     out.push("</fieldset>\n</div>\n")
     out.push("<fieldset class=\"ribbons\"><legend class=\"unseen\">Chapter</legend>\n")
     push_ribbon(mut out, "all", "All", state.projects.len())
-    for c in Category.all() {
-        push_ribbon(mut out, c.slug(), c.title(), search_projects(state.projects, "", .Some(c), false, 0).len())
+    let cats = Category.all()
+    for ci in 0..cats.len() {
+        let c = cats[ci]
+        push_ribbon(mut out, c.slug(), c.title(), buckets[ci].len())
     }
     out.push("</fieldset>\n</div>\n<p id=\"some-match\" role=\"status\" hidden></p>\n<p id=\"no-match\" role=\"status\" hidden>No book matches. Try fewer words, or look in every chapter.</p>\n")
 }
@@ -147,22 +193,25 @@ fn push_finder(mut out: str, state: GrimoireState) {
 /// One cabinet with three views of every project: spines on shelves, a page of cards for each chapter, and
 /// a list that `library.js` fills with the same cards. Without scripts the shelves and all the cards show.
 /// The arrow keys walk the shelves, so the spines stay out of the tab order.
-fn push_library(mut out: str, state: GrimoireState) {
+fn push_library(mut out: str, state: GrimoireState, buckets: Vec<Vec<u64>>) {
     out.push("<section id=\"library\">\n<h2>The library</h2>\n")
     out.push("<div class=\"case\">\n")
-    push_finder(mut out, state)
+    push_finder(mut out, state, buckets)
     out.push("<ul class=\"shelves\" aria-label=\"Books\">\n")
-    for c in Category.all() {
-        let items = search_projects(state.projects, "", .Some(c), false, 0)
+    let cats = Category.all()
+    for ci in 0..cats.len() {
+        let c = cats[ci]
+        let items = buckets[ci]
         if items.is_empty() { continue }
         out.push("<li class=\"placard ${c.slug()}\" data-chapter=\"${c.slug()}\"><span class=\"jar\">${specimen_svg(c.lore_name())}<b>${html_escape(c.title())}</b></span></li>\n")
-        for p in items {
+        for idx in items {
+            let p = state.projects[idx]
             let cloth = (p.name.len() + p.owner.len() * 3) % 4
             out.push("<li class=\"book ${c.slug()} size${book_size(p.love())} cloth$cloth${if p.name.len() > SPINE_NAME { " long" } else { "" }}\" data-name=\"${html_escape(p.full_name)}\"><a href=\"${project_link(p)}\" tabindex=\"-1\"><span>${html_escape(p.name)}</span></a></li>\n")
         }
     }
     out.push("<li class=\"prop skull\" aria-hidden=\"true\"></li>\n<li class=\"prop candles\" aria-hidden=\"true\"></li>\n</ul>\n")
-    push_chapters(mut out, state)
+    push_chapters(mut out, state, buckets)
     out.push("<div id=\"list\" hidden><ul class=\"tiles\"></ul></div>\n</div>\n</section>\n")
 }
 
@@ -194,17 +243,19 @@ fn push_tile(mut out: str, p: Project) {
 }
 
 /// Each chapter lists every project. `pages.js` shows them eight at a time.
-fn push_chapters(mut out: str, state: GrimoireState) {
+fn push_chapters(mut out: str, state: GrimoireState, buckets: Vec<Vec<u64>>) {
     out.push("<div id=\"index\">\n")
-    for c in Category.all() {
-        let items = search_projects(state.projects, "", .Some(c), false, 0)
+    let cats = Category.all()
+    for ci in 0..cats.len() {
+        let c = cats[ci]
+        let items = buckets[ci]
         out.push("<section class=\"chapter ${c.slug()}\" id=\"${c.slug()}\">\n<div class=\"chapter-head\">${specimen_svg(c.lore_name())}<div><h2>${html_escape(c.title())}</h2>\n<p class=\"lore-name\">${html_escape(c.lore_name())}</p></div><p class=\"tally\" data-all=\"${items.len()}\">${plural(items.len(), "project", "projects")}</p></div>\n")
         if items.is_empty() {
             out.push("<p>Nothing here yet.</p>\n</section>\n")
             continue
         }
         out.push("<ul class=\"tiles\">\n")
-        for p in items { push_tile(mut out, p) }
+        for idx in items { push_tile(mut out, state.projects[idx]) }
         out.push("</ul>\n</section>\n")
     }
     out.push("</div>\n")
@@ -264,13 +315,14 @@ fn push_footer(mut out: str) {
 
 /// Renders the complete `index.html` for the public website.
 pub fn render_site_html(state: GrimoireState) -> str {
+    let buckets = bucket_by_category(state.projects)
     let out = ""
     push_head(mut out)
     out.push("<body>\n<a class=\"skip\" href=\"#beloved\">Skip to the projects</a>\n")
-    push_hero(mut out, state)
+    push_hero(mut out, state, buckets)
     out.push("<main>\n")
     push_beloved(mut out, state)
-    push_library(mut out, state)
+    push_library(mut out, state, buckets)
     push_share(mut out, state)
     out.push("</main>\n")
     push_footer(mut out)

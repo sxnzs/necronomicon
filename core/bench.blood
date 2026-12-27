@@ -1,0 +1,105 @@
+// Benchmarks for Necronomicon's core search, site rendering, ranking, and JSON serialization.
+namespace core
+
+priv fn bench_catalog(count: u64) -> GrimoireState {
+    let projects: Vec<Project> = []
+    projects.reserve(count)
+    let cats = Category.all()
+    let topics_pool: [Vec<str>; 4] = [
+        ["blood", "parser", "json", "codec"],
+        ["blood-lang", "http", "server", "async", "proxy"],
+        ["tui", "terminal", "cli", "tool"],
+        ["game", "audio", "renderer", "wasm"],
+    ]
+    for i in 0..count {
+        let p = Project.candidate("author$i", "blood-lib-$i", "github-topic", 1_700_000_000 - i.to_i64() * 3600)
+        p.description = "A fast & reliable <Blood> library #$i for parsing JSON, HTTP routing, and terminal UIs — built with 'zero' fluff."
+        p.license = if i % 3 == 0 { "MIT" } else { "Apache-2.0" }
+        p.stars = (i * 17) % 250
+        p.forks = (i * 7) % 40
+        p.blood_bytes = 25_000 + (i * 997) % 80_000
+        p.regular_bytes = if i % 4 == 0 { 0 } else { 5_000 + (i * 313) % 20_000 }
+        p.has_package_blood = true
+        p.package_name = "lib_$i"
+        p.package_ref = "tag=v0.1.0"
+        p.pushed_at = "2026-12-20T12:00:00Z"
+        p.last_synced_epoch = 1_700_000_000
+        p.topics = topics_pool[i % 4].clone()
+        p.category = cats[i % cats.len()]
+        p.purity = if p.regular_bytes == 0 { .PureBlood } else { .BloodFirst }
+        p.blood_ratio = p.blood_bytes.to_f64() / (p.blood_bytes + p.regular_bytes).to_f64()
+        projects.push(move p)
+    }
+    GrimoireState {
+        last_sync_epoch: 1_700_000_000,
+        last_sync_at: "2026-12-27T00:00:00Z",
+        projects,
+    }
+}
+
+pub fn bench_render_site_html(mut b: std.perf.Bencher) -> u64 {
+    let state = bench_catalog(200)
+    let acc = 0u64
+    while b.step() {
+        acc = acc.wrapping_add(render_site_html(state).len())
+    }
+    acc
+}
+
+pub fn bench_search_query(mut b: std.perf.Bencher) -> u64 {
+    let state = bench_catalog(400)
+    let q = Search { query: "json parser terminal", limit: 25 }
+    let acc = 0u64
+    while b.step() {
+        let found = find_page(state.projects, q)
+        acc = acc.wrapping_add(found.total)
+    }
+    acc
+}
+
+pub fn bench_index_words(mut b: std.perf.Bencher) -> u64 {
+    let state = bench_catalog(200)
+    let acc = 0u64
+    while b.step() {
+        acc = acc.wrapping_add(index_words(state.projects).len())
+    }
+    acc
+}
+
+pub fn bench_html_escape(mut b: std.perf.Bencher) -> u64 {
+    let plain = "A fast pure-Blood library for structured logging and HTTP routing"
+    let dirty = "Fast <Blood> & \"JSON\" 'parser' for <a> & b > c"
+    let acc = 0u64
+    while b.step() {
+        for _ in 0..200 {
+            acc = acc.wrapping_add(html_escape(plain).len())
+            acc = acc.wrapping_add(html_escape(dirty).len())
+        }
+    }
+    acc
+}
+
+pub fn bench_typing_distance(mut b: std.perf.Bencher) -> u64 {
+    let acc = 0u64
+    while b.step() {
+        for _ in 0..200 {
+            acc = acc.wrapping_add(typing_distance("serializatoin", "serialization"))
+            acc = acc.wrapping_add(typing_distance("necronomicon", "necronomicon"))
+        }
+    }
+    acc
+}
+
+pub fn bench_encode_decode_state(mut b: std.perf.Bencher) -> u64 {
+    let state = bench_catalog(100)
+    let acc = 0u64
+    while b.step() {
+        let json = encode_state_json(state)
+        let decoded = match try decode_state_json(json) {
+            .Ok(d) => d,
+            .Err(_) => GrimoireState {},
+        }
+        acc = acc.wrapping_add(decoded.projects.len())
+    }
+    acc
+}
