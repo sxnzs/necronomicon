@@ -57,7 +57,7 @@ The commands below use `./out/necronomicon`. With a download, use `./necronomico
 
 ### From source
 
-Install the [Blood toolchain](https://github.com/anomalyco/blood#get-started) v0.0.21 and what it needs:
+Install the [Blood toolchain](https://github.com/anomalyco/blood#get-started) v0.0.24 and what it needs:
 
 | System | Also needs |
 | --- | --- |

@@ -29,7 +29,7 @@ pub fn cut_to(text: str, most: u64) -> str {
     "$out..."
 }
 
-/// Parts of the standard library, which need no package. Checked against Blood 0.0.21.
+/// Parts of the standard library, which need no package. Checked against Blood 0.0.24.
 priv fn std_parts() -> Vec<ShippedPackage> {
     [
         ShippedPackage { name: "std.json", about: "JSON parsing, serialization and typed decoding" },

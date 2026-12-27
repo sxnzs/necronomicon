@@ -6,9 +6,9 @@
 
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git lld && rm -rf /var/lib/apt/lists/*
-ARG BLOOD_VERSION=0.0.21
-ARG BLOOD_SHA256_AMD64=d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
-ARG BLOOD_SHA256_ARM64=6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870
+ARG BLOOD_VERSION=0.0.24
+ARG BLOOD_SHA256_AMD64=e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
+ARG BLOOD_SHA256_ARM64=668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9
 WORKDIR /blood
 RUN set -eu; \
     case "$(uname -m)" in \

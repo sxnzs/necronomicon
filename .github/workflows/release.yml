@@ -27,21 +27,21 @@ jobs:
         include:
           - name: linux-x86_64
             runner: ubuntu-24.04
-            sha256: d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
+            sha256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
           - name: linux-arm64
             runner: ubuntu-24.04-arm
-            sha256: 6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870
+            sha256: 668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9
           - name: macos-arm64
             runner: macos-15
-            sha256: 6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a
+            sha256: 092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7
           - name: windows-x86_64
             runner: windows-2025
-            sha256: 14a9f40f751ad9c623b910f37febeb1b6077b25432b237b0650890751e27f664
+            sha256: 4ccd1918b849cb54553112a2b00e8241a4e9b2b5f195dd6adef20937a86e1ab2
     defaults:
       run:
         shell: bash
     env:
-      BLOOD_VERSION: 0.0.21
+      BLOOD_VERSION: 0.0.24
       # Runs on processors without the newest instructions too.
       BLOOD_CPU: ${{ endsWith(matrix.name, 'x86_64') && 'x86-64' || '' }}
     steps:
