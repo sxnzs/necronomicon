@@ -31,6 +31,8 @@ test "serves the website, API and its assets" {
         std.sys.Fs.make_dir_all("site/fonts")?
         std.sys.Fs.write_atomic("site/style.css", std.bytes.of_str("body{}").view_of())?
         std.sys.Fs.write_atomic("site/grain.png", std.bytes.of_str("dots").view_of())?
+        std.sys.Fs.write_atomic("site/necronomicon.wasm", std.bytes.of_str("\u{0000}asm\u{0001}\u{0000}\u{0000}\u{0000}").view_of())?
+        std.sys.Fs.write_atomic("site/library.js", std.bytes.of_str("console.log(1)").view_of())?
         std.sys.Fs.write_atomic("site/secret.key", std.bytes.of_str("private").view_of())?
         let cfg = sample_config()
         assert body_of(answer_get(cfg, "/", "")).contains("Necronomicon")
@@ -41,12 +43,47 @@ test "serves the website, API and its assets" {
         assert body_of(answer_get(cfg, "/openapi.json", "")).contains("searchProjects")
         assert body_of(answer_get(cfg, "/style.css", "")) == "body{}"
         assert answer_get(cfg, "/grain.png", "").content_type == "image/png"
+        assert answer_get(cfg, "/necronomicon.wasm", "").status == 404
+        assert answer_get(cfg, "/library.js", "").status == 404
         assert answer_get(cfg, "/secret.key", "").status == 404
         assert answer_get(cfg, "/../site/style.css", "").status == 404
         let one = answer_get(cfg, "/api/v1/projects/orhun/codec.json", "")
         assert one.status == 200
         assert !body_of(one).contains("secret-")
         assert answer_get(cfg, "/api/v1/projects/no/such.json", "").status == 404
+    }
+}
+
+test "the homepage searches in Blood with marks and no scripts" {
+    provide { std.sys.MemFs } {
+        let cfg = sample_config()
+        let hit = answer_get(cfg, "/", "q=parser")
+        assert hit.status == 200 && hit.content_type == "text/html; charset=utf-8"
+        let html = body_of(hit)
+        assert !html.contains("<script") && !html.contains("modulepreload")
+        assert html.contains("script-src 'none'") && html.contains("form-action 'self'")
+        assert html.contains("<svg class=\"cathedral\"")
+        assert html.contains("<form class=\"beam\" method=\"get\" action=\"/#library\">")
+        assert html.contains("id=\"q\" name=\"q\"") && html.contains("value=\"parser\"")
+        assert html.contains("id=\"scope\" name=\"in\"") && html.contains("id=\"order\" name=\"sort\"")
+        assert html.contains("name=\"blood\"") && html.contains("name=\"skill\"")
+        assert html.contains("<mark>Parser</mark>")
+        assert html.contains("id=\"found\"")
+        assert html.contains("value=\"chapters\" checked")
+        assert html.contains("href=\"/#library\">Clear</a>")
+
+        let about = body_of(answer_get(cfg, "/", "q=parser&in=about"))
+        assert about.contains("<mark>Parser</mark>")
+        let by_name = body_of(answer_get(cfg, "/", "q=parser&in=name"))
+        assert by_name.contains("id=\"no-match\"")
+        let missing = body_of(answer_get(cfg, "/", "q=zebra"))
+        assert missing.contains("id=\"no-match\"") && !missing.contains("<script")
+        let skill = body_of(answer_get(cfg, "/", "q=parser&skill=1"))
+        assert skill.contains("id=\"no-match\"")
+        let blood = body_of(answer_get(cfg, "/", "q=parser&blood=1"))
+        assert blood.contains("<mark>Parser</mark>")
+        let list = body_of(answer_get(cfg, "/", "sort=love&view=list"))
+        assert list.contains("value=\"list\" checked") && !list.contains("<script")
     }
 }
 

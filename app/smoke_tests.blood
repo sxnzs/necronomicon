@@ -1,0 +1,55 @@
+namespace app
+
+test "smoke checks MCP answers and HTTP responses" {
+    let good = ""
+    good.push("{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"isError\":false,\"structuredContent\":{\"count\":42}}}\n")
+    good.push("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":false,\"content\":[]}}\n")
+    good.push("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"isError\":false,\"content\":[]}}\n")
+    assert check_mcp_smoke_output(good) == .Ok(3)
+
+    let zero = ""
+    zero.push("{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"isError\":false,\"structuredContent\":{\"count\":0}}}\n")
+    zero.push("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":false}}\n")
+    zero.push("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"isError\":false}}\n")
+    assert check_mcp_smoke_output(zero).is_err()
+
+    let errored = ""
+    errored.push("{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"isError\":true,\"structuredContent\":{\"count\":5}}}\n")
+    errored.push("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"isError\":false}}\n")
+    errored.push("{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"isError\":false}}\n")
+    assert check_mcp_smoke_output(errored).is_err()
+
+    assert parse_http_smoke_response(std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello").view_of()) == .Ok((200u16, 5u64))
+    assert parse_http_smoke_response(std.bytes.of_str("HTTP/1.1 404 Not Found\r\n\r\nno").view_of()) == .Ok((404u16, 2u64))
+    assert parse_http_smoke_response(std.bytes.of_str("not http").view_of()).is_err()
+}
+
+test "smoke parses byte-level HTTP responses exactly" {
+    let raw = std.bytes.Bytes.with_capacity(64)
+    raw.push_str("HTTP/1.1 200 OK\r\n\r\n")
+    raw.push_byte(0xFF)
+    raw.push_byte(0xFE)
+    assert parse_http_smoke_response(raw.view_of()) == .Ok((200u16, 2u64))
+    raw.push_byte(0x80)
+    assert parse_http_smoke_response(raw.view_of()) == .Ok((200u16, 3u64))
+
+    let no_body = std.bytes.Bytes.with_capacity(32)
+    no_body.push_str("HTTP/1.1 204 No Content\r\n\r\n")
+    assert parse_http_smoke_response(no_body.view_of()) == .Ok((204u16, 0u64))
+}
+
+test "smoke paths exercise server-side search and shipped assets" {
+    let query_count = 0u64
+    let forbidden_asset = false
+    let style = false
+    let home = false
+    for path in SMOKE_PATHS {
+        if path == "?q=json" { query_count += 1 }
+        if path.ends_with(".wasm") || path.ends_with(".js") || path.ends_with(".mjs") { forbidden_asset = true }
+        if path == "style.css" { style = true }
+        if path.is_empty() { home = true }
+    }
+    assert query_count == 1
+    assert !forbidden_asset
+    assert style && home
+}

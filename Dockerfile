@@ -6,9 +6,9 @@
 
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git lld && rm -rf /var/lib/apt/lists/*
-ARG BLOOD_VERSION=0.0.21
-ARG BLOOD_SHA256_AMD64=d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
-ARG BLOOD_SHA256_ARM64=6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870
+ARG BLOOD_VERSION=0.0.24
+ARG BLOOD_SHA256_AMD64=e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
+ARG BLOOD_SHA256_ARM64=668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9
 WORKDIR /blood
 RUN set -eu; \
     case "$(uname -m)" in \
@@ -26,7 +26,7 @@ COPY . .
 RUN set -eu; \
     if [ "$(uname -m)" = x86_64 ]; then export BLOOD_CPU=x86-64; fi; \
     blood pkg fetch; \
-    blood build app.main --release -o /out/necronomicon
+    blood build app.main --release --opt 3 --lto thin -o /out/necronomicon
 
 # Only glibc, certificates and a user without rights.
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
@@ -35,7 +35,7 @@ LABEL org.opencontainers.image.source="https://github.com/sxnzs/necronomicon" \
       org.opencontainers.image.licenses="MIT"
 WORKDIR /app
 COPY --from=build /out/necronomicon ./
-COPY site ./site
+COPY --from=build /src/site ./site
 COPY LICENSE ./
 EXPOSE 8787
 ENTRYPOINT ["/app/necronomicon"]

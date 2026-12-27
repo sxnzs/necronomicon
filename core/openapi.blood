@@ -457,7 +457,7 @@ __LIVE__    "/api/v1/adoption.json": {
                   "string",
                   "null"
                 ],
-                "description": "Shell command that adds the project as a dependency, using the package's own name. It is pinned to the newest release when that holds a package, and follows the default branch otherwise. Blood lists any permission the package needs before it changes a file. Null for an app, when Blood cannot add it (such as a package kept in a subfolder), or when it has not been checked yet: use `clone_url`.",
+                "description": "Shell command that adds the project as a dependency, using the package's own name (and `--path=...` when the repository's single library lives in a subfolder). It is pinned to the newest release when that holds a package, and follows the default branch otherwise. Blood lists any permission the package needs before it changes a file. Null for an app, when a repository has several libraries or an unsafe path, or when it has not been checked yet: use `clone_url`.",
                 "examples": [
                   "blood pkg add https://github.com/orhun/batatui.git --tag=v0.1.0 --name=batatui"
                 ]

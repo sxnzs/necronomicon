@@ -1,0 +1,342 @@
+// Published index parsing, Blood shipped package list, and BM25 search for necro.
+namespace necro
+
+pub struct StdEntry {
+    pub name: str,
+    pub about: str,
+}
+
+/// Parts of the standard library, which need no package. Checked against Blood 0.0.24.
+pub fn std_entries() -> Vec<StdEntry> {
+    [
+        StdEntry { name: "std.json", about: "JSON parsing, writing and schema checks" },
+        StdEntry { name: "cli", about: "command-line flags, subcommands and help text" },
+        StdEntry { name: "std.compress", about: "gzip, zlib and deflate compression" },
+        StdEntry { name: "std.crypto", about: "SHA-256 hashing, HMAC, signatures and encryption, not audited" },
+        StdEntry { name: "std.enc", about: "base64, hex and percent encoding" },
+        StdEntry { name: "std.url", about: "URL parsing and query strings" },
+        StdEntry { name: "std.log", about: "structured logging and trace context" },
+        StdEntry { name: "std.bigint", about: "arbitrary-size integers" },
+        StdEntry { name: "std.rand", about: "pseudo-random numbers and shuffling" },
+        StdEntry { name: "std.time", about: "dates, durations and clocks" },
+        StdEntry { name: "std.uuid", about: "UUIDs" },
+    ]
+}
+
+pub fn std_about(name: str) -> Option<str> {
+    for e in std_entries() {
+        if e.name == name { return .Some(e.about.clone()) }
+    }
+    .None
+}
+
+priv fn is_unaudited(name: str) -> bool {
+    let dot: Option<u64> = try name.find(".")
+    let first = match dot {
+        .Some(i) => name[0..i].clone(),
+        .None => name.clone(),
+    }
+    match first {
+        "bls" | "jwt" | "kzg" | "merkle" | "secp256k1" | "tls" => true,
+        _ => false,
+    }
+}
+
+/// Reads Blood's `pkg/README.md` into `(name, description)` entries.
+pub fn shipped_in(markdown: str) -> Vec<(str, str)> {
+    let names: Vec<str> = []
+    let descs: Vec<str> = []
+    for raw_line in std.text.split(markdown, "\n") {
+        let line = std.text.trim_end(raw_line)
+        if !line.starts_with("- `") { continue }
+        let colon: Option<u64> = try line.find(": ")
+        let .Some(ci) = colon else { continue }
+        let head = line[2..ci].clone()
+        let body = line[ci + 2..line.len()].clone()
+        let early = head.ends_with(" (early)")
+        if early { head = head[0..head.len() - 8].clone() }
+        // Parse backticked names separated by ", ".
+        let parsed: Vec<str> = []
+        let ok = true
+        for part in std.text.split(head, ", ") {
+            if !part.starts_with("`") || !part.ends_with("`") || part.len() < 3 {
+                ok = false
+                break
+            }
+            let pkg = part[1..part.len() - 1].clone()
+            let pb: [u8] = pkg
+            for b in pb {
+                if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '.') {
+                    ok = false
+                    break
+                }
+            }
+            if !ok { break }
+            parsed.push(pkg)
+        }
+        if !ok || parsed.is_empty() { continue }
+        let clean_body = plain(std.text.replace(body, "`", ""), 200)
+        for pkg in parsed {
+            let desc = clean_body.clone()
+            if early { desc.push(" (early: little tested)") }
+            if is_unaudited(pkg) { desc.push(" (unaudited cryptography: not for production)") }
+            let replaced = for idx in 0..names.len() {
+                if names[idx] == pkg {
+                    descs[idx] = desc.clone()
+                    break true
+                }
+            } else { false }
+            if !replaced {
+                names.push(pkg.clone())
+                descs.push(desc)
+            }
+        }
+    }
+    let out: Vec<(str, str)> = []
+    for i in 0..names.len() { out.push((names[i].clone(), descs[i].clone())) }
+    out
+}
+
+pub struct SkillLink {
+    pub name: str,
+    pub url: str,
+}
+
+pub struct ProjectEntry {
+    pub full_name: str,
+    pub owner: str,
+    pub name: str,
+    pub description: str,
+    pub topics: Vec<str>,
+    pub license: str,
+    pub pushed_at: str,
+    pub stars: u64,
+    pub archived: bool,
+    pub skills: Vec<SkillLink>,
+}
+
+priv fn j_str(v: std.json.Value, key: str) -> str {
+    let .Some(f) = v.get_view(key) else { return "" }
+    match f.as_str() {
+        .Some(s) => s,
+        .None => "",
+    }
+}
+
+priv fn j_stars(v: std.json.Value, key: str) -> u64 {
+    let .Some(f) = v.get_view(key) else { return 0 }
+    if f.as_bool().is_some() { return 0 }
+    f.as_u64() ?? 0
+}
+
+pub fn skills_of_json(v: std.json.Value, full_name: str) -> Vec<SkillLink> {
+    let out: Vec<SkillLink> = []
+    let commit = j_str(v, "skills_commit")
+    if !is_commit_sha(commit) { return out }
+    let .Some(arr) = v.get_view("agent_skills") else { return out }
+    if !arr.is_array() { return out }
+    for i in 0..arr.len() {
+        let .Some(item) = arr.at_view(i) else { continue }
+        let name = j_str(item, "name")
+        let path = j_str(item, "path")
+        if is_skill_name(name) && is_path(path) {
+            out.push(SkillLink { name, url: "https://github.com/$full_name/blob/$commit/$path" })
+        }
+    }
+    out
+}
+
+/// Parses `grimoire.json` into `(projects, generated_at)`. Invalid repo names are dropped.
+pub fn projects_in(text: str) -> (Vec<ProjectEntry>, str) {
+    let parsed = try std.json.Value.parse(text)
+    let .Ok(root) = parsed else { return ([], "") }
+    let when = j_str(root, "generated_at")
+    let .Some(arr) = root.get_view("projects") else { return ([], when) }
+    if !arr.is_array() { return ([], when) }
+    let out: Vec<ProjectEntry> = []
+    for i in 0..arr.len() {
+        let .Some(item) = arr.at_view(i) else { continue }
+        let full = j_str(item, "full_name")
+        if !is_repo(full) { continue }
+        let slash: Option<u64> = try full.find("/")
+        let .Some(si) = slash else { continue }
+        let owner = full[0..si].clone()
+        let name = full[si + 1..full.len()].clone()
+        let topics: Vec<str> = []
+        if item.get_view("topics") is .Some(tarr) && tarr.is_array() {
+            for k in 0..tarr.len() {
+                if tarr.at_view(k) is .Some(tv) && tv.as_str() is .Some(ts) {
+                    if ts != "blood" && ts != "blood-lang" { topics.push(ts.clone()) }
+                }
+            }
+        }
+        let archived = match item.get_view("archived") {
+            .Some(av) => av.as_bool() ?? false,
+            .None => false,
+        }
+        let skills = skills_of_json(item, full)
+        out.push(ProjectEntry {
+            full_name: full,
+            owner,
+            name,
+            description: j_str(item, "description"),
+            topics,
+            license: j_str(item, "license"),
+            pushed_at: j_str(item, "pushed_at"),
+            stars: j_stars(item, "stars"),
+            archived,
+            skills,
+        })
+    }
+    (out, when)
+}
+
+pub struct SearchDoc {
+    pub index: u64,
+    pub name: str,
+    pub owner: str,
+    pub about: str,
+    pub topics: str,
+    pub stars: u64,
+    pub archived: bool,
+}
+
+pub struct SearchHit {
+    pub doc_index: u64,
+    pub score: f64,
+    pub missing: Vec<str>,
+    pub fit: f64,
+}
+
+pub struct Bm25Index {
+    pub docs: Vec<SearchDoc>,
+    pub bags: Vec<Map<str, f64>>,
+    pub seen: Map<str, u64>,
+    pub average: f64,
+}
+
+priv fn joined_alnum(s: str) -> str {
+    let low = ascii_lower(s)
+    let bytes: [u8] = low
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for b in bytes {
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { out.push_byte(b) }
+    }
+    out.into_str_lossy()
+}
+
+pub fn build_index(docs: Vec<SearchDoc>) -> Bm25Index {
+    let bags: Vec<Map<str, f64>> = []
+    let seen: Map<str, u64> = Map.new()
+    let total_len = 0u64
+    for d in docs {
+        let bag: Map<str, f64> = Map.new()
+        let fields: [(str, f64, bool); 4] = [
+            (d.name.clone(), 4.0, true),
+            (d.topics.clone(), 2.0, false),
+            (d.about.clone(), 2.0, false),
+            (d.owner.clone(), 0.5, false),
+        ]
+        for (text, weight, is_name_field) in fields {
+            let found = words(text)
+            if is_name_field {
+                let joined = stem(joined_alnum(text))
+                if !joined.is_empty() { found.push(joined) }
+            }
+            let counts: Map<str, u64> = Map.new()
+            for w in found {
+                let prev = counts.get_cloned(w) ?? 0
+                counts.insert(w.clone(), prev + 1)
+            }
+            for (w, c) in counts.entries() {
+                let capped = if c > 2 { 2u64 } else { c }
+                let prev = bag.get_cloned(w) ?? 0.0
+                bag.insert(w.clone(), prev + weight * capped.to_f64())
+            }
+        }
+        total_len += bag.len()
+        for (w, _) in bag.entries() {
+            let prev = seen.get_cloned(w) ?? 0
+            seen.insert(w.clone(), prev + 1)
+        }
+        bags.push(move bag)
+    }
+    let avg = if docs.is_empty() { 1.0 } else {
+        let v = total_len.to_f64() / docs.len().to_f64()
+        if v == 0.0 { 1.0 } else { v }
+    }
+    Bm25Index { docs: docs.clone(), bags, seen, average: avg }
+}
+
+priv fn rarity(ix: Bm25Index, w: str) -> f64 {
+    let n = (ix.seen.get_cloned(w) ?? 0).to_f64()
+    let total = ix.docs.len().to_f64()
+    let idf = std.f64.log1p((total - n + 0.5) / (n + 0.5))
+    if is_shape_stem(w) { idf * 0.35 } else { idf }
+}
+
+pub fn search_index(ix: Bm25Index, need: str, most: u64) -> Vec<SearchHit> {
+    let typed = telling(need)
+    let whole = 0.0
+    for w in typed { whole += rarity(ix, w) }
+    if whole == 0.0 { whole = 1.0 }
+    let out: Vec<SearchHit> = []
+    for i in 0..ix.docs.len() {
+        let d = ix.docs[i]
+        let base_bag = ix.bags[i]
+        // Check joined-token rule: adjacent typed pair (a, b) with a+b in bag when not both a and b are in bag.
+        let extra: Map<str, f64> = Map.new()
+        let has_extra = false
+        if typed.len() >= 2 {
+            for k in 0..typed.len() - 1 {
+                let a = typed[k]
+                let b = typed[k + 1]
+                let both = "$a$b"
+                if base_bag.get_cloned(both) is .Some(bw) && !(base_bag.contains(a) && base_bag.contains(b)) {
+                    extra.insert(a.clone(), bw)
+                    extra.insert(b.clone(), bw)
+                    has_extra = true
+                }
+            }
+        }
+        let hit: Vec<str> = []
+        let missing: Vec<str> = []
+        let all_shape = true
+        for w in typed {
+            let in_bag = base_bag.contains(w) || (has_extra && extra.contains(w))
+            if in_bag {
+                hit.push(w.clone())
+                if !is_shape_stem(w) { all_shape = false }
+            } else {
+                missing.push(w.clone())
+            }
+        }
+        if hit.is_empty() || (all_shape && hit.len() < typed.len()) { continue }
+        let extra_len = 0u64
+        if has_extra {
+            for (ew, _) in extra.entries() {
+                if !base_bag.contains(ew) { extra_len += 1 }
+            }
+        }
+        let bag_len = base_bag.len() + extra_len
+        let denom_scale = 1.2 * (0.4 + 0.6 * bag_len.to_f64() / ix.average)
+        let score = 0.0
+        let hit_rarity = 0.0
+        for w in hit {
+            let r = rarity(ix, w)
+            hit_rarity += r
+            let bw = if has_extra && extra.get_cloned(w) is .Some(ev) { ev } else { base_bag.get_cloned(w) ?? 0.0 }
+            score += r * bw * 2.2 / (bw + denom_scale)
+        }
+        let fit = hit_rarity / whole
+        score = score * (0.3 + 0.7 * fit)
+        score += 0.15 * std.f64.log1p(d.stars.to_f64()) - if d.archived { 3.0 } else { 0.0 }
+        out.push(SearchHit { doc_index: d.index, score, missing, fit })
+    }
+    out.sort_by(|a: SearchHit, b: SearchHit| {
+        if a.score > b.score { return .Less }
+        if a.score < b.score { return .Greater }
+        if a.doc_index < b.doc_index { .Less } else { .Greater }
+    })
+    if out.len() > most { out.slice(0, most) } else { out }
+}

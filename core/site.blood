@@ -1,4 +1,5 @@
-// Renders the public website's index.html. Styles, fonts, and the swarm script live in `site/`.
+// Renders the public website's index.html, purely in Blood: no scripts, no WebAssembly.
+// Styles and SVG art live in `site/`.
 namespace core
 
 const SITE_URL: str = "https://sxnzs.github.io/necronomicon/"
@@ -6,14 +7,51 @@ const REPO_URL: str = "https://github.com/sxnzs/necronomicon"
 const TILE_SUMMARY: u64 = 130
 /// A longer name is set smaller on its spine and its nameplate.
 const SPINE_NAME: u64 = 14
+const NO_MATCH_TEXT: str = "No book matches. Try fewer words, or look in every chapter."
 
-/// Escapes text for HTML content and quoted attributes.
+/// What a static or live page asks of the library. The defaults render the whole index.
+pub struct SiteQuery {
+    pub query: str = "",
+    pub scope: str = "all",
+    pub chapter: str = "all",
+    pub sort: str = "best",
+    pub view: str = "library",
+    pub mostly_blood: bool = false,
+    pub has_skill: bool = false,
+    pub live: bool = false,
+}
+
+/// Escapes text for HTML content and quoted attributes in a single pass.
 pub fn html_escape(s: str) -> str {
-    let t = std.text.replace(s, "&", "&amp;")
-    t = std.text.replace(t, "<", "&lt;")
-    t = std.text.replace(t, ">", "&gt;")
-    t = std.text.replace(t, "\"", "&quot;")
-    std.text.replace(t, "'", "&#39;")
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let first = n
+    for i in 0..n {
+        let b = bytes[i]
+        if b == '&' || b == '<' || b == '>' || b == '"' || b == '\'' {
+            first = i
+            break
+        }
+    }
+    if first == n { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(n + 16)
+    let start = 0u64
+    for i in first..n {
+        let b = bytes[i]
+        let esc = match b {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            _ => continue,
+        }
+        if i > start { out.push_bytes(bytes[start..i]) }
+        out.push_str(esc)
+        start = i + 1
+    }
+    if start < n { out.push_bytes(bytes[start..n]) }
+    out.into_str_lossy()
 }
 
 fn plural(n: u64, one: str, many: str) -> str {
@@ -33,30 +71,172 @@ fn short_time(iso: str) -> str {
 fn push_head(mut out: str) {
     out.push("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
     out.push("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-    out.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self' data: https://github.com https://*.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com https://opengraph.githubassets.com; base-uri 'none'; form-action 'none'\">\n")
+    out.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; script-src 'none'; connect-src 'self'; font-src 'self'; img-src 'self' data: https://github.com https://*.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com https://opengraph.githubassets.com; base-uri 'none'; form-action 'self'\">\n")
     out.push("<title>Necronomicon: the most loved projects written in Blood</title>\n")
     out.push("<meta name=\"description\" content=\"A living index of projects written in the Blood language, ranked by how much people love them.\">\n")
     out.push("<meta name=\"theme-color\" content=\"#0d0910\">\n<link rel=\"canonical\" href=\"$SITE_URL\">\n")
     out.push("<meta property=\"og:title\" content=\"Necronomicon\">\n<meta property=\"og:description\" content=\"The most loved projects written in Blood, how they look, and how they move.\">\n<meta property=\"og:url\" content=\"$SITE_URL\">\n")
     out.push("<link rel=\"icon\" href=\"favicon.svg\">\n<link rel=\"alternate\" type=\"text/plain\" title=\"llms.txt\" href=\"llms.txt\">\n<link rel=\"preload\" href=\"fonts/jacquard-24.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\n")
-    out.push("<link rel=\"stylesheet\" href=\"style.css\">\n<link rel=\"modulepreload\" href=\"scene.js\">\n<script type=\"module\" src=\"swarm.js\"></script>\n<script type=\"module\" src=\"wall.js\"></script>\n<script type=\"module\" src=\"library.js\"></script>\n</head>\n")
+    out.push("<link rel=\"stylesheet\" href=\"style.css\">\n</head>\n")
 }
 
-fn push_hero(mut out: str, state: GrimoireState) {
-    out.push("<header class=\"hero\" id=\"top\">\n<canvas id=\"swarm\" aria-hidden=\"true\"></canvas>\n")
+/// Buckets live projects by category index (`Category.all()` order) once so site rendering never re-scans or clones projects.
+fn bucket_by_category(projects: Vec<Project>) -> Vec<Vec<u64>> {
+    let cats = Category.all()
+    let buckets: Vec<Vec<u64>> = []
+    for _ in cats { buckets.push([]) }
+    for i in 0..projects.len() {
+        let p = projects[i]
+        if p.is_gone() { continue }
+        for ci in 0..cats.len() {
+            if p.category == cats[ci] {
+                buckets[ci].push(i)
+                break
+            }
+        }
+    }
+    buckets
+}
+
+fn buckets_for(state: GrimoireState, order: Vec<u64>) -> Vec<Vec<u64>> {
+    let cats = Category.all()
+    let buckets: Vec<Vec<u64>> = []
+    for _ in cats { buckets.push([]) }
+    for idx in order {
+        let p = state.projects[idx]
+        for ci in 0..cats.len() {
+            if p.category == cats[ci] {
+                buckets[ci].push(idx)
+                break
+            }
+        }
+    }
+    buckets
+}
+
+/// Deterministic small generator for the cathedral skyline and embers.
+fn site_next(mut seed: u64, below: u64) -> u64 {
+    seed = (seed * 1_664_525 + 1_013_904_223) % 4_294_967_296
+    (seed / 65_536) % below
+}
+
+fn push_spire(mut path: str, x: u64, w: u64, shoulder: u64, tip: u64, base: u64) {
+    let mid = x + w / 2
+    let q = w / 4
+    path.push("M${x} ${base}V${shoulder}H${x + q}L${mid} ${tip}L${x + w - q} ${shoulder}H${x + w}V${base}Z")
+}
+
+/// An inline moonlit cathedral backdrop: crimson sky, blood moon halo, two deterministic Gothic skylines,
+/// drifting fog bands and embers. Motion lives in CSS and respects reduced motion.
+fn push_cathedral(mut out: str) {
+    out.push("<svg class=\"cathedral\" viewBox=\"0 0 1440 900\" preserveAspectRatio=\"xMidYMax slice\" aria-hidden=\"true\">\n")
+    out.push("<defs>\n")
+    out.push("<linearGradient id=\"cathedral-sky\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#07060c\"/><stop offset=\"0.44\" stop-color=\"#240912\"/><stop offset=\"0.74\" stop-color=\"#4a0f18\"/><stop offset=\"1\" stop-color=\"#0b080e\"/></linearGradient>\n")
+    out.push("<radialGradient id=\"cathedral-halo\" cx=\"50%\" cy=\"50%\" r=\"50%\"><stop offset=\"0\" stop-color=\"#ff6a4a\" stop-opacity=\"0.72\"/><stop offset=\"0.38\" stop-color=\"#c22a30\" stop-opacity=\"0.42\"/><stop offset=\"1\" stop-color=\"#5a0e17\" stop-opacity=\"0\"/></radialGradient>\n")
+    out.push("<radialGradient id=\"cathedral-moon\" cx=\"42%\" cy=\"38%\" r=\"68%\"><stop offset=\"0\" stop-color=\"#ffe0b8\"/><stop offset=\"0.48\" stop-color=\"#ff7a5a\"/><stop offset=\"1\" stop-color=\"#8f1622\"/></radialGradient>\n")
+    out.push("<linearGradient id=\"cathedral-fog\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#ffb3a0\" stop-opacity=\"0\"/><stop offset=\"0.5\" stop-color=\"#ff8f8a\" stop-opacity=\"0.2\"/><stop offset=\"1\" stop-color=\"#ffb3a0\" stop-opacity=\"0\"/></linearGradient>\n")
+    out.push("</defs>\n")
+    out.push("<rect width=\"1440\" height=\"900\" fill=\"url(#cathedral-sky)\"/>\n")
+    let seed = 2_026_122_700u64
+    let stars = ""
+    for _ in 0..34 {
+        let sx = site_next(mut seed, 1440)
+        let sy = 20 + site_next(mut seed, 340)
+        let sr = 1 + site_next(mut seed, 2)
+        stars.push("<circle cx=\"$sx\" cy=\"$sy\" r=\"$sr\" fill=\"#ffe6d5\" opacity=\"0.55\"/>")
+    }
+    out.push("<g class=\"stars\">$stars</g>\n")
+    out.push("<circle cx=\"1080\" cy=\"152\" r=\"300\" fill=\"url(#cathedral-halo)\"/>\n")
+    out.push("<circle class=\"moon\" cx=\"1080\" cy=\"152\" r=\"68\" fill=\"url(#cathedral-moon)\"/>\n")
+    out.push("<g fill=\"#7a1118\" opacity=\"0.22\"><circle cx=\"1056\" cy=\"140\" r=\"12\"/><circle cx=\"1102\" cy=\"170\" r=\"18\"/><circle cx=\"1092\" cy=\"126\" r=\"8\"/></g>\n")
+    let back = ""
+    let bseed = 42u64
+    let bx = 0u64
+    while bx < 1440 {
+        let bw = 40 + site_next(mut bseed, 60)
+        let bh = 120 + site_next(mut bseed, 190)
+        let spire = 50 + site_next(mut bseed, 120)
+        let shoulder = 900 - bh
+        let tip = if shoulder > spire { shoulder - spire } else { 0 }
+        push_spire(mut back, bx, bw, shoulder, tip, 900)
+        bx += bw + site_next(mut bseed, 26)
+    }
+    out.push("<path class=\"skyline back\" d=\"$back\" fill=\"#2a0a14\" opacity=\"0.8\"/>\n")
+    let front = ""
+    let windows = ""
+    let fseed = 1337u64
+    let fx = 0u64
+    while fx < 1440 {
+        let fw = 72 + site_next(mut fseed, 90)
+        let fh = 210 + site_next(mut fseed, 210)
+        let spire = 70 + site_next(mut fseed, 170)
+        let shoulder = 900 - fh
+        let tip = if shoulder > spire { shoulder - spire } else { 0 }
+        push_spire(mut front, fx, fw, shoulder, tip, 900)
+        let win_x = fx + fw / 2 - 3
+        let win_top = shoulder + 30
+        let win_bottom = win_top + 54
+        if win_bottom < 890 {
+            windows.push("M${win_x} ${win_bottom}V${win_top + 10}Q${win_x + 3} ${win_top} ${win_x + 6} ${win_top + 10}V${win_bottom}Z")
+        }
+        fx += fw + site_next(mut fseed, 44)
+    }
+    out.push("<path class=\"skyline front\" d=\"$front\" fill=\"#12060a\"/>\n")
+    out.push("<path class=\"windows\" d=\"$windows\" fill=\"#ff9a55\" opacity=\"0.38\"/>\n")
+    out.push("<g class=\"fog fog-a\" fill=\"url(#cathedral-fog)\"><ellipse cx=\"320\" cy=\"720\" rx=\"620\" ry=\"90\"/><ellipse cx=\"1080\" cy=\"690\" rx=\"560\" ry=\"76\"/></g>\n")
+    out.push("<ellipse class=\"fog fog-b\" cx=\"760\" cy=\"790\" rx=\"760\" ry=\"84\" fill=\"url(#cathedral-fog)\"/>\n")
+    out.push("<ellipse class=\"fog fog-c\" cx=\"380\" cy=\"840\" rx=\"720\" ry=\"72\" fill=\"url(#cathedral-fog)\"/>\n")
+    let embers = ""
+    let eseed = 777u64
+    for _ in 0..26 {
+        let ex = 40 + site_next(mut eseed, 1360)
+        let ey = 300 + site_next(mut eseed, 560)
+        let er = 1 + site_next(mut eseed, 2)
+        embers.push("<circle class=\"ember\" cx=\"$ex\" cy=\"$ey\" r=\"$er\"/>")
+    }
+    out.push("<g class=\"embers\">$embers</g>\n")
+    out.push("</svg>\n")
+}
+
+fn push_hero(mut out: str, state: GrimoireState, buckets: Vec<Vec<u64>>) {
+    out.push("<header class=\"hero\" id=\"top\">\n")
+    push_cathedral(mut out)
     out.push("<p class=\"doors\"><a class=\"button small\" href=\"api/\">Connect your agent</a></p>\n<div class=\"hero-text\">\n")
     out.push("<h1>Necronomicon</h1>\n<p class=\"lead\">A living index of projects written in <a href=\"https://blood-lang.org\">Blood</a>.</p>\n")
     out.push("<p class=\"synced\">${plural(state.projects.len(), "project", "projects")}, last updated <time datetime=\"${html_escape(state.last_sync_at)}\">${html_escape(short_time(state.last_sync_at))}</time></p>\n</div>\n")
     out.push("<nav class=\"chapters\" aria-label=\"Chapters\">\n")
-    for c in Category.all() {
-        let count = search_projects(state.projects, "", .Some(c), false, 0).len()
-        out.push("<a href=\"#${c.slug()}\" data-chapter=\"${c.slug()}\"><span class=\"nest\"></span><b>${html_escape(c.title())}</b> <span>${plural(count, "project", "projects")}</span></a>\n")
+    let cats = Category.all()
+    for ci in 0..cats.len() {
+        let c = cats[ci]
+        let count = buckets[ci].len()
+        out.push("<a href=\"#${c.slug()}\" data-chapter=\"${c.slug()}\"><span class=\"nest\"><span class=\"lancet\" aria-hidden=\"true\"></span>")
+        let used: Vec<u64> = []
+        for _ in 0..3 {
+            let best = 0u64
+            let best_love = 0u64
+            let have = false
+            for idx in buckets[ci] {
+                if used.contains(idx) { continue }
+                let p = state.projects[idx]
+                if !have || p.love() > best_love {
+                    best = idx
+                    best_love = p.love()
+                    have = true
+                }
+            }
+            if !have { break }
+            used.push(best)
+            let p = state.projects[best]
+            let slot = used.len() - 1
+            out.push("<span class=\"insect i$slot\">${specimen_svg(p.full_name)}</span>")
+        }
+        out.push("</span><b>${html_escape(c.title())}</b> <span>${plural(count, "project", "projects")}</span></a>\n")
     }
-    out.push("</nav>\n<p id=\"swarm-label\" class=\"swarm-label\" hidden></p>\n</header>\n")
+    out.push("</nav>\n</header>\n")
 }
 
 /// The cover GitHub draws for every repository. The day of the last push is part of the address, so a
-/// cached cover renews with the project. `coverOf` in `site/card.js` builds the same address.
+/// cached cover renews with the project.
 fn cover_url(p: Project) -> str {
     let day = if p.pushed_at.len() < 10 { "1" } else { "${p.pushed_at[0..10]}" }
     "https://opengraph.githubassets.com/$day/${p.full_name}"
@@ -107,7 +287,7 @@ fn push_beloved(mut out: str, state: GrimoireState) {
         shown += 1
         if shown == WALL_PLATES { break }
     }
-    out.push("</ol>\n<p class=\"ways\"><button class=\"turn\" type=\"button\" value=\"-1\" aria-label=\"Previous pictures\" hidden></button><a class=\"enter\" href=\"#library\">Search all ${plural(state.projects.len(), "project", "projects")}</a><button class=\"turn\" type=\"button\" value=\"1\" aria-label=\"More pictures\" hidden></button></p>\n</section>\n")
+    out.push("</ol>\n<p class=\"ways\"><a class=\"enter\" href=\"#library\">Search all ${plural(state.projects.len(), "project", "projects")}</a></p>\n</section>\n")
 }
 
 /// Book height from 1 to 5: the more a project is loved, the taller its book.
@@ -119,72 +299,146 @@ fn book_size(love: u64) -> u64 {
     1
 }
 
-fn push_view(mut out: str, name: str, title: str) {
-    out.push("<label class=\"view-$name\"><input type=\"radio\" name=\"view\" value=\"$name\"${if name == "library" { " checked" } else { "" }}><span>$title</span></label>")
+fn push_view(mut out: str, name: str, title: str, view: str) {
+    out.push("<label class=\"view-$name\"><input type=\"radio\" name=\"view\" value=\"$name\"${if name == view { " checked" } else { "" }}><span>$title</span></label>")
 }
 
-fn push_ribbon(mut out: str, slug: str, title: str, count: u64) {
-    out.push("<label class=\"$slug\"><input type=\"radio\" name=\"chapter\" value=\"$slug\"${if slug == "all" { " checked" } else { "" }}><span>${html_escape(title)} <span class=\"count\">$count</span></span></label>\n")
+fn push_ribbon(mut out: str, slug: str, title: str, count: u64, chapter: str) {
+    out.push("<label class=\"$slug\"><input type=\"radio\" name=\"chapter\" value=\"$slug\"${if slug == chapter { " checked" } else { "" }}><span>${html_escape(title)} <span class=\"count\">$count</span></span></label>\n")
 }
 
-/// The search, carved into the top of the bookcase, and a ribbon for each chapter. `library.js`
-/// reveals them, since they do nothing without it.
-fn push_finder(mut out: str, state: GrimoireState) {
-    out.push("<div class=\"finder\" role=\"search\" hidden>\n<div class=\"beam\">\n<div class=\"slot\"><label class=\"unseen\" for=\"q\">Search by name or description</label><input id=\"q\" type=\"search\" placeholder=\"Search the library\" aria-keyshortcuts=\"/\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" enterkeyhint=\"search\"><b class=\"unseen\" id=\"found\" role=\"status\">${plural(state.projects.len(), "project", "projects")}</b><button class=\"clear\" type=\"button\" hidden>Clear</button><kbd aria-hidden=\"true\">/</kbd></div>\n")
-    out.push("<div class=\"picks\"><select id=\"scope\" aria-label=\"Search in\"><option value=\"all\">Name and description</option><option value=\"name\">Name only</option><option value=\"about\">Description only</option></select><select id=\"order\" aria-label=\"Order\"><option value=\"best\">Best first</option><option value=\"love\">Most loved</option><option value=\"new\">Last updated</option></select><label class=\"mostly\"><input id=\"mostly-blood\" type=\"checkbox\"><span>Mostly Blood</span></label><label class=\"mostly\"><input id=\"has-skill\" type=\"checkbox\"><span>Agent skill</span></label></div>\n<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
-    push_view(mut out, "library", "Library")
-    push_view(mut out, "chapters", "Chapters")
-    push_view(mut out, "list", "List")
-    out.push("</fieldset>\n</div>\n")
+fn push_ribbons(mut out: str, cats: Vec<Category>, buckets: Vec<Vec<u64>>, total: u64, chapter: str) {
     out.push("<fieldset class=\"ribbons\"><legend class=\"unseen\">Chapter</legend>\n")
-    push_ribbon(mut out, "all", "All", state.projects.len())
-    for c in Category.all() {
-        push_ribbon(mut out, c.slug(), c.title(), search_projects(state.projects, "", .Some(c), false, 0).len())
+    push_ribbon(mut out, "all", "All", total, chapter)
+    for ci in 0..cats.len() {
+        let c = cats[ci]
+        push_ribbon(mut out, c.slug(), c.title(), buckets[ci].len(), chapter)
     }
-    out.push("</fieldset>\n</div>\n<p id=\"some-match\" role=\"status\" hidden></p>\n<p id=\"no-match\" role=\"status\" hidden>No book matches. Try fewer words, or look in every chapter.</p>\n")
+    out.push("</fieldset>\n")
+}
+
+fn site_view_name(view: str) -> str {
+    if view == "chapters" || view == "list" { view.clone() } else { "library" }
+}
+
+fn site_chapter_slug(chapter: str) -> str {
+    if chapter == "all" { return "all" }
+    if Category.parse(chapter) is .Some(c) { return c.slug() }
+    "all"
+}
+
+fn site_mostly(p: Project) -> bool {
+    p.purity != .Unmeasured && p.blood_ratio >= 0.5
+}
+
+fn site_has_skill(p: Project) -> bool {
+    !listed_skills(p).is_empty()
+}
+
+fn site_filter_active(sq: SiteQuery) -> bool {
+    !std.text.trim(sq.query).is_empty() || sq.mostly_blood || sq.has_skill || site_chapter_slug(sq.chapter) != "all"
+}
+
+fn site_any_active(sq: SiteQuery) -> bool {
+    site_filter_active(sq) || sq.scope == "name" || sq.scope == "about" || sq.sort == "love" || sq.sort == "new" || sq.view == "chapters" || sq.view == "list"
+}
+
+/// The search beam, carved into the cabinet. Static pages show the pure-CSS controls and send search to the API;
+/// a live server renders a GET form that submits to Blood's own search.
+priv fn push_finder(mut out: str, buckets: Vec<Vec<u64>>, sq: SiteQuery, view: str, total: u64, no_match: bool, active: bool) {
+    let scope = if sq.scope == "name" || sq.scope == "about" { sq.scope.clone() } else { "all" }
+    let sort = if sq.sort == "love" || sq.sort == "new" { sq.sort.clone() } else { "best" }
+    let chapter = site_chapter_slug(sq.chapter)
+    let cats = Category.all()
+    out.push("<div class=\"finder\" role=\"search\">\n")
+    if sq.live {
+        out.push("<form class=\"beam\" method=\"get\" action=\"/#library\">\n<div class=\"beam-row\">\n")
+        out.push("<div class=\"slot\"><label class=\"unseen\" for=\"q\">Search by name or description</label><input id=\"q\" name=\"q\" type=\"search\" value=\"${html_escape(sq.query)}\" placeholder=\"Search the library\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" enterkeyhint=\"search\"><button type=\"submit\" class=\"button small\">Search</button>")
+        if active { out.push("<a class=\"clear\" href=\"/#library\">Clear</a>") }
+        out.push("</div>\n")
+        out.push("<div class=\"picks\"><select id=\"scope\" name=\"in\" aria-label=\"Search in\">")
+        out.push("<option value=\"all\"${if scope == "all" { " selected" } else { "" }}>Name and description</option>")
+        out.push("<option value=\"name\"${if scope == "name" { " selected" } else { "" }}>Name only</option>")
+        out.push("<option value=\"about\"${if scope == "about" { " selected" } else { "" }}>Description only</option></select>")
+        out.push("<select id=\"order\" name=\"sort\" aria-label=\"Order\">")
+        out.push("<option value=\"best\"${if sort == "best" { " selected" } else { "" }}>Best first</option>")
+        out.push("<option value=\"love\"${if sort == "love" { " selected" } else { "" }}>Most loved</option>")
+        out.push("<option value=\"new\"${if sort == "new" { " selected" } else { "" }}>Last updated</option></select>")
+        out.push("<label class=\"mostly\"><input id=\"mostly-blood\" name=\"blood\" type=\"checkbox\" value=\"1\"${if sq.mostly_blood { " checked" } else { "" }}><span>Mostly Blood</span></label>")
+        out.push("<label class=\"mostly\"><input id=\"has-skill\" name=\"skill\" type=\"checkbox\" value=\"1\"${if sq.has_skill { " checked" } else { "" }}><span>Agent skill</span></label>")
+        out.push("<b id=\"found\" class=\"found\" role=\"status\">${plural(total, "project", "projects")}</b></div>\n")
+        out.push("<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
+        push_view(mut out, "library", "Library", view)
+        push_view(mut out, "chapters", "Chapters", view)
+        push_view(mut out, "list", "List", view)
+        out.push("</fieldset>\n</div>\n")
+        push_ribbons(mut out, cats, buckets, total, chapter)
+        out.push("</form>\n")
+    } else {
+        out.push("<div class=\"beam\">\n<div class=\"beam-row\">\n")
+        out.push("<div class=\"slot static\"><a class=\"button small\" href=\"api/\">Search via API / MCP</a></div>\n")
+        out.push("<div class=\"picks\"><label class=\"mostly\"><input id=\"mostly-blood\" type=\"checkbox\"${if sq.mostly_blood { " checked" } else { "" }}><span>Mostly Blood</span></label>")
+        out.push("<label class=\"mostly\"><input id=\"has-skill\" type=\"checkbox\"${if sq.has_skill { " checked" } else { "" }}><span>Agent skill</span></label>")
+        out.push("<b id=\"found\" class=\"found\" role=\"status\">${plural(total, "project", "projects")}</b></div>\n")
+        out.push("<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
+        push_view(mut out, "library", "Library", view)
+        push_view(mut out, "chapters", "Chapters", view)
+        push_view(mut out, "list", "List", view)
+        out.push("</fieldset>\n</div>\n")
+        push_ribbons(mut out, cats, buckets, total, chapter)
+        out.push("</div>\n")
+    }
+    if no_match { out.push("<p id=\"no-match\" role=\"status\">$NO_MATCH_TEXT</p>\n") }
+    out.push("</div>\n")
 }
 
 /// One cabinet with three views of every project: spines on shelves, a page of cards for each chapter, and
-/// a list that `library.js` fills with the same cards. Without scripts the shelves and all the cards show.
-/// The arrow keys walk the shelves, so the spines stay out of the tab order.
-fn push_library(mut out: str, state: GrimoireState) {
+/// a flat ledger built from the same chapter cards by CSS.
+priv fn push_library(mut out: str, state: GrimoireState, buckets: Vec<Vec<u64>>, sq: SiteQuery, view: str, total: u64, no_match: bool, active: bool, terms: Vec<str>, skip_empty: bool) {
     out.push("<section id=\"library\">\n<h2>The library</h2>\n")
     out.push("<div class=\"case\">\n")
-    push_finder(mut out, state)
+    push_finder(mut out, buckets, sq, view, total, no_match, active)
     out.push("<ul class=\"shelves\" aria-label=\"Books\">\n")
-    for c in Category.all() {
-        let items = search_projects(state.projects, "", .Some(c), false, 0)
+    let cats = Category.all()
+    for ci in 0..cats.len() {
+        let c = cats[ci]
+        let items = buckets[ci]
         if items.is_empty() { continue }
         out.push("<li class=\"placard ${c.slug()}\" data-chapter=\"${c.slug()}\"><span class=\"jar\">${specimen_svg(c.lore_name())}<b>${html_escape(c.title())}</b></span></li>\n")
-        for p in items {
+        for idx in items {
+            let p = state.projects[idx]
             let cloth = (p.name.len() + p.owner.len() * 3) % 4
-            out.push("<li class=\"book ${c.slug()} size${book_size(p.love())} cloth$cloth${if p.name.len() > SPINE_NAME { " long" } else { "" }}\" data-name=\"${html_escape(p.full_name)}\"><a href=\"${project_link(p)}\" tabindex=\"-1\"><span>${html_escape(p.name)}</span></a></li>\n")
+            let mostly = if site_mostly(p) { "1" } else { "0" }
+            let skill = if site_has_skill(p) { "1" } else { "0" }
+            let title = html_escape(site_book_title(p))
+            out.push("<li class=\"book ${c.slug()} size${book_size(p.love())} cloth$cloth${if p.name.len() > SPINE_NAME { " long" } else { "" }}\" data-mostly=\"$mostly\" data-skill=\"$skill\" data-name=\"${html_escape(p.full_name)}\"><a href=\"${project_link(p)}\" tabindex=\"-1\" title=\"$title\"><span>${html_escape(p.name)}</span></a></li>\n")
         }
     }
     out.push("<li class=\"prop skull\" aria-hidden=\"true\"></li>\n<li class=\"prop candles\" aria-hidden=\"true\"></li>\n</ul>\n")
-    push_chapters(mut out, state)
-    out.push("<div id=\"list\" hidden><ul class=\"tiles\"></ul></div>\n</div>\n</section>\n")
+    push_chapters(mut out, state, buckets, terms, skip_empty)
+    out.push("</div>\n</section>\n")
 }
 
-fn push_tile(mut out: str, p: Project) {
+fn push_tile(mut out: str, p: Project, terms: Vec<str>) {
     let facts: Vec<str> = []
     if p.stars > 0 { facts.push(plural(p.stars, "star", "stars")) }
     if p.purity != .Unmeasured { facts.push("${format_fixed(p.blood_ratio * 100.0, 0)}% Blood") }
     if p.vendored_blood_files > 0 { facts.push("${p.vendored_blood_files} vendored") }
     // Rounded down, so 49.8% does not pass for the half that Mostly Blood asks for.
     let blood_pct = if p.purity == .Unmeasured { "-1" } else { format_fixed(std.f64.floor(p.blood_ratio * 100.0), 0) }
+    let mostly = if site_mostly(p) { "1" } else { "0" }
     let skills = listed_skills(p)
     let has_skill = if skills.is_empty() { "0" } else { "1" }
     let skill_names = ""
     for (name, _) in skills { skill_names.push(" $name") }
-    out.push("<li class=\"tile ${p.category.slug()}\" data-name=\"${html_escape(p.full_name)}\" data-chapter=\"${p.category.slug()}\" data-love=\"${p.love()}\" data-stars=\"${p.stars}\" data-pushed=\"${html_escape(p.pushed_at)}\" data-blood=\"$blood_pct\" data-skill=\"$has_skill\" data-style=\"${html_escape("${join_tags(p.visuals.look)} ${join_tags(p.visuals.motion)} ${join_tags(p.topics)}$skill_names")}\"")
+    out.push("<li class=\"tile ${p.category.slug()}\" data-name=\"${html_escape(p.full_name)}\" data-chapter=\"${p.category.slug()}\" data-love=\"${p.love()}\" data-stars=\"${p.stars}\" data-pushed=\"${html_escape(p.pushed_at)}\" data-blood=\"$blood_pct\" data-mostly=\"$mostly\" data-skill=\"$has_skill\" data-style=\"${html_escape("${join_tags(p.visuals.look)} ${join_tags(p.visuals.motion)} ${join_tags(p.topics)}$skill_names")}\"")
     // The tile shows a shortened description. The search reads all of it.
     if p.description.len() > TILE_SUMMARY { out.push(" data-about=\"${html_escape(clean_summary(p.description, 2_000))}\"") }
     out.push(">")
     out.push("<a href=\"${project_link(p)}\">")
     push_picture(mut out, p)
-    out.push("<b>${html_escape(p.name)}</b></a><span class=\"quiet\">${html_escape(p.owner)}</span>")
-    if !p.description.is_empty() { out.push("<p>${html_escape(clean_summary(p.description, TILE_SUMMARY))}</p>") }
+    out.push("<b>${site_mark_text(p.name, terms)}</b></a><span class=\"quiet\">${html_escape(p.owner)}</span>")
+    if !p.description.is_empty() { out.push("<p>${site_mark_text(clean_summary(p.description, TILE_SUMMARY), terms)}</p>") }
     if !facts.is_empty() { out.push("<p class=\"love\">${join_tags(facts)}</p>") }
     if !skills.is_empty() {
         let (skill_name, skill_url) = skills[0].clone()
@@ -193,18 +447,20 @@ fn push_tile(mut out: str, p: Project) {
     out.push("</li>\n")
 }
 
-/// Each chapter lists every project. `pages.js` shows them eight at a time.
-fn push_chapters(mut out: str, state: GrimoireState) {
+fn push_chapters(mut out: str, state: GrimoireState, buckets: Vec<Vec<u64>>, terms: Vec<str>, skip_empty: bool) {
     out.push("<div id=\"index\">\n")
-    for c in Category.all() {
-        let items = search_projects(state.projects, "", .Some(c), false, 0)
+    let cats = Category.all()
+    for ci in 0..cats.len() {
+        let c = cats[ci]
+        let items = buckets[ci]
+        if skip_empty && items.is_empty() { continue }
         out.push("<section class=\"chapter ${c.slug()}\" id=\"${c.slug()}\">\n<div class=\"chapter-head\">${specimen_svg(c.lore_name())}<div><h2>${html_escape(c.title())}</h2>\n<p class=\"lore-name\">${html_escape(c.lore_name())}</p></div><p class=\"tally\" data-all=\"${items.len()}\">${plural(items.len(), "project", "projects")}</p></div>\n")
         if items.is_empty() {
             out.push("<p>Nothing here yet.</p>\n</section>\n")
             continue
         }
         out.push("<ul class=\"tiles\">\n")
-        for p in items { push_tile(mut out, p) }
+        for idx in items { push_tile(mut out, state.projects[idx], terms) }
         out.push("</ul>\n</section>\n")
     }
     out.push("</div>\n")
@@ -262,18 +518,270 @@ fn push_footer(mut out: str) {
     out.push("<details class=\"methodology\"><summary>How projects are counted</summary><p>Projects are discovered from GitHub (<code>topic:blood-lang</code>, <code>filename:package.blood</code>, and <code>seeds.txt</code>) and the Blood Discord showcase. Blood share sums regular <code>.blood</code> bytes in each default branch's Git tree against GitHub's language counts, skipping caches (<code>.blood/</code>, <code>node_modules/</code>, <code>target/</code>, <code>.git/</code>) and excluding <code>vendor/</code> and <code>third_party/</code> files from <code>blood_bytes</code>. Mostly Blood shows projects with at least 50% Blood bytes. Agent skill shows projects that ship a <code>SKILL.md</code> for people to install, at the root or in a <code>skills</code> folder near it. Skills for working on the project itself, tests, examples and copies of Blood's own skill are left out. Each link goes to the commit the skill was found in; third-party skills are unreviewed.</p></details>\n</div>\n</footer>\n")
 }
 
+/// A project's spine tooltip, shown natively by the browser with no script.
+fn site_book_title(p: Project) -> str {
+    let stars = plural(p.stars, "star", "stars")
+    let about = clean_summary(p.description, 100)
+    if about == "-" { return "${p.name} by ${p.owner} — $stars" }
+    "${p.name} by ${p.owner} — $stars, $about"
+}
+
+fn site_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '+' || b == '#' || b >= 128
+}
+
+fn site_words(text: str) -> Vec<str> {
+    let low = ascii_lower(text)
+    let bytes: [u8] = low
+    let n = bytes.len()
+    let out: Vec<str> = []
+    let from = 0u64
+    for i in 0..n + 1 {
+        if i < n {
+            let b = bytes[i]
+            if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '#' || b >= 128 { continue }
+        }
+        if i > from { out.push(low[from..i].clone()) }
+        from = i + 1
+    }
+    out
+}
+
+fn site_stem(w: str) -> str {
+    for ending in ["ing", "ies", "ers", "er", "es", "s", "e", "y"] {
+        if w.ends_with(ending) && w.len() >= ending.len() + 4 { return w[0..w.len() - ending.len()].clone() }
+    }
+    w.clone()
+}
+
+fn site_is_stop(w: str) -> bool {
+    match w {
+        "a" | "an" | "the" | "for" | "to" | "of" | "in" | "with" | "and" | "or" | "that" | "blood" => true,
+        _ => false,
+    }
+}
+
+fn site_query_stems(query: str) -> Vec<str> {
+    let raw = site_words(query)
+    let picked: Vec<str> = []
+    for w in raw {
+        if !site_is_stop(w) && !picked.contains(w) { picked.push(w.clone()) }
+    }
+    if picked.is_empty() {
+        for w in raw {
+            if !picked.contains(w) { picked.push(w.clone()) }
+        }
+    }
+    let out: Vec<str> = []
+    for w in picked {
+        let s = site_stem(w)
+        if !out.contains(s) { out.push(s.clone()) }
+    }
+    out
+}
+
+/// Escapes `text` and wraps every token whose stem matches a query stem in `<mark>`.
+fn site_mark_text(text: str, stems: Vec<str>) -> str {
+    if stems.is_empty() { return html_escape(text) }
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let out = ""
+    let i = 0u64
+    while i < n {
+        if site_word_byte(bytes[i]) {
+            let start = i
+            while i < n && site_word_byte(bytes[i]) { i += 1 }
+            let word = text[start..i].clone()
+            let stem = site_stem(ascii_lower(word))
+            if stems.contains(stem) {
+                out.push("<mark>${html_escape(word)}</mark>")
+            } else {
+                out.push(html_escape(word))
+            }
+        } else {
+            let start = i
+            while i < n && !site_word_byte(bytes[i]) { i += 1 }
+            out.push(html_escape(text[start..i].clone()))
+        }
+    }
+    out
+}
+
+fn site_add_tokens(mut bag: Map<str, f64>, text: str, weight: f64) -> f64 {
+    let count = 0u64
+    for w in site_words(text) {
+        let s = site_stem(w)
+        let prev = bag.get_cloned(s) ?? 0.0
+        bag.insert(s.clone(), prev + weight)
+        count += 1
+    }
+    count.to_f64()
+}
+
+fn site_bag(p: Project, scope: str) -> (Map<str, f64>, f64) {
+    let bag: Map<str, f64> = Map.new()
+    let len = 0.0
+    if scope == "name" {
+        len += site_add_tokens(mut bag, p.name, 4.0)
+        len += site_add_tokens(mut bag, p.owner, 2.0)
+    } else if scope == "about" {
+        len += site_add_tokens(mut bag, p.description, 2.0)
+    } else {
+        len += site_add_tokens(mut bag, p.name, 4.0)
+        len += site_add_tokens(mut bag, p.owner, 1.0)
+        len += site_add_tokens(mut bag, p.description, 2.0)
+        len += site_add_tokens(mut bag, std.text.join(p.topics, " "), 1.5)
+        let skills_text = ""
+        for s in p.agent_skills { skills_text.push(" ${s.name}") }
+        len += site_add_tokens(mut bag, skills_text, 1.0)
+        len += site_add_tokens(mut bag, "${p.category.slug()} ${p.category.title()}", 0.5)
+    }
+    (bag, len)
+}
+
+fn site_bm25_score(bag: Map<str, f64>, len: f64, df: Map<str, u64>, n_docs: f64, avg: f64, stems: Vec<str>) -> f64 {
+    let k1: f64 = 1.2
+    let b: f64 = 0.75
+    let total = 0.0
+    for i in 0..stems.len() {
+        let w = stems[i].clone()
+        let tf = bag.get_cloned(w.clone()) ?? 0.0
+        if tf <= 0.0 { continue }
+        let d = (df.get_cloned(w) ?? 0).to_f64()
+        let idf = std.f64.log1p((n_docs - d + 0.5) / (d + 0.5))
+        let denom = tf + k1 * (1.0 - b + b * len / avg)
+        if denom > 0.0 { total += idf * (tf * (k1 + 1.0) / denom) }
+    }
+    total
+}
+
+struct SiteRow {
+    idx: u64,
+    score: f64,
+    love: u64,
+    pushed: str,
+}
+
+fn site_cmp_best(a: SiteRow, b: SiteRow) -> Ordering {
+    if a.idx < b.idx { return .Less }
+    if a.idx > b.idx { return .Greater }
+    .Equal
+}
+
+fn site_cmp_best_query(a: SiteRow, b: SiteRow) -> Ordering {
+    if a.score > b.score { return .Less }
+    if a.score < b.score { return .Greater }
+    site_cmp_best(a, b)
+}
+
+fn site_cmp_love(a: SiteRow, b: SiteRow) -> Ordering {
+    if a.love > b.love { return .Less }
+    if a.love < b.love { return .Greater }
+    site_cmp_best_query(a, b)
+}
+
+fn site_cmp_new(a: SiteRow, b: SiteRow) -> Ordering {
+    let c = std.text.cmp(b.pushed, a.pushed)
+    if c != .Equal { return c }
+    site_cmp_best_query(a, b)
+}
+
+/// Filters, ranks and sorts the projects for a query, returning indices into `state.projects` and the
+/// query stems used to mark matches.
+fn site_select(state: GrimoireState, sq: SiteQuery) -> (Vec<u64>, Vec<str>) {
+    let stems = site_query_stems(sq.query)
+    let has_query = !std.text.trim(sq.query).is_empty()
+    let scope = if sq.scope == "name" || sq.scope == "about" { sq.scope.clone() } else { "all" }
+    let n = state.projects.len()
+    let scores: Vec<f64> = []
+    for _ in 0..n { scores.push(0.0) }
+    if has_query && !stems.is_empty() && n > 0 {
+        let bags: Vec<Map<str, f64>> = []
+        let lens: Vec<f64> = []
+        let df: Map<str, u64> = Map.new()
+        let total_len = 0.0
+        let live_docs = 0u64
+        for i in 0..n {
+            let p = state.projects[i]
+            if p.is_gone() {
+                bags.push(Map.new())
+                lens.push(0.0)
+                continue
+            }
+            let (bag, len) = site_bag(p, scope)
+            for (w, _) in bag.entries() {
+                df.insert(w.clone(), (df.get_cloned(w) ?? 0) + 1)
+            }
+            total_len += len
+            live_docs += 1
+            bags.push(bag)
+            lens.push(len)
+        }
+        let n_docs = live_docs.to_f64()
+        let avg = if live_docs == 0 { 1.0 } else { total_len / n_docs }
+        let avg_safe = if avg <= 0.0 { 1.0 } else { avg }
+        for i in 0..n {
+            if state.projects[i].is_gone() { continue }
+            scores[i] = site_bm25_score(bags[i], lens[i], df, n_docs, avg_safe, stems)
+        }
+    }
+    let want_chapter: Option<Category> = if sq.chapter == "all" { .None } else { Category.parse(sq.chapter) }
+    let rows: Vec<SiteRow> = []
+    for i in 0..n {
+        let p = state.projects[i]
+        if p.is_gone() { continue }
+        if want_chapter is .Some(c) && p.category != c { continue }
+        if sq.mostly_blood && !site_mostly(p) { continue }
+        if sq.has_skill && !site_has_skill(p) { continue }
+        let score = scores[i]
+        if has_query && score <= 0.0 { continue }
+        rows.push(SiteRow { idx: i, score, love: p.love(), pushed: p.pushed_at.clone() })
+    }
+    if sq.sort == "love" {
+        rows.sort_by(site_cmp_love)
+    } else if sq.sort == "new" {
+        rows.sort_by(site_cmp_new)
+    } else if has_query {
+        rows.sort_by(site_cmp_best_query)
+    } else {
+        rows.sort_by(site_cmp_best)
+    }
+    let order: Vec<u64> = []
+    for r in rows { order.push(r.idx) }
+    (order, stems)
+}
+
 /// Renders the complete `index.html` for the public website.
 pub fn render_site_html(state: GrimoireState) -> str {
+    render_site_html_with(state, SiteQuery {})
+}
+
+/// Renders the complete `index.html` for a query, filters and view chosen by the caller.
+pub fn render_site_html_with(state: GrimoireState, sq: SiteQuery) -> str {
+    let full_buckets = bucket_by_category(state.projects)
+    let (order, terms) = site_select(state, sq)
+    let buckets = buckets_for(state, order)
+    let total = order.len()
+    let view = site_effective_view(sq)
+    let active = site_filter_active(sq)
+    let no_match = sq.live && active && total == 0
+    let skip_empty = active || !terms.is_empty()
     let out = ""
     push_head(mut out)
     out.push("<body>\n<a class=\"skip\" href=\"#beloved\">Skip to the projects</a>\n")
-    push_hero(mut out, state)
+    push_hero(mut out, state, full_buckets)
     out.push("<main>\n")
     push_beloved(mut out, state)
-    push_library(mut out, state)
+    push_library(mut out, state, buckets, sq, view, total, no_match, site_any_active(sq), terms, skip_empty)
     push_share(mut out, state)
     out.push("</main>\n")
     push_footer(mut out)
     out.push("</body>\n</html>\n")
     out
+}
+
+fn site_effective_view(sq: SiteQuery) -> str {
+    let view = site_view_name(sq.view)
+    if sq.live && !std.text.trim(sq.query).is_empty() && view == "library" { return "chapters" }
+    view
 }

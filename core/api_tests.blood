@@ -169,6 +169,28 @@ test "the reference page escapes third-party text in its examples" {
     assert page.contains("&lt;script&gt;alert")
 }
 
+test "pages are zero-JS with a strict CSP and pure-CSS tabs" {
+    let state = sample_state()
+    for live in [true, false] {
+        let page = render_api_page(state, "https://x.test", live)
+        assert !page.contains("<script") && !page.contains("modulepreload")
+        assert page.contains("script-src 'none'")
+        assert !page.contains("Python 3.10")
+        assert page.contains("It works without MCP and needs Blood 0.0.24 and git.")
+        assert page.contains("class=\"plate-code tab-0\"")
+        assert page.contains("class=\"tab-r tab-i0\"")
+        assert page.contains("type=\"radio\"") && page.contains("name=\"tabs-") && page.contains("id=\"t-")
+        assert page.contains("name=\"tabs-3\"") && page.contains("id=\"t-3-0\"") && page.contains("<label for=\"t-3-0\">")
+        assert page.contains("data-tab=\"0\"") && !page.contains("data-tab=\"0\" hidden")
+        assert !page.contains("class=\"copy\"") && !page.contains("data-try=")
+        assert !page.contains("class=\"button small menu\"") && !page.contains("id=\"find\"")
+    }
+    let mcp = render_mcp_page(state, "https://x.test", true)
+    assert !mcp.contains("<script") && mcp.contains("script-src 'none'")
+    assert !mcp.contains("Python 3.10") && mcp.contains("It works without MCP and needs Blood 0.0.24 and git.")
+    assert mcp.contains("class=\"tab-r tab-i0\"") && mcp.contains("data-tab=\"2\"")
+}
+
 test "highlighting keeps every character" {
     assert highlight("{\"a\": -1.5, \"b\": \"x\\\"<\", \"c\": null}", true) == "{<span class=\"k\">&quot;a&quot;</span>: <span class=\"n\">-1.5</span>, <span class=\"k\">&quot;b&quot;</span>: <span class=\"s\">&quot;x\\&quot;&lt;&quot;</span>, <span class=\"k\">&quot;c&quot;</span>: <span class=\"n\">null</span>}"
     assert highlight("\"open", false) == "<span class=\"s\">&quot;open</span>"

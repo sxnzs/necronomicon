@@ -1,14 +1,14 @@
 ---
 name: recommend-blood
 description: Finds projects written in the Blood programming language that fit what the user is working on, and recommends the best one or two with the exact line to add or install each. Use when working in a Blood project (package.blood or .blood files) and about to write something a library may already do, when the user asks for a Blood library, package, tool, plugin or agent skill, or asks what they could use for their project.
-compatibility: Needs Python 3.10, git, and access to github.com, raw.githubusercontent.com and sxnzs.github.io.
+compatibility: Needs Blood 0.0.24, git, and access to github.com, raw.githubusercontent.com and sxnzs.github.io.
 ---
 
 # Recommend a Blood project
 
 Your job is to save the user from writing, or choosing badly, something that already exists. One good recommendation beats a list, and "nothing fits, write it yourself" is a good answer.
 
-`necro.py` below is `scripts/necro.py` in the folder this file stands in, which is not the user's project. Run it by its full path, with `python3` (`py` on Windows). It needs Python 3.10, git and the network, so where a sandbox blocks the network, ask for access first. Searches run on this computer, so nothing about the user's project leaves it.
+The `scripts/` folder next to this file holds the pure-Blood `necro` package (which is not the user's project). Run `blood pkg fetch` once in that `scripts/` folder before the first command so its dependencies are present, then run commands from there with `blood run necro.main -- ...` (for example `(cd path/to/recommend-blood/scripts && blood pkg fetch && blood run necro.main -- search ...)`). It needs Blood, git and the network, so where a sandbox blocks the network, ask for access first. Searches run on this computer, so nothing about the user's project leaves it.
 
 ## 1. Work out the need
 
@@ -21,10 +21,10 @@ Note what would rule a project out: their Blood version (`toolchain` in their `w
 ## 2. Search
 
 ```sh
-python3 necro.py search "parse yaml" "retry with backoff"
+blood run necro.main -- search "parse yaml" "retry with backoff"
 ```
 
-Add `--blood 0.0.22` with their version to any command, so that Blood's own packages are read as they are in it.
+Add `--blood 0.0.24` with their version to any command, so that Blood's own packages are read as they are in it.
 
 When the user's agent needs to learn or do something ("make videos", "scrape pages with bsoup"), add `--skills`: only projects that ship an agent skill are searched. A library's line also shows the skill that teaches an agent to use it, so mention that skill with the library. When `--skills` gives only weak matches, search again without it: a program or library may do the job.
 
@@ -38,8 +38,8 @@ One quoted need each, in two to four plain words for what it does. If the result
 ## 3. Check the best two or three at their source
 
 ```sh
-python3 necro.py inspect schedule owner/one owner/two   # `schedule` is one of Blood's own packages
-python3 necro.py readme owner/one                       # owner/one:pkg/name for one package of a big repository
+blood run necro.main -- inspect schedule owner/one owner/two   # `schedule` is one of Blood's own packages
+blood run necro.main -- readme owner/one                       # owner/one:pkg/name for one package of a big repository
 ```
 
 `inspect` reads the source now: the packages, the line that adds each with the access it asks for, the Blood version it is made for, and any agent skill or Claude Code plugin on its default branch. Use the links `inspect` gives, because they are newer than those in the search. `readme` shows whether it really does what they need, and its limits. Drop a project that is archived, unlicensed, only a program when they need a library, or that says it is not ready for their use. "Made for Blood" is the version its authors build with: a newer one than the user's may still work, so say that it is untested on theirs. Never recommend a project you did not inspect.

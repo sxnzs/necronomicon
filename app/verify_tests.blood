@@ -24,10 +24,11 @@ priv fn verify_error(out_dir: str) -> str needs { std.sys.Fs } {
     }
 }
 
-test "verify_site accepts a clean exported site with safe js and localhost docs" {
+test "verify_site accepts a clean pure-Blood site with HTML, CSS, and SVG" {
     provide { std.sys.MemFs } {
         export_site("/site", sample_exported_state())?
-        std.sys.Fs.write_atomic("/site/library.js", std.bytes.of_str("const el = document.createElement('div'); el.textContent = 'ok';\n").view_of())?
+        std.sys.Fs.write_atomic("/site/extra.css", std.bytes.of_str("body { color: #111; }\n").view_of())?
+        std.sys.Fs.write_atomic("/site/extra.svg", std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 4 4\"><circle cx=\"2\" cy=\"2\" r=\"2\"/></svg>\n").view_of())?
         let report = verify_site("/site")?
         assert report.files >= 8
         assert report.projects == 1
@@ -42,7 +43,7 @@ test "verify_site rejects missing required files" {
     }
 }
 
-test "verify_site rejects leaked paths, urls, credentials, and js dom sinks" {
+test "verify_site rejects leaked paths, urls, and credentials" {
     provide { std.sys.MemFs } {
         export_site("/site", sample_exported_state())?
         std.sys.Fs.write_atomic("/site/leak.txt", std.bytes.of_str("see /Users/alice/secret").view_of())?
@@ -59,15 +60,44 @@ test "verify_site rejects leaked paths, urls, credentials, and js dom sinks" {
         assert verify_error("/site").contains("file:/// URL")
         std.sys.Fs.remove("/site/file.html")?
 
-        std.sys.Fs.write_atomic("/site/bad.js", std.bytes.of_str("el.innerHTML = x;").view_of())?
-        assert verify_error("/site").contains("unsafe DOM sink")
-        std.sys.Fs.remove("/site/bad.js")?
-
         let desc_state = sample_exported_state()
         desc_state.projects[0].description = "Reads /home/user config and file:/// URLs"
         export_site("/site", desc_state)?
         let report = verify_site("/site")?
         assert report.projects == 1
+    }
+}
+
+test "verify_site rejects JavaScript, module, and WebAssembly files" {
+    provide { std.sys.MemFs } {
+        export_site("/site", sample_exported_state())?
+        std.sys.Fs.write_atomic("/site/extra.js", std.bytes.of_str("console.log(1)\n").view_of())?
+        assert verify_error("/site").contains("JavaScript/WASM files are not allowed in pure-Blood site")
+        std.sys.Fs.remove("/site/extra.js")?
+
+        std.sys.Fs.write_atomic("/site/extra.mjs", std.bytes.of_str("export {}\n").view_of())?
+        assert verify_error("/site").contains("JavaScript/WASM files are not allowed in pure-Blood site")
+        std.sys.Fs.remove("/site/extra.mjs")?
+
+        std.sys.Fs.write_atomic("/site/necronomicon.wasm", std.bytes.of_str("\u{0000}asm\u{0001}\u{0000}\u{0000}\u{0000}").view_of())?
+        assert verify_error("/site").contains("JavaScript/WASM files are not allowed in pure-Blood site")
+        std.sys.Fs.remove("/site/necronomicon.wasm")?
+
+        assert verify_error("/site") == ""
+    }
+}
+
+test "verify_site rejects script tags in HTML regardless of case" {
+    provide { std.sys.MemFs } {
+        export_site("/site", sample_exported_state())?
+        std.sys.Fs.write_atomic("/site/extra.html", std.bytes.of_str("<p>clean</p>\n").view_of())?
+        assert verify_error("/site") == ""
+        std.sys.Fs.write_atomic("/site/extra.html", std.bytes.of_str("<script>alert(1)</script>").view_of())?
+        assert verify_error("/site").contains("script tag is not allowed in pure-Blood site")
+        std.sys.Fs.write_atomic("/site/extra.html", std.bytes.of_str("<p>x</p><SCRIPT type=\"module\" src=\"x.mjs\"></SCRIPT>").view_of())?
+        assert verify_error("/site").contains("script tag is not allowed in pure-Blood site")
+        std.sys.Fs.remove("/site/extra.html")?
+        assert verify_error("/site") == ""
     }
 }
 

@@ -107,10 +107,12 @@ pub struct Project {
     /// `.blood` files skipped inside `.blood/`, `node_modules/`, `target/`, or `.git/`.
     pub skipped_cache_files: u64 = 0,
     pub has_package_blood: bool = false,
-    /// Name in the `package.blood` at the repository root. Empty when there is none.
+    /// Name in the project's `package.blood` (at the root, or the single library in a subfolder). Empty when there is none.
     pub package_name: str = "",
     /// Where that manifest was read: `tag=v1.0.0` or `branch=main`.
     pub package_ref: str = "",
+    /// Folder containing that `package.blood` when not at the repository root.
+    pub package_path: str = "",
     /// True when that manifest names a program to run.
     pub package_runs: bool = false,
     pub has_workspace_blood: bool = false,
@@ -280,9 +282,8 @@ pub fn Project.candidate(owner: str, name: str, source: str, now_epoch: i64) -> 
 /// Adds `source` if not already present.
 pub fn add_unique_str(mut xs: Vec<str>, value: str) {
     if value.is_empty() { return }
-    let want = ascii_lower(value)
     for item in xs {
-        if ascii_lower(item) == want { return }
+        if ascii_eq_ignore_case(item, value) { return }
     }
     xs.push(value.clone())
 }
@@ -290,12 +291,26 @@ pub fn add_unique_str(mut xs: Vec<str>, value: str) {
 /// Third-party text as one plain line: line breaks and tabs become spaces, and characters that only steer a screen
 /// (controls, and marks that turn the reading direction) are left out.
 pub fn plain_line(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
+    let bytes: [u8] = s
+    let n = bytes.len()
+    if n == 0 { return "" }
+    let needs_work = bytes[0] == ' ' || bytes[n - 1] == ' '
+    if !needs_work {
+        for i in 0..n {
+            let b = bytes[i]
+            if b < 32 || b == 127 || b == 0xC2 || b == 0xE2 {
+                needs_work = true
+                break
+            }
+        }
+    }
+    if !needs_work { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(n)
     let i = 0u64
-    while i < s.len() {
-        let b = s.byte(i)
-        let next = if i + 1 < s.len() { s.byte(i + 1) } else { 0 }
-        let third = if i + 2 < s.len() { s.byte(i + 2) } else { 0 }
+    while i < n {
+        let b = bytes[i]
+        let next = if i + 1 < n { bytes[i + 1] } else { 0 }
+        let third = if i + 2 < n { bytes[i + 2] } else { 0 }
         if b == '\n' || b == '\r' || b == '\t' {
             out.push_byte(' ')
         } else if b < 32 || b == 127 {
@@ -329,16 +344,53 @@ pub fn json_lines(v: std.json.Value, key: str) -> Vec<str> {
 
 /// Lowercases ASCII A-Z bytes; preserves all other UTF-8 bytes unchanged.
 pub fn ascii_lower(s: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(s.len())
-    for i in 0..s.len() {
-        let b = s.byte(i)
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let first_upper = n
+    for i in 0..n {
+        let b = bytes[i]
         if b >= 'A' && b <= 'Z' {
-            out.push_byte(b + 32)
-        } else {
-            out.push_byte(b)
+            first_upper = i
+            break
         }
     }
+    if first_upper == n { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(n)
+    if first_upper > 0 { out.push_bytes(bytes[0..first_upper]) }
+    for i in first_upper..n {
+        let b = bytes[i]
+        out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+    }
     out.into_str_lossy()
+}
+
+/// Case-insensitive ASCII equality without allocating.
+pub fn ascii_eq_ignore_case(a: str, b: str) -> bool {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    if ab.len() != bb.len() { return false }
+    for i in 0..ab.len() {
+        let ca = if ab[i] >= 'A' && ab[i] <= 'Z' { ab[i] + 32 } else { ab[i] }
+        let cb = if bb[i] >= 'A' && bb[i] <= 'Z' { bb[i] + 32 } else { bb[i] }
+        if ca != cb { return false }
+    }
+    true
+}
+
+/// Case-insensitive ASCII lexicographical ordering without allocating.
+pub fn ascii_cmp_ignore_case(a: str, b: str) -> Ordering {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let n = if ab.len() < bb.len() { ab.len() } else { bb.len() }
+    for i in 0..n {
+        let ca = if ab[i] >= 'A' && ab[i] <= 'Z' { ab[i] + 32 } else { ab[i] }
+        let cb = if bb[i] >= 'A' && bb[i] <= 'Z' { bb[i] + 32 } else { bb[i] }
+        if ca < cb { return .Less }
+        if ca > cb { return .Greater }
+    }
+    if ab.len() < bb.len() { return .Less }
+    if ab.len() > bb.len() { return .Greater }
+    .Equal
 }
 
 /// Formats `v` with fixed decimal places (e.g. `12.34`), avoiding scientific notation.
@@ -375,14 +427,15 @@ pub fn format_fixed(v: f64, decimals: u64) -> str {
 pub fn format_u64_commas(n: u64) -> str {
     let raw = ""
     std.text.push_u64(mut raw, n)
-    let len = raw.len()
+    let bytes: [u8] = raw
+    let len = bytes.len()
     if len <= 3 { return raw }
     let out = std.bytes.Bytes.with_capacity(len + len / 3)
     for i in 0..len {
         if i > 0 && (len - i) % 3 == 0 {
             out.push_byte(',')
         }
-        out.push_byte(raw.byte(i))
+        out.push_byte(bytes[i])
     }
     out.into_str_lossy()
 }
@@ -611,6 +664,7 @@ pub fn write_project_json(mut w: std.json.Writer, p: Project) {
     w.field_bool("has_package_blood", p.has_package_blood)
     w.field_str("package_name", p.package_name)
     w.field_str("package_ref", p.package_ref)
+    w.field_str("package_path", p.package_path)
     w.field_bool("package_runs", p.package_runs)
     w.field_bool("has_workspace_blood", p.has_workspace_blood)
     w.field_bool("tree_truncated", p.tree_truncated)
@@ -736,6 +790,7 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
         has_package_blood: json_bool(v, "has_package_blood", false),
         package_name: json_line(v, "package_name"),
         package_ref: json_line(v, "package_ref"),
+        package_path: json_line(v, "package_path"),
         package_runs: json_bool(v, "package_runs", false),
         has_workspace_blood: json_bool(v, "has_workspace_blood", false),
         tree_truncated: json_bool(v, "tree_truncated", false),

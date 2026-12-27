@@ -1,0 +1,602 @@
+// Safe `package.blood` / `workspace.blood` literal reader, grant collector, skill rules, and add-command formatter.
+namespace necro
+
+pub const SKILL_LARGEST: u64 = 65_536
+pub const SKILLS_KEPT: u64 = 20
+pub const CANDIDATES: u64 = 200
+pub const FOLDERS_BEFORE: u64 = 2
+pub const FOLDERS_WITHIN: u64 = 2
+
+const CAPS: [str; 10] = ["Clock", "Db", "Env", "Fs", "Net", "Process", "Random", "Scheduler", "Stdio", "Tty"]
+
+priv fn is_reserved_word(w: str) -> bool {
+    match w {
+        "std" | "core" | "blood" | "compiler" | "cli" | "bind" | "ws" | "bool" | "str"
+            | "char" | "never" | "unit" | "void" | "buf" | "simd" | "dyn" | "self" | "super"
+            | "true" | "false" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8"
+            | "i16" | "i32" | "i64" | "i128" | "isize" | "f16" | "f32" | "f64" => true,
+        _ => false,
+    }
+}
+
+/// A parsed Blood literal value (strings/words, lists, structs). Never executes anything.
+pub enum Lit {
+    Atom(str),
+    List(Vec<Lit>),
+    Map(Vec<(str, Lit)>),
+}
+
+priv fn lit_get(entries: Vec<(str, Lit)>, key: str) -> Option<Lit> {
+    for (k, v) in entries {
+        if k == key { return .Some(v.clone()) }
+    }
+    .None
+}
+
+priv fn lit_has(entries: Vec<(str, Lit)>, key: str) -> bool {
+    for (k, _) in entries {
+        if k == key { return true }
+    }
+    false
+}
+
+priv fn lit_str(entries: Vec<(str, Lit)>, key: str) -> str {
+    match lit_get(entries, key) {
+        .Some(.Atom(s)) => s,
+        _ => "",
+    }
+}
+
+priv fn lit_list(entries: Vec<(str, Lit)>, key: str) -> Option<Vec<Lit>> {
+    match lit_get(entries, key) {
+        .Some(.List(xs)) => .Some(xs),
+        _ => .None,
+    }
+}
+
+priv enum Tok {
+    Str(str),
+    Word(str),
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Colon,
+    Comment,
+}
+
+priv fn tokenize_literal(text: str) -> Vec<Tok> {
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let out: Vec<Tok> = []
+    let i = 0u64
+    while i < n {
+        let b = bytes[i]
+        if b == '/' && i + 1 < n && bytes[i + 1] == '/' {
+            while i < n && bytes[i] != '\n' { i += 1 }
+            out.push(.Comment)
+            continue
+        }
+        if b == '"' {
+            let start = i + 1
+            i += 1
+            while i < n && bytes[i] != '"' {
+                if bytes[i] == '\\' && i + 1 < n { i += 2 } else { i += 1 }
+            }
+            let end = if i <= n { i } else { n }
+            out.push(.Str(text[start..end].clone()))
+            if i < n { i += 1 }
+            continue
+        }
+        if b == '{' { out.push(.LBrace); i += 1; continue }
+        if b == '}' { out.push(.RBrace); i += 1; continue }
+        if b == '[' { out.push(.LBracket); i += 1; continue }
+        if b == ']' { out.push(.RBracket); i += 1; continue }
+        if b == ':' { out.push(.Colon); i += 1; continue }
+        let start = i
+        if b == '.' && i + 1 < n && ((bytes[i + 1] >= 'a' && bytes[i + 1] <= 'z') || (bytes[i + 1] >= 'A' && bytes[i + 1] <= 'Z') || bytes[i + 1] == '_') {
+            start = i + 1
+            i += 1
+        }
+        if (bytes[i] >= 'a' && bytes[i] <= 'z') || (bytes[i] >= 'A' && bytes[i] <= 'Z') || bytes[i] == '_' {
+            while i < n && ((bytes[i] >= 'a' && bytes[i] <= 'z') || (bytes[i] >= 'A' && bytes[i] <= 'Z') || (bytes[i] >= '0' && bytes[i] <= '9') || bytes[i] == '_') {
+                i += 1
+            }
+            out.push(.Word(text[start..i].clone()))
+            continue
+        }
+        i += 1
+    }
+    out
+}
+
+priv struct Frame {
+    is_list: bool,
+    list: Vec<Lit>,
+    map: Vec<(str, Lit)>,
+    key: Option<str>,
+}
+
+priv fn frame_put(mut f: Frame, move value: Lit) {
+    if f.is_list {
+        f.list.push(move value)
+    } else if f.key is .Some(k) {
+        let key = k.clone()
+        if !lit_has(f.map, key) { f.map.push((key, move value)) }
+        f.key = .None
+    }
+}
+
+/// Reads the first top-level struct literal from a `package.blood` or `workspace.blood`.
+/// Depth-capped at 40; returns empty map on broken input.
+pub fn parse_literal(text: str) -> Vec<(str, Lit)> {
+    let tokens = tokenize_literal(text)
+    let stack: Vec<Frame> = [Frame { is_list: true, list: [], map: [], key: .None }]
+    let pending_word: Option<str> = .None
+    for tok in tokens {
+        match tok {
+            .Colon => {
+                let top = stack.len() - 1
+                stack[top].key = pending_word.clone()
+                pending_word = .None
+            }
+            .LBrace => {
+                pending_word = .None
+                if stack.len() > 40 { return [] }
+                stack.push(Frame { is_list: false, list: [], map: [], key: .None })
+            }
+            .LBracket => {
+                if pending_word is .Some(w) {
+                    let top = stack.len() - 1
+                    frame_put(mut stack[top], .Atom(w.clone()))
+                    pending_word = .None
+                }
+                if stack.len() > 40 { return [] }
+                stack.push(Frame { is_list: true, list: [], map: [], key: .None })
+            }
+            .RBrace | .RBracket => {
+                if pending_word is .Some(w) {
+                    let top = stack.len() - 1
+                    frame_put(mut stack[top], .Atom(w.clone()))
+                    pending_word = .None
+                }
+                if stack.len() <= 1 { return [] }
+                let popped: Option<Frame> = try stack.pop()
+                let .Some(done) = popped else { return [] }
+                let val: Lit = if done.is_list { .List(done.list) } else { .Map(done.map) }
+                let top = stack.len() - 1
+                frame_put(mut stack[top], move val)
+            }
+            .Str(s) => {
+                if pending_word is .Some(w) {
+                    let top = stack.len() - 1
+                    frame_put(mut stack[top], .Atom(w.clone()))
+                    pending_word = .None
+                }
+                let top = stack.len() - 1
+                frame_put(mut stack[top], .Atom(s.clone()))
+            }
+            .Word(w) => {
+                if pending_word is .Some(prev) {
+                    let top = stack.len() - 1
+                    frame_put(mut stack[top], .Atom(prev.clone()))
+                }
+                pending_word = .Some(w.clone())
+            }
+            .Comment => {
+                if pending_word is .Some(prev) {
+                    let top = stack.len() - 1
+                    frame_put(mut stack[top], .Atom(prev.clone()))
+                    pending_word = .None
+                }
+            }
+        }
+    }
+    if stack.is_empty() { return [] }
+    for item in stack[0].list {
+        if item is .Map(entries) { return entries.clone() }
+    }
+    []
+}
+
+priv fn caps_in(v: Option<Lit>) -> Option<Vec<str>> {
+    let .Some(.List(xs)) = v else { return .None }
+    let raw: Vec<str> = []
+    for item in xs {
+        if item is .Atom(a) { raw.push(a.clone()) }
+    }
+    let out: Vec<str> = []
+    for c in CAPS {
+        if raw.contains(c) { out.push(c.clone()) }
+    }
+    .Some(out)
+}
+
+priv fn leading_doc(text: str) -> str {
+    let out = ""
+    let started = false
+    for raw_line in std.text.split(text, "\n") {
+        let trimmed = std.text.trim_start(raw_line)
+        if !started && trimmed.is_empty() { continue }
+        if !trimmed.starts_with("//") { break }
+        started = true
+        let rest = trimmed[2..trimmed.len()].clone()
+        while rest.starts_with("/") || rest.starts_with("!") {
+            rest = rest[1..rest.len()].clone()
+        }
+        if !out.is_empty() { out.push("\n") }
+        out.push(rest)
+    }
+    out
+}
+
+pub struct PkgManifest {
+    pub name: str = "",
+    pub runs: bool = false,
+    pub caps: Option<Vec<str>> = .None,
+    pub ffi: bool = false,
+    pub doc: str = "",
+    pub toolchain: str = "",
+    pub grants: Vec<str> = [],
+}
+
+priv fn grant_line(pkg_name: str, via: Vec<str>, caps: Vec<str>, native: bool) -> str {
+    let all_names: Vec<str> = [pkg_name.clone()]
+    for v in via { all_names.push(v.clone()) }
+    for n in all_names { if !is_name(n) { return "" } }
+    let quoted: Vec<str> = []
+    for n in all_names { quoted.push("\"$n\"") }
+    let line = "Grant { via: [${std.text.join(quoted, ", ")}]"
+    if !caps.is_empty() {
+        let dotted: Vec<str> = []
+        for c in caps { dotted.push(".$c") }
+        line.push(", caps: [${std.text.join(dotted, ", ")}]")
+    }
+    if native { line.push(", allow_ffi: true") }
+    line.push(" }")
+    line
+}
+
+/// Reads a `package.blood` (plus optional `workspace.blood` and sibling manifests `beside`: `(normalized_name, manifest_text)`).
+pub fn parse_manifest(text: str, workspace: str, siblings: Vec<(str, str)>) -> PkgManifest {
+    match parse_manifest_with(text, workspace, |key: str| -> Result<str, str> {
+        let sibling_text = ""
+        for (sk, st) in siblings {
+            if sk == key { sibling_text = st.clone() }
+        }
+        .Ok(sibling_text)
+    }) {
+        .Ok(m) => m,
+        .Err(_) => PkgManifest {},
+    }
+}
+
+/// Like [[parse_manifest]], but asks `load_sibling` for a manifest only when a dependency references it.
+pub fn parse_manifest_with(
+    text: str,
+    workspace: str,
+    load_sibling: (str) -> Result<str, str>,
+) -> Result<PkgManifest, str> {
+    let own = parse_literal(text)
+    let around = parse_literal(workspace)
+    let name = lit_str(own, "name")
+    let runs = lit_has(own, "entry")
+    let caps = caps_in(lit_get(own, "caps"))
+    let ffi = lit_has(own, "ffi")
+    let doc = leading_doc(text)
+    let tc = lit_str(own, "toolchain")
+    if tc.is_empty() { tc = lit_str(around, "toolchain") }
+
+    let asked: Vec<(Vec<str>, Vec<(str, Lit)>)> = []
+    if lit_list(own, "deps") is .Some(deps) {
+        for item in deps {
+            if item is .Map(d) {
+                let dname = lit_str(d, "name")
+                asked.push(([dname], d.clone()))
+            }
+        }
+    }
+    let idx = 0u64
+    while idx < asked.len() {
+        let (via, d) = asked[idx].clone()
+        let last = via[via.len() - 1]
+        if is_name(last) && !lit_has(d, "source") && via.len() < 4 && asked.len() < 40 {
+            let key = normalize_folder_key(last)
+            let sibling_res = load_sibling(key)
+            let .Ok(sibling_text) = sibling_res else {
+                let .Err(e) = sibling_res else { return .Err("could not read a package manifest") }
+                return .Err(e)
+            }
+            if !sibling_text.is_empty() {
+                let sib = parse_literal(sibling_text)
+                if lit_list(sib, "deps") is .Some(sdeps) {
+                    for sitem in sdeps {
+                        if sitem is .Map(sd) {
+                            let sname = lit_str(sd, "name")
+                            if !via.contains(sname) {
+                                let next_via = via.clone()
+                                next_via.push(sname)
+                                asked.push((next_via, sd.clone()))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        idx += 1
+    }
+    let roots: Vec<str> = []
+    for (via, _) in asked {
+        if !via.is_empty() { roots.push(via[0].clone()) }
+    }
+    for src in [own.clone(), around.clone()] {
+        if lit_list(src, "grants") is .Some(gs) {
+            for item in gs {
+                if item is .Map(g) {
+                    if lit_list(g, "via") is .Some(vlist) {
+                        let via: Vec<str> = []
+                        for vi in vlist { if vi is .Atom(a) { via.push(a.clone()) } }
+                        if !via.is_empty() && roots.contains(via[0]) {
+                            asked.push((via, g.clone()))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let grants: Vec<str> = []
+    for (via, d) in asked {
+        let dcaps = caps_in(lit_get(d, "caps")) ?? []
+        let native = lit_str(d, "allow_ffi") == "true"
+        if !dcaps.is_empty() || native {
+            let line = grant_line(name, via, dcaps, native)
+            if !line.is_empty() && !grants.contains(line) { grants.push(line) }
+        }
+    }
+    .Ok(PkgManifest { name, runs, caps, ffi, doc, toolchain: tc, grants })
+}
+
+pub fn normalize_folder_key(s: str) -> str {
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for b in bytes {
+        if b != '-' && b != '_' && b != '.' { out.push_byte(b) }
+    }
+    out.into_str_lossy()
+}
+
+/// True for folders whose packages are tools, tests, examples or vendored copies.
+pub fn is_inner_pkg_path(path: str) -> bool {
+    for part in std.text.split(path, "/") {
+        let low = ascii_lower(part)
+        if low.starts_with(".") || low.starts_with("fixture") || low.starts_with("bench") { return true }
+        match low {
+            "test" | "tests" | "example" | "examples" | "sample" | "samples" | "demo" | "demos"
+                | "vendor" | "vendored" | "third_party" | "node_modules" | "target"
+                | "experiment" | "experiments" | "spike" | "spikes" | "tool" | "tools"
+                | "script" | "scripts" | "doc" | "docs" | "site" | "website" => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Folders whose skills are for working on the project itself (mirrors `core/skills.blood`).
+pub fn is_inner_skill_folder(name: str) -> bool {
+    let low = ascii_lower(name)
+    for start in [".", "fixture", "bench", "test", "eval", "example", "sample", "experiment"] {
+        if low.starts_with(start) { return true }
+    }
+    match low {
+        "app" | "apps" | "demo" | "demos" | "template" | "templates" | "doc" | "docs" | "vendor" | "vendored" | "third_party" | "node_modules"
+            | "target" | "tool" | "tools" | "script" | "scripts" | "spike" | "spikes" | "site" | "website" | "e2e" | "internal" => true,
+        _ => false,
+    }
+}
+
+priv fn parent_prefix(path: str) -> Option<str> {
+    let last_slash = path.len()
+    let bytes: [u8] = path
+    for i in 0..bytes.len() { if bytes[i] == '/' { last_slash = i } }
+    if last_slash == path.len() { return .None }
+    .Some(path[0..last_slash + 1].clone())
+}
+
+priv fn basename_of(path: str) -> str {
+    let last_slash = path.len()
+    let bytes: [u8] = path
+    for i in 0..bytes.len() { if bytes[i] == '/' { last_slash = i } }
+    if last_slash == path.len() { return path.clone() }
+    path[last_slash + 1..path.len()].clone()
+}
+
+/// Finds installable `SKILL.md` files in a repository's file list (parity with `core/skills.blood`).
+pub fn skill_paths(files: Vec<str>) -> Vec<str> {
+    let packages: Vec<str> = []
+    let licensed: Vec<str> = []
+    for f in files {
+        if f.ends_with("/package.blood") {
+            let p = f[0..f.len() - 13].clone()
+            if !packages.contains(p) { packages.push(p) }
+        }
+        if parent_prefix(f) is .Some(pref) {
+            let base = ascii_lower(basename_of(f))
+            if base.starts_with("license") || base.starts_with("licence") || base.starts_with("copying") {
+                if !licensed.contains(pref) { licensed.push(pref) }
+            }
+        }
+    }
+    let copied: Vec<str> = []
+    for pref in licensed {
+        if !packages.contains(pref) && !pref.contains("/skills/") && !pref.starts_with("skills/") {
+            copied.push(pref.clone())
+        }
+    }
+    let top: Vec<str> = []
+    let deeper: Vec<str> = []
+    for f in files {
+        if top.len() + deeper.len() >= CANDIDATES { break }
+        if basename_of(f) != "SKILL.md" || !is_path(f) || f.len() > 200 { continue }
+        let parts = std.text.split(f, "/")
+        let folders = parts.len() - 1
+        let bad = for i in 0..folders { if is_inner_skill_folder(parts[i]) { break true } } else { false }
+        if bad { continue }
+        if folders == 0 {
+            top.push(f.clone())
+            continue
+        }
+        let at = folders
+        for i in 0..folders {
+            if parts[i] == "skills" || parts[i] == "skill" {
+                at = i
+                break
+            }
+        }
+        if at == folders { continue }
+        if at == 0 && folders - at <= FOLDERS_WITHIN + 1 {
+            top.push(f.clone())
+        } else if at >= 1 && at <= FOLDERS_BEFORE && folders - at <= FOLDERS_WITHIN + 1 {
+            let is_copy = for c in copied { if f.starts_with(c) { break true } } else { false }
+            if !is_copy { deeper.push(f.clone()) }
+        }
+    }
+    let found = if top.is_empty() { deeper } else { top }
+    found.sort_by(|a: str, b: str| std.text.cmp(a, b))
+    if found.len() > SKILLS_KEPT { found.slice(0, SKILLS_KEPT) } else { found }
+}
+
+priv fn header_value(header: Vec<str>, key: str) -> str {
+    for i in 0..header.len() {
+        if !header[i].starts_with("$key:") { continue }
+        let value = std.text.trim(header[i][key.len() + 1..header[i].len()].clone())
+        // Longer text may start on the next line.
+        if (value.is_empty() || value.starts_with(">") || value.starts_with("|")) && i + 1 < header.len() && header[i + 1].starts_with(" ") {
+            value = std.text.trim(header[i + 1])
+        }
+        return std.text.trim(std.text.replace(std.text.replace(value, "\"", ""), "'", ""))
+    }
+    ""
+}
+
+/// Parses a `SKILL.md` frontmatter name; empty if invalid, oversized, internal, or a copy of Blood's own skill.
+pub fn skill_name(text: str, repo: str) -> str {
+    let char_count = 0u64
+    for _ in text.chars() {
+        char_count += 1
+        if char_count > SKILL_LARGEST { return "" }
+    }
+    let norm = std.text.replace(text, "\r\n", "\n")
+    let lines = std.text.split(norm, "\n")
+    if lines.is_empty() { return "" }
+    let first = lines[0].clone()
+    if first.starts_with("\u{feff}") { first = first[3..first.len()].clone() }
+    if std.text.trim_end(first) != "---" { return "" }
+    let header: Vec<str> = []
+    let closed = for i in 1..lines.len() {
+        let line = lines[i]
+        if std.text.trim_end(line) == "---" { break true }
+        if std.text.trim(line) == "internal: true" { return "" }
+        header.push(line.clone())
+    } else { false }
+    let name = header_value(header, "name")
+    if !closed || !is_skill_name(name) || header_value(header, "description").is_empty() { return "" }
+    if name == "blood" && ascii_lower(repo) != "anomalyco/blood" { return "" }
+    name
+}
+
+pub fn is_plugin_id(s: str) -> bool {
+    let at: Option<u64> = try s.find("@")
+    let .Some(i) = at else { return false }
+    let a = s[0..i].clone()
+    let b = s[i + 1..s.len()].clone()
+    if b.contains("@") { return false }
+    for part in [a, b] {
+        let bytes: [u8] = part
+        if bytes.len() == 0 || bytes.len() > 64 { return false }
+        let c0 = bytes[0]
+        if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || (c0 >= '0' && c0 <= '9')) { return false }
+        for c in bytes {
+            if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') {
+                return false
+            }
+        }
+    }
+    true
+}
+
+pub fn access_flags(m: PkgManifest) -> str {
+    let out = ""
+    if m.caps is .Some(cs) && !cs.is_empty() {
+        out.push(" --caps ${std.text.join(cs, ",")}")
+    }
+    if m.ffi { out.push(" --allow-ffi") }
+    out
+}
+
+/// The only place a `blood pkg add` command is built. Returns empty string if any part is unsafe.
+pub fn add_line(repo: str, at: str, path: str, m: PkgManifest) -> str {
+    if !is_repo(repo) || !is_ref(at) || !is_name(m.name) { return "" }
+    let dot: Option<u64> = try m.name.find(".")
+    let first = match dot {
+        .Some(i) => m.name[0..i].clone(),
+        .None => m.name.clone(),
+    }
+    if is_reserved_word(first) { return "" }
+    if !path.is_empty() && !is_path(path) { return "" }
+    let slash: Option<u64> = try repo.find("/")
+    let repo_base = match slash {
+        .Some(i) => repo[i + 1..repo.len()].clone(),
+        .None => "",
+    }
+    let out = "blood pkg add github:$repo@$at"
+    if !path.is_empty() { out.push(" --path $path") }
+    if !path.is_empty() || repo_base != m.name { out.push(" --name ${m.name}") }
+    out.push(access_flags(m))
+    out
+}
+
+priv fn caps_mentioned_in_grants(grants: Vec<str>) -> Vec<str> {
+    let found: Vec<str> = []
+    for g in grants {
+        for c in CAPS {
+            if g.contains(".$c") && !found.contains(c) { found.push(c.clone()) }
+        }
+    }
+    found.sort_by(|a: str, b: str| std.text.cmp(a, b))
+    found
+}
+
+pub fn describe(m: PkgManifest, line: str, where_path: str) -> Vec<str> {
+    let kind = if m.runs { "program" } else { "library" }
+    let raw_doc = std.text.replace(plain(m.doc, 200), "\"", "'")
+    let doc = if raw_doc.is_empty() || raw_doc.contains("pkg add") { "no summary" } else { "\"$raw_doc\"" }
+    let below = caps_mentioned_in_grants(m.grants)
+    let asks = match m.caps {
+        .None => {
+            let extra = if below.is_empty() { "" } else { " (what it depends on uses ${std.text.join(below, ", ")})" }
+            "not stated$extra, so it may reach files, the network or other programs without saying so here: take the `--caps` from its README, or from what Blood says when you add it, and warn the user"
+        }
+        .Some(cs) => if cs.is_empty() { "none" } else { std.text.join(cs, ", ") },
+    }
+    let pkg_name = plain(m.name, 64)
+    if pkg_name.is_empty() { pkg_name = "?" }
+    let loc = if where_path.is_empty() { "" } else { " in ${plain(where_path, 100)}" }
+    let out: Vec<str> = ["- $kind `$pkg_name`$loc: $doc"]
+    let access_line = "  access: $asks"
+    if m.ffi { access_line.push("; runs native code") }
+    if !m.toolchain.is_empty() { access_line.push("; made for Blood ${plain(m.toolchain, 20)}") }
+    out.push(access_line)
+    if line.is_empty() {
+        out.push("  cannot be added: Blood does not accept this name for a dependency")
+    } else if m.runs {
+        out.push("  add (only if it also works as a library): $line")
+    } else {
+        out.push("  add: $line")
+    }
+    if !line.is_empty() && !m.grants.is_empty() {
+        out.push("  first put these in `grants`, for what it depends on (Blood prints any that are missing):")
+        let cap = if m.grants.len() > 12 { 12u64 } else { m.grants.len() }
+        for i in 0..cap { out.push("    ${m.grants[i]}") }
+    }
+    out
+}

@@ -85,6 +85,18 @@ test "the add command uses the package's own name and never carries unsafe text"
     assert !add_command(p).is_empty()
     p.package_name = "json --allow-ffi"
     assert add_command(p).is_empty()
+    p.package_name = "mrkdwn"
+    p.package_runs = false
+    p.package_ref = "tag=v0.1.0"
+    p.package_path = "mrkdwn"
+    assert add_command(p) == "blood pkg add https://github.com/ann/blood-json.git --tag=v0.1.0 --name=mrkdwn --path=mrkdwn"
+    p.package_path = "packages/mrkdwn"
+    assert add_command(p) == "blood pkg add https://github.com/ann/blood-json.git --tag=v0.1.0 --name=mrkdwn --path=packages/mrkdwn"
+    for bad in ["../x", "a/..", "a/./b", "a b", "pkg;rm", "$$(id)", "`id`", "-x", "a/-x", "/abs", "a/", "a//b", "a\nb"] {
+        assert !is_safe_path(bad)
+        p.package_path = bad.clone()
+        assert add_command(p).is_empty()
+    }
 }
 
 test "pages cover every match once" {

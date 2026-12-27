@@ -213,14 +213,17 @@ pub fn sync_grimoire(
     )
     if needs_census {
         let snap = fetch_blood_census(gh_cfg, state.projects, now_epoch, now_iso)
-        state.latest_share = .Some(snap.clone())
-        state.share_history.push(move snap)
-        if state.share_history.len() > 180 {
-            let trimmed = state.share_history.slice(state.share_history.len() - 180, state.share_history.len())
-            state.share_history = trimmed
+        let keep_old = state.latest_share.is_some() && snap.regular_languages.is_empty()
+        if !keep_old {
+            state.latest_share = .Some(snap.clone())
+            state.share_history.push(move snap)
+            if state.share_history.len() > 180 {
+                let trimmed = state.share_history.slice(state.share_history.len() - 180, state.share_history.len())
+                state.share_history = trimmed
+            }
+            state.last_census_epoch = now_epoch
+            report.census_updated = true
         }
-        state.last_census_epoch = now_epoch
-        report.census_updated = true
     }
 
     // A pass that reached no project leaves the catalog as old as it was.

@@ -115,11 +115,13 @@ priv fn preview_is_moving_webp(url: str) -> bool needs { http.Client } {
     core.is_animated_webp(resp.body.view_of())
 }
 
-/// Reads the `package.blood` at the root of `repo`, at a tag or branch. Uses the raw file host, which
-/// does not count against the API limit, and sends no token.
-priv fn fetch_manifest(repo: str, at: str) -> Option<core.Manifest> needs { http.Client } {
+/// Reads `package.blood` at the root of `repo` (or inside `folder`), at a tag or branch.
+/// Uses the raw file host, which does not count against the API limit, and sends no token.
+priv fn fetch_manifest(repo: str, at: str, folder: str) -> Option<core.Manifest> needs { http.Client } {
     if !core.is_safe_ref(at) { return .None }
-    let built = try http.ClientRequest.get("https://raw.githubusercontent.com/$repo/$at/package.blood").with_header("Accept-Encoding", "identity")
+    if !folder.is_empty() && !core.is_safe_path(folder) { return .None }
+    let file = if folder.is_empty() { "package.blood" } else { "$folder/package.blood" }
+    let built = try http.ClientRequest.get("https://raw.githubusercontent.com/$repo/$at/$file").with_header("Accept-Encoding", "identity")
     let .Ok(req) = built else { return .None }
     let res = try http.Client.execute(req)
     let .Ok(resp) = res else { return .None }
@@ -291,10 +293,12 @@ pub struct TreeScan {
     /// Every `SKILL.md`, and the folders that look like other people's projects.
     pub skill_files: Vec<str> = [],
     pub copied_folders: Vec<str> = [],
+    /// Folders below the repository root that contain a `package.blood`.
+    pub package_folders: Vec<str> = [],
 }
 
 /// Raise this when what a scan counts or reads changes, so that every project is scanned again.
-const SCAN_RULES: u64 = 3
+const SCAN_RULES: u64 = 4
 
 priv fn has_dir_segment(path: str, name: str) -> bool {
     path.starts_with("$name/") || path.contains("/$name/")
@@ -363,6 +367,7 @@ pub fn scan_tree_json(tbody: str) -> TreeScan {
     let copied: Vec<str> = []
     for folder in licensed_folders { if !package_folders.contains(folder) { copied.push(folder.clone()) } }
     scan.copied_folders = copied
+    scan.package_folders = package_folders
     scan
 }
 
@@ -572,24 +577,85 @@ pub fn fetch_repos_graphql(cfg: GitHubConfig, full_names: Vec<str>) -> Map<str, 
     out
 }
 
+const MAX_SUBPACKAGE_PROBES: u64 = 16
+
+/// True for a folder holding examples, benchmarks, tests or other supporting code rather than a library to depend on.
+priv fn is_ignored_package_folder(folder: str) -> bool {
+    for part in std.text.split(folder, "/") {
+        let low = core.ascii_lower(part)
+        for start in [".", "example", "bench", "test", "fixture", "sample", "experiment"] {
+            if low.starts_with(start) { return true }
+        }
+        match low {
+            "demo" | "demos" | "doc" | "docs" | "tool" | "tools" | "script" | "scripts"
+                | "spike" | "spikes" | "site" | "website" | "e2e" => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Finds the single library package in a repository with no root `package.blood`, leaving out programs and supporting folders.
+priv fn resolve_subfolder_manifest(
+    canonical: str, default_branch: str, latest_release: str, package_folders: Vec<str>,
+) -> (core.Manifest, str, str) needs { http.Client } {
+    let candidates: Vec<str> = []
+    for folder in package_folders {
+        if !is_ignored_package_folder(folder) { candidates.push(folder.clone()) }
+    }
+    if candidates.is_empty() || candidates.len() > MAX_SUBPACKAGE_PROBES {
+        return (core.Manifest {}, "", "")
+    }
+    let found_manifest = core.Manifest {}
+    let found_folder = ""
+    let found_count = 0u64
+    for folder in candidates {
+        if !core.is_safe_path(folder) { continue }
+        let .Some(m) = fetch_manifest(canonical, default_branch, folder) else { continue }
+        if m.runs { continue }
+        found_count += 1
+        if found_count > 1 { return (core.Manifest {}, "", "") }
+        found_manifest = m
+        found_folder = folder.clone()
+    }
+    if found_count != 1 { return (core.Manifest {}, "", "") }
+    if !latest_release.is_empty() {
+        if fetch_manifest(canonical, latest_release, found_folder) is .Some(rel) && !rel.runs {
+            return (rel, "tag=$latest_release", found_folder)
+        }
+    }
+    (found_manifest, "branch=$default_branch", found_folder)
+}
+
 priv fn resolve_manifest(
     canonical: str, default_branch: str, latest_release: str, has_pkg: bool, has_root_pkg: bool,
-    truncated: bool, sha256_repo: bool,
-) -> (core.Manifest, str) needs { http.Client } {
+    package_folders: Vec<str>, truncated: bool, sha256_repo: bool,
+) -> (core.Manifest, str, str) needs { http.Client } {
     let manifest = core.Manifest {}
     let package_ref = ""
+    let package_path = ""
     if has_pkg || truncated {
-        if !latest_release.is_empty() && fetch_manifest(canonical, latest_release) is .Some(m) {
+        if has_root_pkg || truncated {
+            if !latest_release.is_empty() && fetch_manifest(canonical, latest_release, "") is .Some(m) {
+                manifest = m
+                package_ref = "tag=$latest_release"
+            } else if fetch_manifest(canonical, default_branch, "") is .Some(m) {
+                manifest = m
+                package_ref = "branch=$default_branch"
+            }
+        } else {
+            let (m, ref_str, folder) = resolve_subfolder_manifest(canonical, default_branch, latest_release, package_folders)
             manifest = m
-            package_ref = "tag=$latest_release"
-        } else if (has_root_pkg || truncated) && fetch_manifest(canonical, default_branch) is .Some(m) {
-            manifest = m
-            package_ref = "branch=$default_branch"
+            package_ref = ref_str
+            package_path = folder
         }
         // Blood 0.0.21 finds no tags or branches in repositories that use SHA-256.
-        if sha256_repo { package_ref = "" }
+        if sha256_repo {
+            package_ref = ""
+            package_path = ""
+        }
     }
-    (manifest, package_ref)
+    (manifest, package_ref, package_path)
 }
 
 priv fn finish_project(
@@ -603,6 +669,7 @@ priv fn finish_project(
     has_pkg: bool,
     package_name: str,
     package_ref: str,
+    package_path: str,
     package_runs: bool,
     has_ws: bool,
     truncated: bool,
@@ -663,6 +730,7 @@ priv fn finish_project(
         has_package_blood: has_pkg,
         package_name: package_name.clone(),
         package_ref: package_ref.clone(),
+        package_path: package_path.clone(),
         package_runs,
         has_workspace_blood: has_ws,
         tree_truncated: truncated,
@@ -728,7 +796,7 @@ pub fn enrich_repo_from_snapshot(
         return finish_project(
             move snap, existing, old.blood_files, old.blood_bytes, old.vendored_blood_files,
             old.skipped_cache_files, old.tree_sha, old.has_package_blood,
-            old.package_name, old.package_ref, old.package_runs,
+            old.package_name, old.package_ref, old.package_path, old.package_runs,
             old.has_workspace_blood, old.tree_truncated, old.visuals, old.agent_skills, now_epoch,
         )
     }
@@ -742,14 +810,14 @@ pub fn enrich_repo_from_snapshot(
         return finish_project(
             move snap, existing, old.blood_files, old.blood_bytes, old.vendored_blood_files,
             old.skipped_cache_files, "", old.has_package_blood,
-            old.package_name, old.package_ref, old.package_runs,
+            old.package_name, old.package_ref, old.package_path, old.package_runs,
             old.has_workspace_blood, old.tree_truncated, old.visuals, old.agent_skills, now_epoch,
         )
     }
     let tree_sha = if unread || snap.tree_sha.is_empty() { scan.tree_sha.clone() } else { snap.tree_sha.clone() }
-    let (manifest, package_ref) = resolve_manifest(
+    let (manifest, package_ref, package_path) = resolve_manifest(
         snap.full_name, snap.default_branch, snap.latest_release,
-        scan.has_pkg, scan.has_root_pkg, scan.truncated, scan.sha256_repo,
+        scan.has_pkg, scan.has_root_pkg, scan.package_folders, scan.truncated, scan.sha256_repo,
     )
     let visuals = core.read_visuals(snap.full_name, snap.description, snap.readme, scan.media_paths)
     if preview_is_moving_webp(visuals.preview_url) { visuals.mark_moving() }
@@ -757,7 +825,7 @@ pub fn enrich_repo_from_snapshot(
     if !skills_read { tree_sha = "" }
     finish_project(
         move snap, existing, scan.blood_files, scan.blood_bytes, scan.vendored_blood_files,
-        scan.skipped_cache_files, tree_sha, scan.has_pkg, manifest.name, package_ref,
+        scan.skipped_cache_files, tree_sha, scan.has_pkg, manifest.name, package_ref, package_path,
         manifest.runs, scan.has_ws, scan.truncated, visuals, skills, now_epoch,
     )
 }
@@ -813,9 +881,9 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
             }
         }
     }
-    let (manifest, package_ref) = resolve_manifest(
+    let (manifest, package_ref, package_path) = resolve_manifest(
         canonical, default_branch, latest_release,
-        scan.has_pkg, scan.has_root_pkg, scan.truncated, scan.sha256_repo,
+        scan.has_pkg, scan.has_root_pkg, scan.package_folders, scan.truncated, scan.sha256_repo,
     )
     let description = core.json_line(v, "description")
     let readme = match extra[3] {
@@ -851,7 +919,7 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
     let (skills, skills_read) = scan_skills(cfg, mut snap, scan, existing)
     finish_project(
         move snap, existing, scan.blood_files, scan.blood_bytes, scan.vendored_blood_files,
-        scan.skipped_cache_files, if skills_read { scan.tree_sha.clone() } else { "" }, scan.has_pkg, manifest.name, package_ref,
+        scan.skipped_cache_files, if skills_read { scan.tree_sha.clone() } else { "" }, scan.has_pkg, manifest.name, package_ref, package_path,
         manifest.runs, scan.has_ws, scan.truncated, visuals, skills, now_epoch,
     )
 }

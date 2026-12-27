@@ -27,20 +27,30 @@ pub fn either_of(items: Vec<str>) -> str {
 
 /// How many letters to add, drop or change to turn `a` into `b`.
 pub fn typing_distance(a: str, b: str) -> u64 {
-    let row: Vec<u64> = []
-    for j in 0..b.len() + 1 { row.push(j) }
-    for i in 0..a.len() {
+    if a == b { return 0 }
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let alen = ab.len()
+    let blen = bb.len()
+    if alen == 0 { return blen }
+    if blen == 0 { return alen }
+    let row = Vec.with_capacity<u64>(blen + 1)
+    for j in 0..blen + 1 { row.push(j) }
+    for i in 0..alen {
+        let ca = ab[i]
         let diagonal = row[0]
         row[0] = i + 1
-        for j in 0..b.len() {
-            let best = if a.byte(i) == b.byte(j) { diagonal } else { diagonal + 1 }
+        for j in 0..blen {
+            let best = if ca == bb[j] { diagonal } else { diagonal + 1 }
             diagonal = row[j + 1]
-            if row[j] + 1 < best { best = row[j] + 1 }
-            if diagonal + 1 < best { best = diagonal + 1 }
+            let left = row[j] + 1
+            if left < best { best = left }
+            let up = diagonal + 1
+            if up < best { best = up }
             row[j + 1] = best
         }
     }
-    row[b.len()]
+    row[blen]
 }
 
 /// The name in `known` that `asked` was probably meant to be.

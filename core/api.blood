@@ -7,7 +7,7 @@ pub const PUBLISHED_URL: str = "https://sxnzs.github.io/necronomicon"
 /// `openapi.json` or `/api/v1` files. `necronomicon serve` answers them either way.
 pub const API_IS_PUBLIC: bool = false
 /// The Blood version this project builds with, as in the workflows.
-pub const BLOOD_VERSION: str = "0.0.21"
+pub const BLOOD_VERSION: str = "0.0.24"
 
 /// Whether a release with binaries and Docker image is published.
 pub const RELEASE_IS_OUT: bool = true

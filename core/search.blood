@@ -45,11 +45,13 @@ pub fn Found.next_offset(f: Found) -> Option<u64> {
 
 priv fn words_of(text: str) -> Vec<str> {
     let low = ascii_lower(text)
+    let bytes: [u8] = low
+    let n = bytes.len()
     let out: Vec<str> = []
     let from = 0u64
-    for i in 0..low.len() + 1 {
-        if i < low.len() {
-            let b = low.byte(i)
+    for i in 0..n + 1 {
+        if i < n {
+            let b = bytes[i]
             if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '#' || b >= 128 { continue }
         }
         if i > from { out.push(low[from..i].clone()) }
@@ -58,15 +60,35 @@ priv fn words_of(text: str) -> Vec<str> {
     out
 }
 
+priv fn push_words_into(mut out: Vec<str>, text: str) {
+    if text.is_empty() { return }
+    let low = ascii_lower(text)
+    let bytes: [u8] = low
+    let n = bytes.len()
+    let from = 0u64
+    for i in 0..n + 1 {
+        if i < n {
+            let b = bytes[i]
+            if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '#' || b >= 128 { continue }
+        }
+        if i > from { out.push(low[from..i].clone()) }
+        from = i + 1
+    }
+}
+
+priv fn is_stop_word(w: str) -> bool {
+    match w {
+        "a" | "an" | "the" | "for" | "to" | "of" | "in" | "with" | "and" | "or" | "that" | "blood" => true,
+        _ => false,
+    }
+}
+
 /// The words of a query that say something. "blood" does not, because every project is Blood.
 priv fn query_words(query: str) -> Vec<str> {
     let all = words_of(query)
     let out: Vec<str> = []
     for w in all {
-        match w {
-            "a" | "an" | "the" | "for" | "to" | "of" | "in" | "with" | "and" | "or" | "that" | "blood" => {}
-            _ => add_unique_str(mut out, w),
-        }
+        if !is_stop_word(w) { add_unique_str(mut out, w) }
     }
     if out.is_empty() { all } else { out }
 }
@@ -97,11 +119,13 @@ priv fn closeness(field: Vec<str>, word: str, stem: str) -> u64 {
 priv fn word_fits(p: Project, words: Vec<(str, str)>) -> Vec<u64> {
     let name = words_of(p.full_name)
     let about = words_of(p.description)
-    let kind = words_of("${p.category.slug()} ${p.category.title()}")
+    let kind: Vec<str> = []
+    push_words_into(mut kind, p.category.slug())
+    push_words_into(mut kind, p.category.title())
     let topics: Vec<str> = []
-    for t in p.topics { for w in words_of(t) { topics.push(w.clone()) } }
-    for s in p.agent_skills { for w in words_of(s.name) { topics.push(w.clone()) } }
-    let out: Vec<u64> = []
+    for t in p.topics { push_words_into(mut topics, t) }
+    for s in p.agent_skills { push_words_into(mut topics, s.name) }
+    let out = Vec.with_capacity<u64>(words.len())
     for (word, stem) in words {
         out.push(4 * closeness(name, word, stem) + 3 * closeness(topics, word, stem) + 2 * closeness(about, word, stem) + closeness(kind, word, stem))
     }
@@ -110,8 +134,17 @@ priv fn word_fits(p: Project, words: Vec<(str, str)>) -> Vec<u64> {
 
 /// How well `p` fits every word, or 0 when one is missing.
 priv fn relevance(p: Project, words: Vec<(str, str)>) -> u64 {
+    let name = words_of(p.full_name)
+    let about = words_of(p.description)
+    let kind: Vec<str> = []
+    push_words_into(mut kind, p.category.slug())
+    push_words_into(mut kind, p.category.title())
+    let topics: Vec<str> = []
+    for t in p.topics { push_words_into(mut topics, t) }
+    for s in p.agent_skills { push_words_into(mut topics, s.name) }
     let total = 0u64
-    for got in word_fits(p, words) {
+    for (word, stem) in words {
+        let got = 4 * closeness(name, word, stem) + 3 * closeness(topics, word, stem) + 2 * closeness(about, word, stem) + closeness(kind, word, stem)
         if got == 0 { return 0 }
         total += got
     }
@@ -165,7 +198,7 @@ priv fn passes(p: Project, s: Search) -> bool {
     if p.is_gone() { return false }
     if s.category is .Some(c) && p.category != c { return false }
     if s.pure_only && p.purity != .PureBlood { return false }
-    if !s.license.is_empty() && ascii_lower(p.license) != ascii_lower(s.license) { return false }
+    if !s.license.is_empty() && !ascii_eq_ignore_case(p.license, s.license) { return false }
     if s.has_release && p.latest_release.is_empty() { return false }
     if s.has_agent_skill && !p.has_agent_skill() { return false }
     p.stars >= s.min_stars
@@ -190,16 +223,18 @@ pub fn find_page(projects: Vec<Project>, s: Search) -> Found {
         }
         let points = relevance(p, words)
         if points == 0 { continue }
-        if ascii_lower(p.name) == exact || ascii_lower(p.full_name) == exact { points += 1000 }
+        if ascii_eq_ignore_case(p.name, exact) || ascii_eq_ignore_case(p.full_name, exact) { points += 1000 }
         // Nobody should start with a project its owner has closed.
         if p.archived { points = 1 }
         hits.push((points, i))
     }
-    hits.sort_by(|a: (u64, u64), b: (u64, u64)| {
-        if a.0 > b.0 { return .Less }
-        if a.0 < b.0 { return .Greater }
-        if a.1 < b.1 { .Less } else { .Greater }
-    })
+    if !words.is_empty() {
+        hits.sort_by(|a: (u64, u64), b: (u64, u64)| {
+            if a.0 > b.0 { return .Less }
+            if a.0 < b.0 { return .Greater }
+            if a.1 < b.1 { .Less } else { .Greater }
+        })
+    }
     let out: Vec<Project> = []
     let k = s.offset
     while k < hits.len() && (s.limit == 0 || out.len() < s.limit) {
@@ -212,18 +247,40 @@ pub fn find_page(projects: Vec<Project>, s: Search) -> Found {
 /// Every word a project's name, description or topics hold that is plain enough for a file name.
 pub fn index_words(projects: Vec<Project>) -> Vec<str> {
     let out: Vec<str> = []
+    let seen: Map<str, bool> = Map.new()
+    let raw: Vec<str> = []
     for p in projects {
-        for w in query_words("${p.full_name} ${p.description} ${std.text.join(p.topics, " ")}") {
-            if is_plain_word(w) { add_unique_str(mut out, w) }
+        raw.clear()
+        push_words_into(mut raw, p.full_name)
+        push_words_into(mut raw, p.description)
+        for t in p.topics { push_words_into(mut raw, t) }
+        let kept_any = false
+        for w in raw {
+            if !is_stop_word(w) {
+                kept_any = true
+                if is_plain_word(w) && !seen.contains(w) {
+                    seen.insert(w.clone(), true)
+                    out.push(w.clone())
+                }
+            }
+        }
+        if !kept_any {
+            for w in raw {
+                if is_plain_word(w) && !seen.contains(w) {
+                    seen.insert(w.clone(), true)
+                    out.push(w.clone())
+                }
+            }
         }
     }
     out
 }
 
 priv fn is_plain_word(w: str) -> bool {
-    if w.len() < 2 || w.len() > 40 { return false }
-    for i in 0..w.len() {
-        let b = w.byte(i)
+    let bytes: [u8] = w
+    if bytes.len() < 2 || bytes.len() > 40 { return false }
+    for i in 0..bytes.len() {
+        let b = bytes[i]
         if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')) { return false }
     }
     true
@@ -506,15 +563,26 @@ pub fn is_safe_ref(s: str) -> bool {
     true
 }
 
+/// True for a relative package folder path that is safe to print inside a shell command or an address.
+pub fn is_safe_path(s: str) -> bool {
+    if s.is_empty() || s.len() > 200 || s.starts_with("-") || s.starts_with("/") || s.ends_with("/") || s.contains("..") { return false }
+    for part in std.text.split(s, "/") {
+        if !is_safe_segment(part) || part.starts_with("-") { return false }
+    }
+    true
+}
+
 /// The command that adds `p` as a dependency, from the release or branch its manifest was read at.
-/// Empty for an app, when no package was found at the repository root, or when a part is unsafe to print in a command.
+/// Empty for an app, when no package was found, or when a part is unsafe to print in a command.
 pub fn add_command(p: Project) -> str {
     // An app has a package too, but it is there to be run.
     if p.package_runs && p.category != .Charms { return "" }
     if !is_package_name(p.package_name) || !is_safe_segment(p.owner) || !is_safe_segment(p.name) || p.owner.starts_with("-") { return "" }
+    if !p.package_path.is_empty() && !is_safe_path(p.package_path) { return "" }
     for kind in ["tag=", "branch="] {
         if p.package_ref.starts_with(kind) && is_safe_ref(p.package_ref[kind.len()..p.package_ref.len()].clone()) {
-            return "blood pkg add https://github.com/${p.full_name}.git --${p.package_ref} --name=${p.package_name}"
+            let tail = if p.package_path.is_empty() { "" } else { " --path=${p.package_path}" }
+            return "blood pkg add https://github.com/${p.full_name}.git --${p.package_ref} --name=${p.package_name}$tail"
         }
     }
     ""

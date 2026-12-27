@@ -373,12 +373,19 @@ priv fn tools_call(id: Option<view std.json.Value>, params: std.json.Value, ix: 
     }
 }
 
-priv fn write_resource(mut w: std.json.Writer, uri: str, name: str, mime: str, description: str) {
+priv struct ResourceMeta {
+    uri: str,
+    name: str,
+    mime: str,
+    description: str,
+}
+
+priv fn write_resource(mut w: std.json.Writer, info: ResourceMeta) {
     w.begin_object()
-    w.field_str("uri", uri)
-    w.field_str("name", name)
-    w.field_str("description", description)
-    w.field_str("mimeType", mime)
+    w.field_str("uri", info.uri)
+    w.field_str("name", info.name)
+    w.field_str("description", info.description)
+    w.field_str("mimeType", info.mime)
     w.end_object()
 }
 
@@ -492,9 +499,9 @@ pub fn answer_mcp(text: str, ix: Index, headers: Option<McpHeaders>) -> Option<M
             let w = begin_result(id)
             w.key("resources")
             w.begin_array()
-            write_resource(mut w, SKILL_URI, core.SKILL_NAME, "text/markdown", core.SKILL_DESCRIPTION)
-            write_resource(mut w, "necronomicon://grimoire.md", "GRIMOIRE.md", "text/markdown", "The whole index as one ranked document.")
-            write_resource(mut w, "necronomicon://blood-share.json", "blood-share.json", "application/json", "Blood next to other languages on GitHub.")
+            write_resource(mut w, ResourceMeta { uri: SKILL_URI, name: core.SKILL_NAME, mime: "text/markdown", description: core.SKILL_DESCRIPTION })
+            write_resource(mut w, ResourceMeta { uri: "necronomicon://grimoire.md", name: "GRIMOIRE.md", mime: "text/markdown", description: "The whole index as one ranked document." })
+            write_resource(mut w, ResourceMeta { uri: "necronomicon://blood-share.json", name: "blood-share.json", mime: "application/json", description: "Blood next to other languages on GitHub." })
             w.end_array()
             end_result(move w, .Some(TTL_STATIC_MS))
         }

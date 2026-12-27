@@ -18,16 +18,25 @@ Chapters are guessed from keywords in a project's name, description, and topics.
 
 ## Change the code
 
-You need the [Blood toolchain](https://blood-lang.org/) v0.0.21. If yours is newer, run `blood toolchain install 0.0.21`, then set `BLOOD_TOOLCHAIN=0.0.21` in your terminal. Without that, `blood check` refuses the lock file.
+You need the [Blood toolchain](https://blood-lang.org/) v0.0.24. If yours is newer, run `blood toolchain install 0.0.24`, then set `BLOOD_TOOLCHAIN=0.0.24` in your terminal. Without that, `blood check` refuses the lock file.
 
 1. Fork the repository and create a branch.
 2. Make your change. [`AGENTS.md`](AGENTS.md) lists the project rules for both people and agents.
-3. Run `blood check`, `blood test`, and `blood lint`. If you changed the website search, also run `node --test tests/*.test.mjs`. If you changed the plugin, run `python3 -B -m unittest discover -s tests -p '*_test.py'`.
+3. Run `blood check`, `blood test`, and `blood lint`. The website must stay pure Blood HTML/CSS/SVG: do not add `.js`, `.mjs`, `.wasm`, or `<script>` tags, because `necronomicon verify` rejects them. If you changed the plugin, run `(cd plugin/skills/recommend-blood/scripts && blood pkg fetch && blood check && blood test && blood lint)`.
 4. Open a pull request explaining what changed and why. Add a screenshot for visual changes.
 
 The [README](README.md#cli-usage) shows how to sync projects and build the website locally.
 
 For large changes, open an issue first so we can agree on the direction.
+
+## Maintenance and roles
+
+Necronomicon runs automatically via GitHub Actions (`.github/workflows/site.yml`), refreshing up to 160 repositories every six hours and publishing static files to GitHub Pages. Adding a project does not require a maintainer: tag the repository with `blood-lang`, open an issue, or submit a PR to `seeds.txt`.
+
+Maintainers handle CI fixes, PR and seed review, issue triage, and tagged releases:
+
+- **Owner:** [sxnzs](https://github.com/sxnzs)
+- **Maintainers & collaborators:** [shuv](https://github.com/shuv1337), [Traves](https://github.com/Traves-Theberge) (invited)
 
 ## Publish a release
 
@@ -41,4 +50,4 @@ The `Release` workflow builds for Linux, Mac, and Windows, checks that each buil
 
 Before you tag, move the Unreleased entries in [CHANGELOG.md](CHANGELOG.md) under the new version. Afterwards, check that `docker pull ghcr.io/sxnzs/necronomicon` works without signing in. If GitHub starts a package as private, make it public in the package settings.
 
-A new version of Blood needs its version and checksums in `.github/workflows/site.yml`, `.github/workflows/release.yml`, and `Dockerfile`, and its version in `core/api.blood` (`BLOOD_VERSION`), `package.lock`, `README.md`, and this file.
+A new version of Blood needs its version and checksums in `.github/workflows/site.yml`, `.github/workflows/release.yml`, and `Dockerfile`, and its version in `core/api.blood` (`BLOOD_VERSION`), `package.lock`, `plugin/skills/recommend-blood/scripts/package.lock`, `plugin/skills/recommend-blood/SKILL.md`, `plugin/skills/recommend-blood/scripts/index.blood`, `README.md`, and this file.

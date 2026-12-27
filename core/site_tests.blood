@@ -1,0 +1,130 @@
+namespace core
+
+priv fn site_test_project(owner: str, name: str, chapter: Category, stars: u64, description: str) -> Project {
+    let p = Project.candidate(owner, name, "manual", 1)
+    p.category = chapter
+    p.description = description.clone()
+    p.stars = stars
+    p.pushed_at = "2026-12-20T10:00:00Z"
+    p.blood_bytes = 900
+    p.regular_bytes = 100
+    p.blood_ratio = 0.9
+    p.purity = .PureBlood
+    p
+}
+
+priv fn site_test_state() -> GrimoireState {
+    let state = GrimoireState { last_sync_at: "2026-12-25T18:00:00Z" }
+    let parser = site_test_project("ann", "parserkit", .Charms, 12, "Parser library for JSON")
+    parser.agent_skills = [AgentSkill { name: "kit", path: "skills/kit/SKILL.md" }]
+    parser.skills_commit = "0123456789abcdef0123456789abcdef01234567"
+    state.projects.push(parser)
+    let tiny = site_test_project("zed", "tinycli", .Charms, 1, "Tiny parser library")
+    tiny.pushed_at = "2026-12-25T10:00:00Z"
+    state.projects.push(tiny)
+    let daemon = site_test_project("bob", "daemonrun", .Daemons, 3, "Agent runner <script>alert(1)</script>")
+    daemon.blood_bytes = 400
+    daemon.regular_bytes = 600
+    daemon.blood_ratio = 0.4
+    daemon.purity = .Hybrid
+    state.projects.push(daemon)
+    let mystery = Project.candidate("cat", "mystery", "manual", 1)
+    mystery.category = .Spells
+    mystery.description = "CLI tool"
+    mystery.purity = .Unmeasured
+    mystery.pushed_at = "2026-12-18T10:00:00Z"
+    state.projects.push(mystery)
+    state
+}
+
+test "site is pure HTML with zero scripts and an inline cathedral hero" {
+    let html = render_site_html(site_test_state())
+    assert !html.contains("<script") && !html.contains("modulepreload")
+    assert html.contains("script-src 'none'") && html.contains("form-action 'self'")
+    assert !html.contains("<canvas") && !html.contains("id=\"swarm\"") && !html.contains("swarm-label")
+    assert html.contains("<svg class=\"cathedral\" viewBox=\"0 0 1440 900\" preserveAspectRatio=\"xMidYMax slice\" aria-hidden=\"true\">")
+    assert html.contains("id=\"cathedral-sky\"") && html.contains("id=\"cathedral-halo\"") && html.contains("id=\"cathedral-moon\"")
+    assert html.contains("radialGradient") && html.contains("class=\"skyline back\"") && html.contains("class=\"skyline front\"")
+    assert html.contains("class=\"fog fog-a\"") && html.contains("class=\"fog fog-b\"") && html.contains("class=\"embers\"") && html.contains("class=\"ember\"")
+    assert html.contains("<span class=\"nest\"><span class=\"lancet\"")
+    assert html.contains("class=\"insect i0\"") && html.contains("class=\"insect i1\"")
+    // At most three specimens per chapter, even with more projects.
+    let many = GrimoireState {}
+    for i in 0..5 { many.projects.push(site_test_project("a", "b$i", .Charms, 5 - i, "Parser library $i")) }
+    let crowded = render_site_html(many)
+    assert std.text.split(crowded, "class=\"insect ").len() == 4
+    // Static finder is visible and carries no dead search input or buttons.
+    assert html.contains("<div class=\"finder\" role=\"search\">")
+    assert !html.contains("finder\" role=\"search\" hidden")
+    assert html.contains("<a class=\"button small\" href=\"api/\">Search via API / MCP</a>")
+    assert html.contains("id=\"mostly-blood\"") && html.contains("id=\"has-skill\"")
+    assert html.contains("name=\"view\" value=\"library\" checked")
+    assert html.contains("name=\"view\" value=\"chapters\"") && html.contains("name=\"view\" value=\"list\"")
+    assert html.contains("name=\"chapter\" value=\"all\" checked") && html.contains("name=\"chapter\" value=\"charms\"")
+    assert !html.contains("<form") && !html.contains("id=\"q\"") && !html.contains("<button")
+    assert !html.contains("id=\"list\"") && !html.contains("class=\"turn\"")
+    // No scripts hide tiles behind stale paging rules in markup either.
+    assert !html.contains("<mark")
+}
+
+test "site marks mostly Blood and agent skills on both spines and cards" {
+    let html = render_site_html(site_test_state())
+    let charms_book = "<li class=\"book charms size4 cloth"
+    assert html.contains(charms_book)
+    assert html.contains("data-mostly=\"1\" data-skill=\"1\" data-name=\"ann/parserkit\"><a href")
+    assert html.contains("data-mostly=\"0\" data-skill=\"0\" data-name=\"bob/daemonrun\"><a href")
+    assert html.contains("title=\"parserkit by ann — 12 stars, Parser library for JSON\"")
+    assert html.contains("data-mostly=\"1\" data-skill=\"1\" data-style=")
+    assert html.contains("data-mostly=\"0\" data-skill=\"0\" data-style=")
+    assert html.contains("data-mostly=\"0\"") && html.contains("data-mostly=\"1\"")
+    assert html.contains("data-skill=\"0\"") && html.contains("data-skill=\"1\"")
+    assert html.contains("data-chapter=\"charms\"") && html.contains("id=\"charms\"")
+    assert html.contains("<a class=\"skill-link\" href=\"https://github.com/ann/parserkit/blob/0123456789abcdef0123456789abcdef01234567/skills/kit/SKILL.md\"")
+}
+
+test "live homepage renders a GET form, Blood search marks and no-match state" {
+    let state = site_test_state()
+    let hit = render_site_html_with(state, SiteQuery { query: "parser", live: true })
+    assert !hit.contains("<script")
+    assert hit.contains("<form class=\"beam\" method=\"get\" action=\"/#library\">")
+    assert hit.contains("id=\"q\" name=\"q\"") && hit.contains("value=\"parser\"")
+    assert hit.contains("id=\"scope\" name=\"in\"") && hit.contains("id=\"order\" name=\"sort\"")
+    assert hit.contains("name=\"blood\"") && hit.contains("name=\"skill\"")
+    assert hit.contains("<button type=\"submit\" class=\"button small\">Search</button>")
+    assert hit.contains("<a class=\"clear\" href=\"/#library\">Clear</a>")
+    assert hit.contains("<mark>Parser</mark>") && hit.contains("<mark>parser</mark>")
+    assert hit.contains("name=\"view\" value=\"chapters\" checked")
+    assert !hit.contains("name=\"view\" value=\"library\" checked")
+    assert hit.contains("data-mostly=\"1\"") && hit.contains("data-skill=\"1\"")
+
+    let about = render_site_html_with(state, SiteQuery { query: "library", scope: "about", live: true })
+    assert about.contains("<mark>library</mark>")
+    let name = render_site_html_with(state, SiteQuery { query: "library", scope: "name", live: true })
+    assert name.contains("id=\"no-match\"") && name.contains("0 projects")
+    let missing = render_site_html_with(state, SiteQuery { query: "zebra", live: true })
+    assert missing.contains("id=\"no-match\"") && !missing.contains("<mark>")
+    let skill = render_site_html_with(state, SiteQuery { query: "library", live: true, has_skill: true })
+    assert !skill.contains("id=\"no-match\"") && skill.contains("ann/parserkit")
+    let no_skill = render_site_html_with(state, SiteQuery { query: "library", live: true, has_skill: true, chapter: "charms", mostly_blood: true })
+    assert no_skill.contains("ann/parserkit")
+    let wrong_chapter = render_site_html_with(state, SiteQuery { query: "library", live: true, chapter: "daemons" })
+    assert wrong_chapter.contains("id=\"no-match\"")
+}
+
+test "live homepage honors sort order and highlights escaped third-party text" {
+    let state = site_test_state()
+    let love = render_site_html_with(state, SiteQuery { sort: "love", live: true, view: "list" })
+    let newest = render_site_html_with(state, SiteQuery { sort: "new", live: true, view: "list" })
+    let first_love = std.text.find(love, ">parserkit<") ?? 0
+    let next_love = std.text.find(love, ">tinycli<") ?? 0
+    assert first_love < next_love
+    let first_new = std.text.find(newest, ">tinycli<") ?? 0
+    let next_new = std.text.find(newest, ">parserkit<") ?? 0
+    assert first_new < next_new
+    assert love.contains("value=\"list\" checked") && love.contains("id=\"order\" name=\"sort\"")
+
+    let escaped = render_site_html_with(state, SiteQuery { query: "runner", live: true })
+    assert escaped.contains("<mark>runner</mark>")
+    assert escaped.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+    assert !escaped.contains("<script>alert")
+}

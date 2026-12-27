@@ -111,15 +111,12 @@ pub fn read_skill_name(text: str) -> Option<str> {
     let lines = std.text.split(std.text.replace(text, "\r\n", "\n"), "\n")
     if lines.is_empty() || (std.text.trim(lines[0]) != "---" && lines[0] != "\u{feff}---") { return .None }
     let header: Vec<str> = []
-    let closed = false
-    for i in 1..lines.len() {
-        if std.text.trim(lines[i]) == "---" {
-            closed = true
-            break
-        }
-        if std.text.trim(lines[i]) == "internal: true" { return .None }
+    let closed = for i in 1..lines.len() {
+        let trimmed = std.text.trim(lines[i])
+        if trimmed == "---" { break true }
+        if trimmed == "internal: true" { return .None }
         header.push(lines[i].clone())
-    }
+    } else { false }
     let name = header_value(header, "name")
     if !closed || !is_skill_name(name) || header_value(header, "description").is_empty() { return .None }
     .Some(name)

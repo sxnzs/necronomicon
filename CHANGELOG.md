@@ -4,6 +4,8 @@ Changes that people who use Necronomicon will notice. The format follows [Keep a
 
 ## [Unreleased]
 
+We invited [Traves](https://github.com/Traves-Theberge) to join Necronomicon as a maintainer. Thanks, Traves, for building the website's search, the MCP setup page, and the Docker image.
+
 ### Added
 
 - Get recommendations while you work: one skill for Claude Code, Antigravity, Codex, OpenCode, Pi, Bloodborne and other agents that reads your project and suggests Blood packages, tools and agent add-ons, each with the line that adds it.
@@ -14,9 +16,15 @@ Changes that people who use Necronomicon will notice. The format follows [Keep a
 - Check a built website with `necronomicon verify --out DIR`.
 - See in a search, from an agent or the terminal, which package Blood itself ships for the job, with the line that adds it.
 - Mistype a word in a search from an agent or the terminal and still find what you meant. The answer says what it searched for.
+- Run a built-in pure-Blood smoke check of MCP and the website with `necronomicon smoke BIN SITE_DIR`, replacing `.github/scripts/smoke.py`.
+- Add a project's single non-root library package with a `--path=...` `blood pkg add` command ([#29](https://github.com/sxnzs/necronomicon/issues/29)).
 
 ### Changed
 
+- Rewrite the website in pure Blood with zero JavaScript or WebAssembly: `script-src 'none'`, inline Blood SVG hero, pure CSS `:has()` views, filters, and tabs, server-side Blood search and highlighting on `necronomicon serve`, and no `.js` or `.wasm` files (enforced by `necronomicon verify`).
+- Port the `recommend-blood` skill CLI from Python 3.10 to pure Blood 0.0.24, leaving zero `.py` files in the repository.
+- Upgrade to Blood 0.0.24.
+- Optimize core search, site rendering, string helpers, and benchmarks.
 - Show the closest projects when none has every word of a search, and say so. Before, such a search found nothing.
 - Sort projects into chapters by what they say they are, so a game that runs in the browser is a game, and an experimental client is a client.
 - Refuse unknown options, wrong numbers, and extra words on the command line instead of ignoring them. `--no-github` now makes no request to GitHub at all.
@@ -26,6 +34,8 @@ Changes that people who use Necronomicon will notice. The format follows [Keep a
 
 ### Fixed
 
+- Keep the last good language counts when GitHub's census fails ([#26](https://github.com/sxnzs/necronomicon/issues/26)).
+- Refuse `watch --interval` shorter than 60 seconds ([#27](https://github.com/sxnzs/necronomicon/issues/27)).
 - Leave deleted repositories out, and list a renamed one once, under its new name.
 - Keep the MCP server running after a message it cannot read.
 - Refuse a damaged index file instead of replacing it with an empty one.
