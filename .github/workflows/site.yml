@@ -64,6 +64,12 @@ jobs:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
         run: |
           set -euo pipefail
+          # Some runners send api.github.com to GitHub's own proxy at 127.0.0.2, and Blood refuses local addresses.
+          # There, ask the runner's usual DNS instead: https://github.com/actions/runner-images/issues/15583
+          if getent ahostsv4 api.github.com | grep '^127\.' > /dev/null; then
+            echo "api.github.com is a local address here. Switching to the runner's usual DNS."
+            sudo ln -sfn /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+          fi
           ./out/necronomicon ingest seeds.txt --data data
           ./out/necronomicon sync --limit 160 --data data | tee sync.log
           # A refresh that reached nothing fails. A push still publishes its changes, with the old sync date.
