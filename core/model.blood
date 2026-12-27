@@ -107,10 +107,12 @@ pub struct Project {
     /// `.blood` files skipped inside `.blood/`, `node_modules/`, `target/`, or `.git/`.
     pub skipped_cache_files: u64 = 0,
     pub has_package_blood: bool = false,
-    /// Name in the `package.blood` at the repository root. Empty when there is none.
+    /// Name in the project's `package.blood` (at the root, or the single library in a subfolder). Empty when there is none.
     pub package_name: str = "",
     /// Where that manifest was read: `tag=v1.0.0` or `branch=main`.
     pub package_ref: str = "",
+    /// Folder containing that `package.blood` when not at the repository root.
+    pub package_path: str = "",
     /// True when that manifest names a program to run.
     pub package_runs: bool = false,
     pub has_workspace_blood: bool = false,
@@ -611,6 +613,7 @@ pub fn write_project_json(mut w: std.json.Writer, p: Project) {
     w.field_bool("has_package_blood", p.has_package_blood)
     w.field_str("package_name", p.package_name)
     w.field_str("package_ref", p.package_ref)
+    w.field_str("package_path", p.package_path)
     w.field_bool("package_runs", p.package_runs)
     w.field_bool("has_workspace_blood", p.has_workspace_blood)
     w.field_bool("tree_truncated", p.tree_truncated)
@@ -736,6 +739,7 @@ pub fn decode_project_json(v: std.json.Value) -> Project {
         has_package_blood: json_bool(v, "has_package_blood", false),
         package_name: json_line(v, "package_name"),
         package_ref: json_line(v, "package_ref"),
+        package_path: json_line(v, "package_path"),
         package_runs: json_bool(v, "package_runs", false),
         has_workspace_blood: json_bool(v, "has_workspace_blood", false),
         tree_truncated: json_bool(v, "tree_truncated", false),

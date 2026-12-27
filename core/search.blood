@@ -506,15 +506,26 @@ pub fn is_safe_ref(s: str) -> bool {
     true
 }
 
+/// True for a relative package folder path that is safe to print inside a shell command or an address.
+pub fn is_safe_path(s: str) -> bool {
+    if s.is_empty() || s.len() > 200 || s.starts_with("-") || s.starts_with("/") || s.ends_with("/") || s.contains("..") { return false }
+    for part in std.text.split(s, "/") {
+        if !is_safe_segment(part) || part.starts_with("-") { return false }
+    }
+    true
+}
+
 /// The command that adds `p` as a dependency, from the release or branch its manifest was read at.
-/// Empty for an app, when no package was found at the repository root, or when a part is unsafe to print in a command.
+/// Empty for an app, when no package was found, or when a part is unsafe to print in a command.
 pub fn add_command(p: Project) -> str {
     // An app has a package too, but it is there to be run.
     if p.package_runs && p.category != .Charms { return "" }
     if !is_package_name(p.package_name) || !is_safe_segment(p.owner) || !is_safe_segment(p.name) || p.owner.starts_with("-") { return "" }
+    if !p.package_path.is_empty() && !is_safe_path(p.package_path) { return "" }
     for kind in ["tag=", "branch="] {
         if p.package_ref.starts_with(kind) && is_safe_ref(p.package_ref[kind.len()..p.package_ref.len()].clone()) {
-            return "blood pkg add https://github.com/${p.full_name}.git --${p.package_ref} --name=${p.package_name}"
+            let tail = if p.package_path.is_empty() { "" } else { " --path=${p.package_path}" }
+            return "blood pkg add https://github.com/${p.full_name}.git --${p.package_ref} --name=${p.package_name}$tail"
         }
     }
     ""
