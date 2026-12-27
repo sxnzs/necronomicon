@@ -166,6 +166,17 @@ pub fn verify_site(out_dir: str) -> VerifyReport needs { std.sys.Fs } fails { Ve
     collect_files(out_dir, "", mut files)?
     let checked = 0u64
     for rel in files {
+        if rel.ends_with(".wasm") {
+            let target = std.path.join(out_dir, rel)
+            let bytes = try { std.sys.Fs.read(target)? } catch {
+                _ => fail VerifyError { message: "failed to read WASM binary $rel" }
+            }
+            if bytes.len() < 8 || bytes[0] != 0x00 || bytes[1] != 0x61 || bytes[2] != 0x73 || bytes[3] != 0x6D {
+                fail VerifyError { message: "$rel is not a valid WebAssembly binary" }
+            }
+            checked += 1
+            continue
+        }
         if !is_checked_extension(rel) { continue }
         let target = std.path.join(out_dir, rel)
         let text = try { std.sys.Fs.read_text(target)? } catch {

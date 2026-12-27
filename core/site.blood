@@ -57,13 +57,13 @@ fn short_time(iso: str) -> str {
 fn push_head(mut out: str) {
     out.push("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
     out.push("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-    out.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self' data: https://github.com https://*.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com https://opengraph.githubassets.com; base-uri 'none'; form-action 'none'\">\n")
+    out.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; font-src 'self'; img-src 'self' data: https://github.com https://*.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com https://opengraph.githubassets.com; base-uri 'none'; form-action 'none'\">\n")
     out.push("<title>Necronomicon: the most loved projects written in Blood</title>\n")
     out.push("<meta name=\"description\" content=\"A living index of projects written in the Blood language, ranked by how much people love them.\">\n")
     out.push("<meta name=\"theme-color\" content=\"#0d0910\">\n<link rel=\"canonical\" href=\"$SITE_URL\">\n")
     out.push("<meta property=\"og:title\" content=\"Necronomicon\">\n<meta property=\"og:description\" content=\"The most loved projects written in Blood, how they look, and how they move.\">\n<meta property=\"og:url\" content=\"$SITE_URL\">\n")
     out.push("<link rel=\"icon\" href=\"favicon.svg\">\n<link rel=\"alternate\" type=\"text/plain\" title=\"llms.txt\" href=\"llms.txt\">\n<link rel=\"preload\" href=\"fonts/jacquard-24.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\n")
-    out.push("<link rel=\"stylesheet\" href=\"style.css\">\n<link rel=\"modulepreload\" href=\"scene.js\">\n<script type=\"module\" src=\"swarm.js\"></script>\n<script type=\"module\" src=\"wall.js\"></script>\n<script type=\"module\" src=\"library.js\"></script>\n</head>\n")
+    out.push("<link rel=\"stylesheet\" href=\"style.css\">\n<link rel=\"modulepreload\" href=\"wasm.js\">\n<link rel=\"modulepreload\" href=\"scene.js\">\n<script type=\"module\" src=\"swarm.js\"></script>\n<script type=\"module\" src=\"wall.js\"></script>\n<script type=\"module\" src=\"library.js\"></script>\n</head>\n")
 }
 
 /// Buckets live projects by category index (`Category.all()` order) once so site rendering never re-scans or clones projects.

@@ -31,6 +31,7 @@ test "serves the website, API and its assets" {
         std.sys.Fs.make_dir_all("site/fonts")?
         std.sys.Fs.write_atomic("site/style.css", std.bytes.of_str("body{}").view_of())?
         std.sys.Fs.write_atomic("site/grain.png", std.bytes.of_str("dots").view_of())?
+        std.sys.Fs.write_atomic("site/necronomicon.wasm", std.bytes.of_str("\u{0000}asm\u{0001}\u{0000}\u{0000}\u{0000}").view_of())?
         std.sys.Fs.write_atomic("site/secret.key", std.bytes.of_str("private").view_of())?
         let cfg = sample_config()
         assert body_of(answer_get(cfg, "/", "")).contains("Necronomicon")
@@ -41,6 +42,7 @@ test "serves the website, API and its assets" {
         assert body_of(answer_get(cfg, "/openapi.json", "")).contains("searchProjects")
         assert body_of(answer_get(cfg, "/style.css", "")) == "body{}"
         assert answer_get(cfg, "/grain.png", "").content_type == "image/png"
+        assert answer_get(cfg, "/necronomicon.wasm", "").content_type == "application/wasm"
         assert answer_get(cfg, "/secret.key", "").status == 404
         assert answer_get(cfg, "/../site/style.css", "").status == 404
         let one = answer_get(cfg, "/api/v1/projects/orhun/codec.json", "")

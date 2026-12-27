@@ -1,14 +1,16 @@
 // Draws the hero on the GPU: a blood moon, spires in moving fog, a cathedral with six lit windows,
-// embers, and the swarm. Everything still is painted once per resize. Each frame only lights it.
+// embers, and the swarm. Geometry, cloud noise, and per-frame swarm physics run in Blood WASM.
+import { alloc, wasm } from "./wasm.js";
 
 const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const seeded = (n) => () => ((n = (n * 1664525 + 1013904223) % 4294967296) / 4294967296);
+const lancetOut = alloc(Float64Array, 3);
 
-/** How far each side of a pointed window is from its middle, `y` pixels below the tip. */
+/** How far each side of a pointed window is from its middle, `y` pixels below the tip (computed in Blood WASM). */
 export function lancet(w, h) {
-  const R = w * 0.8, full = Math.sqrt(R * R - (R - w / 2) ** 2), rise = Math.min(h * 0.6, full), squash = full / rise;
-  const half = (y) => (y >= rise ? w / 2 : y <= 0 ? 0 : Math.max(0, Math.sqrt(Math.max(0, R * R - ((rise - y) * squash) ** 2)) - (R - w / 2)));
-  return { rise, half };
+  wasm.necro_lancet_params(w, h, lancetOut.ptr, 3);
+  const rise = lancetOut.view()[0];
+  return { rise, half: (y) => wasm.necro_lancet_half(w, h, y) };
 }
 
 function lancetPath(x, y, w, h, grow = 0) {
@@ -208,18 +210,11 @@ function paintAtlas(bugs, columns) {
 }
 
 function cloudPixels(n) {
-  const random = seeded(31), out = new Float32Array(n * n);
-  for (let o = 0, cells = 4, amp = 0.5; o < 6; o++, cells *= 2, amp *= 0.55) {
-    const grid = Float32Array.from({ length: cells * cells }, random), k = cells / n;
-    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-      const gx = x * k, gy = y * k, x0 = gx | 0, y0 = gy | 0, x1 = (x0 + 1) % cells, y1 = (y0 + 1) % cells;
-      let fx = gx - x0, fy = gy - y0;
-      fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
-      const a = grid[y0 * cells + x0], b = grid[y0 * cells + x1], d = grid[y1 * cells + x0], e = grid[y1 * cells + x1];
-      out[y * n + x] += amp * (a + (b - a) * fx + (d - a) * fy + (a - b - d + e) * fx * fy);
-    }
-  }
-  return Uint8Array.from(out, (v) => Math.min(255, v * 230));
+  const buf = alloc(Uint8Array, n * n);
+  wasm.necro_cloud_pixels(n, buf.ptr, buf.n);
+  const pixels = buf.view().slice();
+  buf.free();
+  return pixels;
 }
 
 const FULL = `#version 300 es
@@ -397,13 +392,13 @@ export function createScene(canvas) {
   gl.disable(gl.DITHER);
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-  let w = 1, h = 1, eaves = 0, moon = [0, 0, 1], data = new Float32Array(0), order = [], hues = [];
+  let w = 1, h = 1, eaves = 0, moon = [0, 0, 1], bugCount = 0;
   const limit = Math.min(4096, gl.getParameter(gl.MAX_TEXTURE_SIZE));
 
   return {
     /** Paints everything that stands still. `bugs` are drawn in the order given. */
     paint(width, height, nests, bugs, density) {
-      w = width; h = height; order = bugs;
+      w = width; h = height; bugCount = bugs.length;
       eaves = Math.min(...nests.map((n) => n.y));
       const narrow = w < 660, scale = Math.min(density, limit / Math.max(w, h));
       moon = narrow ? [w * 0.84, w * 0.17, w * 0.27] : [w * 0.8, Math.max(h * 0.27, 150), Math.min(w * 0.3, h * 0.27)];
@@ -412,10 +407,8 @@ export function createScene(canvas) {
       upload("wall", paintWall(w, h, eaves, nests, scale));
       upload("glass", paintGlass(w, h, nests, scale));
       upload("atlas", paintAtlas(bugs, COLUMNS));
-      hues = bugs.map((b) => rgb(b.hue).map((v) => v / 255));
-      data = new Float32Array(bugs.length * STRIDE);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, bugCount * STRIDE * 4, gl.DYNAMIC_DRAW);
 
       const sw = Math.round(w * scale), sh = Math.round(h * scale);
       bind("sky");
@@ -434,8 +427,7 @@ export function createScene(canvas) {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     },
-    draw(seconds, leanX, leanY) {
-      order.forEach((b, i) => data.set([b.x, b.y, b.scale, b.tilt, b.flap, i, ...hues[i]], i * STRIDE));
+    draw(seconds, leanX, leanY, instances) {
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.disable(gl.BLEND);
       gl.bindVertexArray(empty);
@@ -458,17 +450,17 @@ export function createScene(canvas) {
 
       gl.bindVertexArray(swarm);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, instances);
       gl.useProgram(glow.p);
       gl.uniform2f(glow.at.size, w, h);
       gl.uniform1f(glow.at.core, 0);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, order.length);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, bugCount);
       gl.useProgram(bug.p);
       bind("atlas");
       gl.uniform1i(bug.at.atlas, names.indexOf("atlas"));
       gl.uniform2f(bug.at.size, w, h);
       gl.uniform1f(bug.at.columns, COLUMNS);
-      gl.drawArraysInstanced(gl.TRIANGLES, 0, 12, order.length);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 12, bugCount);
     },
   };
 }

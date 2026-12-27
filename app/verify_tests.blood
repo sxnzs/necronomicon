@@ -63,6 +63,12 @@ test "verify_site rejects leaked paths, urls, credentials, and js dom sinks" {
         assert verify_error("/site").contains("unsafe DOM sink")
         std.sys.Fs.remove("/site/bad.js")?
 
+        std.sys.Fs.write_atomic("/site/necronomicon.wasm", std.bytes.of_str("notwasm!").view_of())?
+        assert verify_error("/site").contains("WebAssembly")
+        std.sys.Fs.write_atomic("/site/necronomicon.wasm", std.bytes.of_str("\u{0000}asm\u{0001}\u{0000}\u{0000}\u{0000}").view_of())?
+        assert verify_error("/site") == ""
+        std.sys.Fs.remove("/site/necronomicon.wasm")?
+
         let desc_state = sample_exported_state()
         desc_state.projects[0].description = "Reads /home/user config and file:/// URLs"
         export_site("/site", desc_state)?

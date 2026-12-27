@@ -1,0 +1,6 @@
+/// WebAssembly compute engine for Necronomicon's website (search, swarm physics, scene math).
+/// Zero host services, zero network, zero I/O.
+Package {
+    name: "wasm"
+    ffi: Ffi { symbols: ["necro_*"] }
+}

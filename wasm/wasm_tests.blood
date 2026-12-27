@@ -1,0 +1,223 @@
+// Comprehensive unit tests for the WebAssembly compute engine (search, swarm, scene math).
+// Covers every case from the former `tests/search.test.mjs` plus swarm physics and scene geometry.
+namespace wasm
+
+priv struct TestDoc {
+    name: str,
+    owner: str,
+    about: str,
+    tags: str,
+    love: f64,
+}
+
+priv fn pack_docs(docs: Vec<TestDoc>) -> std.bytes.Bytes {
+    let buf = std.bytes.Bytes.new()
+    put_u32(mut buf, docs.len().to_u32())
+    for d in docs {
+        put_f64(mut buf, d.love)
+        for field in [d.name.clone(), d.owner.clone(), d.about.clone(), d.tags.clone()] {
+            let fb: [u8] = field
+            put_u32(mut buf, fb.len().to_u32())
+            buf.push_bytes(fb)
+        }
+    }
+    buf
+}
+
+priv fn sample_docs() -> Vec<TestDoc> {
+    [
+        TestDoc { name: "crypt", owner: "anomalyco", about: "A local-first mail client for every machine", tags: "", love: 300.0 },
+        TestDoc { name: "mailbox", owner: "ann", about: "Reads mbox archives", tags: "", love: 1.0 },
+        TestDoc { name: "bloodHttp-kit", owner: "bob", about: "Routing and middleware", tags: "networking", love: 0.0 },
+        TestDoc { name: "tessera", owner: "cat", about: "JSON parsers, and a café menu", tags: "gothic", love: 4.0 },
+        TestDoc { name: "json", owner: "dan", about: "Tiny codec", tags: "", love: 0.0 },
+        TestDoc { name: "json-schema", owner: "eve", about: "Validates JSON documents against a JSON schema", tags: "", love: 90.0 },
+    ]
+}
+
+priv fn every_names(idx: [u8], docs: Vec<TestDoc>, q: str, scope: u32) -> Vec<str> {
+    let .Some(res) = run_search_query(idx, q, scope) else { return [] }
+    let out: Vec<str> = []
+    for i in res.hits { out.push(docs[i.to_u64()].name.clone()) }
+    out
+}
+
+priv fn full_names(idx: [u8], docs: Vec<TestDoc>, q: str, scope: u32) -> Vec<str> {
+    let .Some(res) = run_search_query(idx, q, scope) else { return [] }
+    let out: Vec<str> = []
+    for k in 0..res.full.to_u64() { out.push(docs[res.hits[k].to_u64()].name.clone()) }
+    out
+}
+
+test "empty query keeps every project in its given order" {
+    let docs = sample_docs()
+    let raw = pack_docs(docs)
+    let .Some(idx) = build_index_bytes(raw.view_of()) else { assert false; return }
+    let got = full_names(idx.view_of(), docs, "  ", 0)
+    assert got.len() == 6
+    assert got[0] == "crypt" && got[1] == "mailbox" && got[2] == "bloodHttp-kit"
+    assert got[3] == "tessera" && got[4] == "json" && got[5] == "json-schema"
+}
+
+test "a name outranks a description and an exact name outranks love" {
+    let docs = sample_docs()
+    let raw = pack_docs(docs)
+    let .Some(idx) = build_index_bytes(raw.view_of()) else { assert false; return }
+    let mail = full_names(idx.view_of(), docs, "mail", 0)
+    assert mail.len() == 2 && mail[0] == "mailbox" && mail[1] == "crypt"
+    let js = full_names(idx.view_of(), docs, "json", 0)
+    assert !js.is_empty() && js[0] == "json"
+}
+
+test "every word has to match in any order and filler is ignored" {
+    let docs = sample_docs()
+    let raw = pack_docs(docs)
+    let .Some(idx) = build_index_bytes(raw.view_of()) else { assert false; return }
+    let a = full_names(idx.view_of(), docs, "client mail", 0)
+    assert a.len() == 1 && a[0] == "crypt"
+    let b = full_names(idx.view_of(), docs, "a client for the mail", 0)
+    assert b.len() == 1 && b[0] == "crypt"
+    assert full_names(idx.view_of(), docs, "mail json", 0).is_empty()
+}
+
+test "one word too many still finds closest projects after full matches" {
+    let docs = sample_docs()
+    let raw = pack_docs(docs)
+    let .Some(idx) = build_index_bytes(raw.view_of()) else { assert false; return }
+
+    let ms = every_names(idx.view_of(), docs, "mail spaceship", 0)
+    let m = every_names(idx.view_of(), docs, "mail", 0)
+    assert ms.len() == m.len()
+    let .Some(ms_res) = run_search_query(idx.view_of(), "mail spaceship", 0) else { assert false; return }
+    assert ms_res.full == 0
+
+    let mc = every_names(idx.view_of(), docs, "mail client", 0)
+    assert mc.len() == 2 && mc[0] == "crypt" && mc[1] == "mailbox"
+    let .Some(mc_res) = run_search_query(idx.view_of(), "mail client", 0) else { assert false; return }
+    assert mc_res.full == 1
+
+    let jm = every_names(idx.view_of(), docs, "json middleware", 0)
+    assert !jm.is_empty() && jm[0] == "bloodHttp-kit"
+
+    assert every_names(idx.view_of(), docs, "spaceship", 0).is_empty()
+
+    let js = every_names(idx.view_of(), docs, "json schema", 0)
+    assert js.len() == 1 && js[0] == "json-schema"
+}
+
+test "a deed finds its doer" {
+    let docs = sample_docs()
+    let raw = pack_docs(docs)
+    let .Some(idx) = build_index_bytes(raw.view_of()) else { assert false; return }
+    let got = full_names(idx.view_of(), docs, "json parsing", 0)
+    assert got.len() == 1 && got[0] == "tessera"
+}
+
+test "scope limits where words may match" {
+    let docs = sample_docs()
+    let raw = pack_docs(docs)
+    let .Some(idx) = build_index_bytes(raw.view_of()) else { assert false; return }
+    let n = full_names(idx.view_of(), docs, "mail", 1)
+    assert n.len() == 1 && n[0] == "mailbox"
+    let a = full_names(idx.view_of(), docs, "mail", 2)
+    assert a.len() == 1 && a[0] == "crypt"
+    assert full_names(idx.view_of(), docs, "gothic", 2).is_empty()
+}
+
+test "compound names match by part and as a whole" {
+    let docs = sample_docs()
+    let raw = pack_docs(docs)
+    let .Some(idx) = build_index_bytes(raw.view_of()) else { assert false; return }
+    for q in ["http", "bloodhttp", "blood http kit", "BloodHttp-Kit"] {
+        let got = full_names(idx.view_of(), docs, q, 0)
+        assert got.len() == 1 && got[0] == "bloodHttp-kit"
+    }
+}
+
+test "plurals accents and typos still match" {
+    let docs = sample_docs()
+    let raw = pack_docs(docs)
+    let .Some(idx) = build_index_bytes(raw.view_of()) else { assert false; return }
+    for q in ["parser", "parsers", "cafe", "tesera", "tessrea"] {
+        let got = full_names(idx.view_of(), docs, q, 0)
+        assert got.len() == 1 && got[0] == "tessera"
+    }
+    assert full_names(idx.view_of(), docs, "zzzz", 0).is_empty()
+}
+
+test "markup and pattern characters are plain text" {
+    let docs = sample_docs()
+    let raw = pack_docs(docs)
+    let .Some(idx) = build_index_bytes(raw.view_of()) else { assert false; return }
+    assert full_names(idx.view_of(), docs, "<q>.*(", 0).is_empty()
+    let all = full_names(idx.view_of(), docs, "(.*", 0)
+    assert all.len() == 6
+}
+
+test "distance counts a swap once and gives up early" {
+    assert edit_distance("mial", "mail", 1) == 1
+    assert edit_distance("mail", "parser", 1) == 2
+}
+
+test "highlight keeps the text whole" {
+    let docs = sample_docs()
+    let raw = pack_docs(docs)
+    let .Some(idx) = build_index_bytes(raw.view_of()) else { assert false; return }
+    let .Some(res) = run_search_query(idx.view_of(), "parser cafe", 0) else { assert false; return }
+    let text = "JSON parsers, a café"
+    let spans = highlight_spans(text, res.words)
+    let rebuilt = ""
+    let matched: Vec<str> = []
+    for (s, e, m) in spans {
+        let piece = text[s.to_u64()..e.to_u64()].clone()
+        rebuilt.push(piece)
+        if m == 1 { matched.push(piece) }
+    }
+    assert rebuilt == text
+    assert matched.len() == 2 && matched[0] == "parsers" && matched[1] == "café"
+}
+
+test "lancet arch and cloud pixels are deterministic and bounded" {
+    let p: [f64; 3] = [0.0, 0.0, 0.0]
+    assert lancet_params(120.0, 200.0, mut p)
+    assert p[0] > 0.0 && p[0] <= 120.0
+    assert lancet_half_width(120.0, 200.0, 0.0) == 0.0
+    assert lancet_half_width(120.0, 200.0, p[0]) == 60.0
+    assert lancet_half_width(120.0, 200.0, p[0] * 0.5) > 0.0
+
+    let pixels: Vec<u8> = []
+    for _ in 0..64 * 64 { pixels.push(0u8) }
+    let written = cloud_pixels(64, mut pixels)
+    assert written == 4096
+    let sum = 0u64
+    for v in pixels { sum += v.to_u64() }
+    assert sum > 100_000 && sum < 1_000_000
+}
+
+test "swarm layout physics and hit-test pack stride-9 GPU instances" {
+    // 2 bugs in chapter 0: bug 0 (loved, tier 0) and bug 1 (small, tier 2).
+    let bugs: Vec<f64> = [
+        0.2, 0.3, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.9, 0.2, 0.1,
+        0.6, 0.7, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 0.0, 1.0, 0.0, 0.0, 0.3, 0.7, 0.8,
+    ]
+    let nests: [f64; 5] = [100.0, 80.0, 180.0, 260.0, 0.0]
+    assert swarm_layout(mut bugs, nests, 0.0, 0.0, 800.0, 500.0, 42)
+    // Targets seated inside the nest window.
+    assert bugs[4] >= 100.0 && bugs[4] <= 280.0
+    assert bugs[5] >= 80.0 && bugs[5] <= 340.0
+
+    // Step in still mode: snaps to target, zero velocity, packs reverse draw order.
+    let params: [f64; 12] = [1000.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 99.0, 1.0]
+    let gpu: Vec<f32> = []
+    for _ in 0..18 { gpu.push(0.0f32) }
+    assert swarm_step(mut bugs, mut params, mut gpu) == 2
+    assert bugs[0] == bugs[4] && bugs[1] == bugs[5]
+    // draw_idx 0 is bug 1 (smallest drawn first), draw_idx 1 is bug 0 (most loved on top).
+    assert gpu[0] == bugs[16].to_f32()
+    assert gpu[9] == bugs[0].to_f32()
+
+    // Picking at bug 0's position finds bug 0.
+    let picked = swarm_pick(bugs, bugs[0], bugs[1])
+    assert picked == 0
+    assert swarm_pick(bugs, 0.0, 0.0) == -1
+}

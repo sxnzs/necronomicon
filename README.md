@@ -113,7 +113,7 @@ Then ask "is there a Blood library for this?", or ask to have your whole project
 
 It checks Blood's own packages first, then this index, then reads the best matches at their source. You get one or two picks, each with the line that adds it, the access it asks for, and what speaks against it. It also finds command-line tools, agent skills and Claude Code plugins.
 
-It needs Python 3.10 and git. It searches on your computer, so your code and your questions are not sent to Necronomicon, and it adds nothing until you choose.
+It needs Blood 0.0.24 and git. It searches on your computer, so your code and your questions are not sent to Necronomicon, and it adds nothing until you choose.
 
 ## MCP Integration
 

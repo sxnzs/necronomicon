@@ -1,5 +1,5 @@
 Workspace {
-    members: ["core", "net", "app"]
+    members: ["core", "net", "app", "wasm"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

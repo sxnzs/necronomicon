@@ -26,7 +26,8 @@ COPY . .
 RUN set -eu; \
     if [ "$(uname -m)" = x86_64 ]; then export BLOOD_CPU=x86-64; fi; \
     blood pkg fetch; \
-    blood build app.main --release --opt 3 --lto thin -o /out/necronomicon
+    blood build app.main --release --opt 3 --lto thin -o /out/necronomicon; \
+    blood build wasm --target wasm32 --emit cdylib --release --opt 3 -o /src/site/necronomicon.wasm
 
 # Only glibc, certificates and a user without rights.
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
@@ -35,7 +36,7 @@ LABEL org.opencontainers.image.source="https://github.com/sxnzs/necronomicon" \
       org.opencontainers.image.licenses="MIT"
 WORKDIR /app
 COPY --from=build /out/necronomicon ./
-COPY site ./site
+COPY --from=build /src/site ./site
 COPY LICENSE ./
 EXPOSE 8787
 ENTRYPOINT ["/app/necronomicon"]

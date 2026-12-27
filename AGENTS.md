@@ -1,11 +1,12 @@
 # Necronomicon Development Rules
 
-- Pure Blood workspace (`workspace.blood` with members `core`, `net`, `app`).
+- Pure Blood workspace (`workspace.blood` with members `core`, `net`, `app`, `wasm`).
 - `core` has `caps: []` — zero I/O, zero network, zero FFI.
+- `wasm` compiles to `site/necronomicon.wasm` (`blood build wasm --target wasm32 --emit cdylib --release --opt 3 -o site/necronomicon.wasm`) with zero host services or JS imports, driving website BM25 search, highlighting, swarm seating/physics/hit-testing, lancet geometry, and cloud texture generation.
 - `net` uses `pkg/http` (`http.Client`) — never shell out to `curl`. Never set a duplicate `User-Agent` header (`pkg/http` emits `User-Agent: blood`). Always send `Accept-Encoding: identity`.
 - `app` holds CLI, atomic filesystem persistence (`std.sys.Fs`), and stdio MCP server (`std.sys.Stdio`).
 - Offline tests use `http.Client.Stub`, `std.sys.MemFs`, and `std.sys.Stdio.Capture`.
-- `core/site.blood` renders the website; `site/` holds only its styles, fonts and scripts (`scene.js` paints the hero with WebGL2, `swarm.js` moves the insects and handles input).
+- `core/site.blood` renders the website; `site/` holds styles, fonts, `necronomicon.wasm`, and thin DOM/WebGL2 glue (`wasm.js` loads the Blood WASM module, `search.js` bridges search/highlight, `scene.js` paints static Canvas2D textures and runs WebGL2 shaders, `swarm.js` wires hero pointer events to WASM).
 - `core/api_page.blood` renders the API reference from the OpenAPI description, so describe endpoints and fields there, not in the page. `site/reference.css` and `site/reference.js` style and drive it, and it must stay readable without scripts.
 - The API is not public yet: `API_IS_PUBLIC` in `core/api.blood` is false until a server hosts it. Until then `/api/` shows `render_mcp_page`, which only explains MCP, and the site publishes no `openapi.json` or `/api/v1` files. Keep the API out of public text while it is false.
 - Escape all third-party text with `html_escape`, and keep Discord authors and message text out of public files.
@@ -21,6 +22,6 @@
   - `blood check`
   - `blood test`
   - `blood lint`
-  - `blood build app.main -o out/necronomicon`
-  - `node --test tests/*.test.mjs` (the website's search)
+  - `blood build app.main --release --opt 3 -o out/necronomicon`
+  - `blood build wasm --target wasm32 --emit cdylib --release --opt 3 -o site/necronomicon.wasm`
   - `(cd plugin/skills/recommend-blood/scripts && blood check && blood test && blood lint)` (the plugin's pure-Blood CLI)

@@ -22,7 +22,7 @@ You need the [Blood toolchain](https://blood-lang.org/) v0.0.24. If yours is new
 
 1. Fork the repository and create a branch.
 2. Make your change. [`AGENTS.md`](AGENTS.md) lists the project rules for both people and agents.
-3. Run `blood check`, `blood test`, and `blood lint`. If you changed the website search, also run `node --test tests/*.test.mjs`. If you changed the plugin, run `(cd plugin/skills/recommend-blood/scripts && blood check && blood test && blood lint)`.
+3. Run `blood check`, `blood test`, and `blood lint` (this also tests `wasm/`). If you changed `wasm/`, rebuild `site/necronomicon.wasm` with `blood build wasm --target wasm32 --emit cdylib --release --opt 3 -o site/necronomicon.wasm`. If you changed the plugin, run `(cd plugin/skills/recommend-blood/scripts && blood check && blood test && blood lint)`.
 4. Open a pull request explaining what changed and why. Add a screenshot for visual changes.
 
 The [README](README.md#cli-usage) shows how to sync projects and build the website locally.

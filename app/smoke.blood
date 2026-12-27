@@ -3,11 +3,12 @@ namespace app
 
 const SMOKE_PORT: u16 = 18_787
 
-const SMOKE_PATHS: [str; 5] = [
+const SMOKE_PATHS: [str; 6] = [
     "api/v1/search?q=json",
     "api/v1/words/json.json",
     "api/",
     "style.css",
+    "necronomicon.wasm",
     "",
 ]
 

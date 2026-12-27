@@ -114,6 +114,7 @@ priv fn compare_reply(cfg: ServeConfig, query: str) -> Reply {
 priv fn asset_type(path: str) -> Option<str> {
     if path.ends_with(".css") { return .Some("text/css; charset=utf-8") }
     if path.ends_with(".js") { return .Some("text/javascript; charset=utf-8") }
+    if path.ends_with(".wasm") { return .Some("application/wasm") }
     if path.ends_with(".svg") { return .Some("image/svg+xml") }
     if path.ends_with(".png") { return .Some("image/png") }
     if path.ends_with(".woff2") { return .Some("font/woff2") }
