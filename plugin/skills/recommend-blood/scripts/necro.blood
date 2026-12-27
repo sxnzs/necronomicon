@@ -1,0 +1,323 @@
+// Pure-Blood CLI for the recommend-blood agent skill.
+// Searches Necronomicon's published index and inspects Blood projects at their source.
+namespace necro
+
+pub fn help_text(sub: str) -> str {
+    match sub {
+        "search" => "usage: blood run necro.main -- search [--skills] [--limit N] [--blood VER] NEED...\n\nSearches Necronomicon's published index and Blood's own packages.\n",
+        "inspect" => "usage: blood run necro.main -- inspect [--blood VER] PLACE...\n\nInspects Blood packages, exact add lines, skills and plugins at the source.\n",
+        "readme" => "usage: blood run necro.main -- readme [--blood VER] PLACE\n\nPrints the sanitized README for a repository, folder, or Blood package.\n",
+        _ => "Searches Necronomicon's published index, and checks a project at its source. Pure Blood and git only.\n\n  blood run necro.main -- search \"parse yaml\" \"retry with backoff\"\n  blood run necro.main -- search --skills \"make videos\"\n  blood run necro.main -- inspect schedule owner/repo\n  blood run necro.main -- readme owner/repo\n  blood run necro.main -- inspect owner/repo:pkg/name\n\nAdd --blood 0.0.24 to read Blood's own packages at that version.\n",
+    }
+}
+
+priv fn cmd_search(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, http.Client } {
+    let skills_only = false
+    let limit = 6u64
+    let blood_ref = "HEAD"
+    let needs: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let tok = args[i]
+        if tok == "-h" || tok == "--help" {
+            write_stdout(help_text("search"))
+            return 0
+        } else if tok == "--skills" {
+            skills_only = true
+        } else if tok == "--limit" {
+            if i + 1 >= args.len() { eprint_line("necro: missing value for --limit"); return 2 }
+            i += 1
+            let parsed: Option<u64> = try std.text.parse_u64(args[i])
+            let .Some(n) = parsed else { eprint_line("necro: --limit takes a whole number"); return 2 }
+            limit = n
+        } else if tok == "--blood" {
+            if i + 1 >= args.len() { eprint_line("necro: missing value for --blood"); return 2 }
+            i += 1
+            match parse_blood_version(args[i]) {
+                .Ok(v) => blood_ref = v,
+                .Err(e) => { eprint_line("necro: $e"); return 2 }
+            }
+        } else if tok.starts_with("-") {
+            eprint_line("necro: unknown option ${plain(tok, 60)}")
+            return 2
+        } else {
+            needs.push(tok.clone())
+        }
+        i += 1
+    }
+    if needs.is_empty() {
+        eprint_line("necro: search needs at least one query")
+        return 2
+    }
+    let loaded = load_index()
+    let .Ok((all_projects, when)) = loaded else {
+        let .Err(e) = loaded else { return 1 }
+        eprint_line("necro: $e")
+        return 1
+    }
+    let shipped = if skills_only { [] } else { load_shipped(blood_ref) }
+    match format_search(all_projects, when, shipped, needs, skills_only, limit) {
+        .Ok(text) => {
+            write_stdout(text)
+            0
+        }
+        .Err(e) => {
+            eprint_line("necro: $e")
+            1
+        }
+    }
+}
+
+pub fn format_search(
+    all_projects: Vec<ProjectEntry>,
+    when: str,
+    shipped: Vec<(str, str)>,
+    needs: Vec<str>,
+    skills_only: bool,
+    limit: u64,
+) -> Result<str, str> {
+    let projects: Vec<ProjectEntry> = []
+    if skills_only {
+        for p in all_projects { if !p.skills.is_empty() { projects.push(p.clone()) } }
+        if projects.is_empty() {
+            return .Err("this index does not list agent skills yet. Search without --skills, and `inspect` shows the skills a project ships.")
+        }
+    } else {
+        projects = all_projects.clone()
+    }
+
+    let docs: Vec<SearchDoc> = []
+    for idx in 0..projects.len() {
+        let p = projects[idx]
+        let topics = std.text.join(p.topics, " ")
+        for s in p.skills {
+            if !topics.is_empty() { topics.push(" ") }
+            topics.push(s.name)
+        }
+        docs.push(SearchDoc {
+            index: idx,
+            name: p.name.clone(),
+            owner: p.owner.clone(),
+            about: p.description.clone(),
+            topics,
+            stars: p.stars,
+            archived: p.archived,
+        })
+    }
+    let ix = build_index(docs)
+
+    let own_names: Vec<str> = []
+    let own_abouts: Vec<str> = []
+    let own_is_std: Vec<bool> = []
+    for e in std_entries() {
+        own_names.push(e.name.clone())
+        own_abouts.push(e.about.clone())
+        own_is_std.push(true)
+    }
+    for (sn, sa) in shipped {
+        let replaced = for k in 0..own_names.len() {
+            if own_names[k] == sn {
+                own_abouts[k] = sa.clone()
+                own_is_std[k] = false
+                break true
+            }
+        } else { false }
+        if !replaced {
+            own_names.push(sn.clone())
+            own_abouts.push(sa.clone())
+            own_is_std.push(false)
+        }
+    }
+    let own_docs: Vec<SearchDoc> = []
+    for k in 0..own_names.len() {
+        own_docs.push(SearchDoc {
+            index: k,
+            name: own_names[k].clone(),
+            owner: "",
+            about: own_abouts[k].clone(),
+            topics: "",
+            stars: 0,
+            archived: false,
+        })
+    }
+    let own_ix = build_index(own_docs)
+
+    let date_text = plain(when, 20)
+    if date_text.is_empty() { date_text = "unknown date" }
+    let skill_hdr = if skills_only { " that ship an agent skill" } else { "" }
+    let skill_notice = if skills_only { " $SKILLS_NOTICE" } else { "" }
+    let out = "${projects.len()} projects$skill_hdr, index of $date_text. $NOTICE$skill_notice\n"
+
+    for need in needs {
+        out.push("\n## ${plain(need, 120)}\n")
+        let comes_with: Vec<SearchHit> = []
+        if !skills_only {
+            for h in search_index(own_ix, need, 3) {
+                if h.fit >= 0.24 { comes_with.push(h.clone()) }
+            }
+        }
+        for h in comes_with {
+            let k = h.doc_index
+            let line = if own_is_std[k] { "standard library, nothing to add" } else { "for its add line: inspect ${own_names[k]}" }
+            let gone = if h.missing.is_empty() { "" } else { "; does not mention: ${as_typed(need, h.missing)}" }
+            out.push("- Blood's own `${own_names[k]}`: ${own_abouts[k]} [$line$gone]\n")
+        }
+        let found = search_index(ix, need, limit)
+        let best_fit = 0.0
+        for h in found { if h.fit > best_fit { best_fit = h.fit } }
+        if !found.is_empty() && best_fit < 0.5 && comes_with.is_empty() {
+            out.push("- Weak matches only. Most likely nothing in the index does this.\n")
+        }
+        for h in found {
+            let p = projects[h.doc_index]
+            let lic = plain(p.license, 20)
+            if lic.is_empty() { lic = "unknown" }
+            let pushed_raw = if p.pushed_at.len() >= 10 { p.pushed_at[0..10].clone() } else { p.pushed_at.clone() }
+            let pushed = plain(pushed_raw, 20)
+            if pushed.is_empty() { pushed = "unknown" }
+            let facts: Vec<str> = ["${p.stars} stars", "license $lic", "pushed $pushed"]
+            if p.archived { facts.push("ARCHIVED") }
+            if !h.missing.is_empty() { facts.push("does not mention: ${as_typed(need, h.missing)}") }
+            let about = plain(p.description, 200)
+            if about.is_empty() { about = "(no description)" }
+            out.push("- ${p.full_name}: $about [${std.text.join(facts, "; ")}]\n")
+            let scap = if p.skills.len() > 3 { 3u64 } else { p.skills.len() }
+            for si in 0..scap {
+                let sk = p.skills[si]
+                out.push("  agent skill `${sk.name}`, not reviewed: ${sk.url}\n")
+            }
+        }
+        if found.is_empty() && comes_with.is_empty() {
+            out.push("- Nothing. Try other words for the same thing, or tell the user that Blood has none yet.\n")
+        }
+    }
+    .Ok(out)
+}
+
+priv fn cmd_inspect(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Client } {
+    let blood_ref = "HEAD"
+    let places: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let tok = args[i]
+        if tok == "-h" || tok == "--help" {
+            write_stdout(help_text("inspect"))
+            return 0
+        } else if tok == "--blood" {
+            if i + 1 >= args.len() { eprint_line("necro: missing value for --blood"); return 2 }
+            i += 1
+            match parse_blood_version(args[i]) {
+                .Ok(v) => blood_ref = v,
+                .Err(e) => { eprint_line("necro: $e"); return 2 }
+            }
+        } else if tok.starts_with("-") {
+            eprint_line("necro: unknown option ${plain(tok, 60)}")
+            return 2
+        } else if !places.contains(tok) {
+            places.push(tok.clone())
+        }
+        i += 1
+    }
+    if places.is_empty() {
+        eprint_line("necro: inspect needs at least one place")
+        return 2
+    }
+    write_stdout("$NOTICE\n")
+    for place in places {
+        write_stdout("\n${report(place, blood_ref)}\n")
+    }
+    0
+}
+
+priv fn cmd_readme(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Client } {
+    let blood_ref = "HEAD"
+    let place = ""
+    let i = 0u64
+    while i < args.len() {
+        let tok = args[i]
+        if tok == "-h" || tok == "--help" {
+            write_stdout(help_text("readme"))
+            return 0
+        } else if tok == "--blood" {
+            if i + 1 >= args.len() { eprint_line("necro: missing value for --blood"); return 2 }
+            i += 1
+            match parse_blood_version(args[i]) {
+                .Ok(v) => blood_ref = v,
+                .Err(e) => { eprint_line("necro: $e"); return 2 }
+            }
+        } else if tok.starts_with("-") {
+            eprint_line("necro: unknown option ${plain(tok, 60)}")
+            return 2
+        } else if place.is_empty() {
+            place = tok.clone()
+        } else {
+            eprint_line("necro: readme takes one place")
+            return 2
+        }
+        i += 1
+    }
+    if place.is_empty() {
+        eprint_line("necro: readme needs a place")
+        return 2
+    }
+    let raw_res: Result<str, str> = if is_name(place) {
+        shipped_file(place, blood_ref, "README.md")
+    } else {
+        match look(place) {
+            .Ok(got) => .Ok(got.readme),
+            .Err(e) => .Err(e),
+        }
+    }
+    let .Ok(raw) = raw_res else {
+        let .Err(e) = raw_res else { return 1 }
+        eprint_line("necro: ${plain(place, 140)}: ${plain(e, 200)}")
+        return 1
+    }
+    let bounded = if raw.len() > 60_000 { raw[0..60_000].clone() } else { raw }
+    let lines: Vec<str> = []
+    for line in std.text.split(bounded, "\n") {
+        let cleaned = plain(line, 300)
+        if !cleaned.is_empty() { lines.push(cleaned) }
+    }
+    let joined = std.text.join(lines, "\n")
+    let out = ""
+    let count = 0u64
+    let cut = for ch in joined.chars() {
+        if count == 14_000 { break true }
+        out.push_char(ch)
+        count += 1
+    } else { false }
+    if out.is_empty() { out = "(no README)" }
+    write_stdout("$NOTICE\n\n$out\n")
+    if cut { write_stdout("(cut here)\n") }
+    0
+}
+
+pub fn run_cli(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, http.Client } {
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" {
+        write_stdout(help_text(""))
+        return 0
+    }
+    let sub = args[0]
+    let rest: Vec<str> = []
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+    match sub {
+        "search" => cmd_search(rest),
+        "inspect" => cmd_inspect(rest),
+        "readme" => cmd_readme(rest),
+        _ => {
+            eprint_line("necro: unknown command ${plain(sub, 60)}")
+            2
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        run_cli(std.os.args())
+    }
+}

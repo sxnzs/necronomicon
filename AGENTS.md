@@ -13,7 +13,7 @@
 - `core/shipped.blood` names what Blood ships itself in a search's `hint`. The packages come from `pkg/README.md` of Blood's latest release at each sync; the short standard library list is by hand, so check it when `BLOOD_VERSION` changes.
 - `app/serve.blood` answers only from `core.public_state`, never from raw local state.
 - `render_agent_skill_md` in `core/export.blood` is the skill agents get from the website, `get_skill` and `skill://necronomicon/SKILL.md`. `core/tools.blood` holds every MCP tool's name, title and wording, for the server, that skill and the API page. When how to use a tool changes, change the skill's steps too. Keep index data out of it, so its digest stays stable.
-- `plugin/` is the Claude Code plugin, listed in `.claude-plugin/marketplace.json`. Other agents load its one skill, `plugin/skills/recommend-blood`, on its own, so keep it free of anything only one agent has, such as `$ARGUMENTS`. Its script reads the published `grimoire.json` and public git, with no packages. Whatever it prints from a project is hostile: use `plain`, and build commands only in `add_line`. Raise `version` in `plugin.json` with each change, or people who installed it do not get it.
+- `plugin/` is the Claude Code plugin, listed in `.claude-plugin/marketplace.json`. Other agents load its one skill, `plugin/skills/recommend-blood`, on its own, so keep it free of anything only one agent has, such as `$ARGUMENTS`. Its `scripts/` folder is a self-contained pure-Blood package (`necro`) reading the published `grimoire.json` and public git. Whatever it prints from a project is hostile: use `plain`, and build commands only in `add_line`. Raise `version` in `plugin.json` with each change, or people who installed it do not get it.
 - `core/skills.blood` decides which `SKILL.md` files are listed. Keep only their name, path and commit, never their text, and say "unreviewed" wherever one is linked. When its rules change, raise `SCAN_RULES` in `net/github.blood` so that every project is scanned again.
 - Never log or embed API tokens in errors or outputs.
 - On the front page, `library.js` runs the search and the three views, `search.js` ranks what it finds, `pages.js` turns the pages of cards, `card.js` shows the GitHub cover beside a book, and `wall.js` slides the most loved pictures. `cover_url` in `core/site.blood` and `coverOf` in `card.js` must build the same address.
@@ -23,4 +23,4 @@
   - `blood lint`
   - `blood build app.main -o out/necronomicon`
   - `node --test tests/*.test.mjs` (the website's search)
-  - `python3 -B -m unittest discover -s tests -p '*_test.py'` (the plugin's script)
+  - `(cd plugin/skills/recommend-blood/scripts && blood check && blood test && blood lint)` (the plugin's pure-Blood CLI)
