@@ -1,0 +1,99 @@
+namespace net
+
+const ROOM: str = "/api/v10/channels/7/messages"
+
+priv fn bot() -> DiscordConfig { DiscordConfig { bot_token: .Some("fake-token"), max_pages: 2 } }
+
+priv fn message(id: u64, content: str) -> str {
+    "{\"id\":\"$id\",\"type\":0,\"content\":\"$content\",\"author\":{\"username\":\"x\"},\"timestamp\":\"\",\"embeds\":[]}"
+}
+
+/// A full page of messages from `first` up, newest first as Discord sends them. The oldest names a project.
+priv fn full_page(first: u64) -> str {
+    let parts: Vec<str> = []
+    for i in 0..100 {
+        let id = first + 99 - i
+        parts.push(message(id, if id == first { "https://github.com/a/p$first" } else { "hi" }))
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+priv fn page_after(id: str, status: u16, body: str) -> http.StubRoute {
+    http.StubRoute.text(.Get, .Target { target: "$ROOM?limit=100&after=$id" }, status, body)
+}
+
+test "a busy channel is read on from where the last poll stopped, with nothing skipped" {
+    let latest = http.StubRoute.text(.Get, .Target { target: "$ROOM?limit=100" }, 200, full_page(9000))
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(page_after("1000", 200, full_page(1001)))
+        .with_route(page_after("1100", 200, full_page(1101)))
+        .with_route(page_after("1200", 200, "[${message(1201, "https://github.com/a/last")}]"))
+        .with_route(move latest)
+    provide { http.Client.Stub(move cfg) } {
+        let first = poll_channel(bot(), "7", "1000")?
+        assert first.messages_scanned == 200
+        assert first.newest_message_id == "1200"
+        assert first.behind
+        let second = poll_channel(bot(), "7", first.newest_message_id)?
+        assert second.newest_message_id == "1201"
+        assert second.mentions[0].full_name == "a/last"
+        assert !second.behind
+    }
+}
+
+test "the first poll starts at the oldest message" {
+    let cfg = http.ClientStubConfig.empty().with_route(page_after("0", 200, "[${message(5, "https://github.com/a/b")}]"))
+    provide { http.Client.Stub(move cfg) } {
+        let got = poll_channel(bot(), "7", "")?
+        assert got.newest_message_id == "5"
+        assert got.mentions.len() == 1
+    }
+}
+
+test "a rate limit part of the way keeps what was read" {
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(page_after("1000", 200, full_page(1001)))
+        .with_route(page_after("1100", 429, "{}"))
+    provide { http.Client.Stub(move cfg) } {
+        let got = poll_channel(bot(), "7", "1000")?
+        assert got.newest_message_id == "1100"
+        assert got.mentions[0].full_name == "a/p1001"
+        assert got.behind
+    }
+}
+
+test "a refusal says what the bot lacks" {
+    let cfg = http.ClientStubConfig.empty().with_route(page_after("0", 403, "{\"message\":\"Missing Access\",\"code\":50001}"))
+    provide { http.Client.Stub(move cfg) } {
+        let got = try poll_channel(bot(), "7", "")
+        assert got is .Err(e) && e.describe().contains("50001") && e.describe().contains("not in the server")
+    }
+}
+
+test "messages whose text is hidden are an error, and are read again later" {
+    let blank: Vec<str> = []
+    for i in 0..6 { blank.push(message(20 - i, "")) }
+    let cfg = http.ClientStubConfig.empty().with_route(page_after("0", 200, "[${std.text.join(blank, ",")}]"))
+    provide { http.Client.Stub(move cfg) } {
+        let got = try poll_channel(bot(), "7", "")
+        assert got is .Err(e) && e.describe().contains("Message Content")
+    }
+}
+
+test "older forum posts are found on the later pages of the archive" {
+    let archive = "/api/v10/channels/8/threads/archived/public?limit=100"
+    let old = "2026-12-23T00:00:00.000000+00:00"
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/api/v10/guilds/${core.DEFAULT_DISCORD_GUILD_ID}/threads/active" }, 200, "{\"threads\":[]}"))
+        .with_route(http.StubRoute.text(.Get, .Target { target: archive.clone() }, 200,
+            "{\"has_more\":true,\"threads\":[{\"id\":\"31\",\"parent_id\":\"8\",\"thread_metadata\":{\"archive_timestamp\":\"$old\"}}]}"))
+        .with_route(http.StubRoute.text(.Get, .Target { target: "$archive&before=2026-12-23T00:00:00.000000%2B00:00" }, 200,
+            "{\"has_more\":false,\"threads\":[{\"id\":\"30\",\"parent_id\":\"8\"}]}"))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/api/v10/channels/31/messages/31" }, 200, message(31, "https://github.com/a/new")))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/api/v10/channels/30/messages/30" }, 200, message(30, "https://github.com/a/old")))
+    provide { http.Client.Stub(move cfg) } {
+        let got = poll_forum(bot(), "8")?
+        assert got.mentions.len() == 2
+        assert got.mentions[1].full_name == "a/old"
+    }
+}
