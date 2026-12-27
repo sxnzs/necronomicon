@@ -18,7 +18,7 @@ Chapters are guessed from keywords in a project's name, description, and topics.
 
 ## Change the code
 
-You need the [Blood toolchain](https://blood-lang.org/) v0.0.21.
+You need the [Blood toolchain](https://blood-lang.org/) v0.0.21. If yours is newer, run `blood toolchain install 0.0.21`, then set `BLOOD_TOOLCHAIN=0.0.21` in your terminal. Without that, `blood check` refuses the lock file.
 
 1. Fork the repository and create a branch.
 2. Make your change. [`AGENTS.md`](AGENTS.md) lists the project rules for both people and agents.
