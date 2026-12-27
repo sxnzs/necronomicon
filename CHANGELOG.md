@@ -26,6 +26,9 @@ We invited [Traves](https://github.com/Traves-Theberge) to join Necronomicon as 
 - Port the `recommend-blood` skill CLI from Python 3.10 to pure Blood 0.0.24, leaving zero `.py` files in the repository.
 - Upgrade to Blood 0.0.24.
 - Optimize core search, site rendering, string helpers, and benchmarks.
+- Find many more Blood projects on GitHub: every repository with the `blood-lang` topic, and those with the `blood` topic or a README about Blood that hold a `package.blood` or `workspace.blood`. Before, a sync read only the first 200 of the topic.
+- Refresh the website every two hours instead of six.
+- List a repository that was only linked in Discord's main channel when it is mostly Blood.
 - Show the closest projects when none has every word of a search, and say so. Before, such a search found nothing.
 - Sort projects into chapters by what they say they are, so a game that runs in the browser is a game, and an experimental client is a client.
 - Refuse unknown options, wrong numbers, and extra words on the command line instead of ignoring them. `--no-github` now makes no request to GitHub at all.
@@ -37,6 +40,8 @@ We invited [Traves](https://github.com/Traves-Theberge) to join Necronomicon as 
 
 - Keep the last good language counts when GitHub's census fails ([#26](https://github.com/sxnzs/necronomicon/issues/26)).
 - Refuse `watch --interval` shorter than 60 seconds ([#27](https://github.com/sxnzs/necronomicon/issues/27)).
+- Read every new message in a busy Discord channel. Before, a poll skipped those between its first 500 and the latest 100.
+- Say what a Discord bot lacks when Discord refuses it or hides the text of messages.
 - Leave deleted repositories out, and list a renamed one once, under its new name.
 - Keep the MCP server running after a message it cannot read.
 - Refuse a damaged index file instead of replacing it with an empty one.

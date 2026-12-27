@@ -19,6 +19,8 @@ pub struct SyncReport {
     pub discord_messages: u64 = 0,
     pub discord_repos: u64 = 0,
     pub discovered_repos: u64 = 0,
+    /// Found on GitHub, and left for a later sync because this one was full.
+    pub waiting_repos: u64 = 0,
     pub enriched_repos: u64 = 0,
     pub skipped_errors: Vec<str> = [],
     pub census_updated: bool = false,
@@ -111,6 +113,7 @@ pub fn sync_grimoire(
                 .Ok(res) => {
                     report.discord_messages += res.messages_scanned
                     set_cursor(mut state, channel_id, res.newest_message_id)
+                    if res.behind { report.skipped_errors.push("discord channel $channel_id: more messages wait for the next sync") }
                     for em in res.mentions {
                         if merge_candidate(mut state.projects, em.owner, em.name, "discord", em.mention, now_epoch) {
                             report.discord_repos += 1
@@ -124,13 +127,17 @@ pub fn sync_grimoire(
 
     // 2. GitHub discovery
     if opts.run_github_discovery {
-        let disc_res = try discover_blood_repos(gh_cfg)
+        let disc_res = try discover_blood_repos(gh_cfg, now_epoch)
         match disc_res {
             .Ok(found) => {
-                for (full, src) in found {
+                for note in found.notes { report.skipped_errors.push(note.clone()) }
+                for (full, src) in found.repos {
                     // Cap new entries per pass, so each sync adds the next batch of the ecosystem.
                     let at_cap = opts.max_repos > 0 && report.discovered_repos >= opts.max_repos
-                    if at_cap && core.find_project(state.projects, full).is_none() { continue }
+                    if at_cap && core.find_project(state.projects, full).is_none() {
+                        report.waiting_repos += 1
+                        continue
+                    }
                     if split_owner_repo(full) is .Some((owner, name)) {
                         if merge_candidate(mut state.projects, owner, name, src, .None, now_epoch) {
                             report.discovered_repos += 1

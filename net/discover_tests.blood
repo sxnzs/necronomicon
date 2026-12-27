@@ -1,0 +1,57 @@
+namespace net
+
+const NOW: i64 = 1_798_360_000
+
+priv fn with_token() -> GitHubConfig { GitHubConfig { token: .Some("fake-token") } }
+
+priv fn no_code_hits() -> http.StubRoute {
+    http.StubRoute.text(.Get, .Exact { path: "/search/code" }, 200, "{\"total_count\":0,\"items\":[]}")
+}
+
+test "a wide search only keeps repositories with a Blood manifest, best starred first" {
+    let body = r#"{"data":{"search":{"repositoryCount":4,"pageInfo":{"hasNextPage":false,"endCursor":"x"},"nodes":[{"nameWithOwner":"a/small","stargazerCount":1,"package":{"oid":"1"},"workspace":null},{"nameWithOwner":"b/blood-bank","stargazerCount":900,"package":null,"workspace":null},{"nameWithOwner":"c/big","stargazerCount":50,"package":null,"workspace":{"oid":"2"}},{"nameWithOwner":"anomalyco/blood","stargazerCount":9000,"package":{"oid":"3"}},{}]}}}"#
+    let wide = Hunt { query: "q", source: "github-code", trusted: false }
+    let page = read_page(body, wide)?
+    assert page.hits.len() == 2
+    assert page.next == ""
+    let tagged = Hunt { query: "q", source: "github-topic", trusted: true }
+    assert read_page(body, tagged)?.hits.len() == 3
+
+    let cfg = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200, body)).with_route(no_code_hits())
+    provide { http.Client.Stub(move cfg) } {
+        let got = discover_blood_repos(with_token(), NOW)?
+        // Each repository once, although every search returned it.
+        assert got.repos.len() == 3
+        assert got.repos[0].0 == "b/blood-bank"
+        assert got.repos[1].0 == "c/big"
+        assert got.repos[2].0 == "a/small" && got.repos[2].1 == "github-topic"
+        assert got.notes.is_empty()
+    }
+}
+
+test "manifest search adds what the other searches missed" {
+    let none = r#"{"data":{"search":{"repositoryCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#
+    let code = r#"{"total_count":1,"items":[{"repository":{"full_name":"d/quiet"}}]}"#
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200, none))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/search/code" }, 200, code))
+    provide { http.Client.Stub(move cfg) } {
+        let got = discover_blood_repos(with_token(), NOW)?
+        assert got.repos.len() == 1
+        assert got.repos[0].0 == "d/quiet" && got.repos[0].1 == "github-code"
+    }
+}
+
+test "a search that fails is reported and never passes for an empty one" {
+    let cfg = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 502, "<html>")).with_route(no_code_hits())
+    provide { http.Client.Stub(move cfg) } {
+        let got = try discover_blood_repos(with_token(), NOW)
+        assert got is .Err(e) && e.describe().contains("502")
+    }
+}
+
+test "the search request is valid JSON and keeps GraphQL's variables" {
+    let body = std.json.Value.parse(search_payload("topic:blood \"x\"", ""))?
+    assert core.json_str(body, "query", "").contains("query:$$q,first:100,after:$$after")
+    assert body.get_view("variables") is .Some(v) && core.json_str(v, "q", "") == "topic:blood \"x\""
+}

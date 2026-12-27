@@ -204,36 +204,41 @@ pub fn interleave_unique(first: Vec<str>, second: Vec<str>) -> Vec<str> {
     out
 }
 
-/// Discovers Blood ecosystem repositories on GitHub, alternating most-starred with most recently
-/// updated so a capped sync sees both. Returns `(full_name, source_tag)` pairs.
-pub fn discover_blood_repos(cfg: GitHubConfig) -> Vec<(str, str)>
-    needs { http.Client } fails { NetError } {
+/// Discovers Blood ecosystem repositories on GitHub. With a token every search is read in full. Without one,
+/// GitHub allows few requests, so this alternates the most starred with the most recently updated.
+pub fn discover_blood_repos(cfg: GitHubConfig, now_epoch: i64) -> Discovery needs { http.Client } fails { NetError } {
+    if cfg.token is .Some(tok) && !tok.is_empty() {
+        let out = discover_all(cfg, tok, now_epoch)
+        if out.repos.is_empty() && !out.notes.is_empty() { fail .Http { message: out.notes[0].clone() } }
+        add_manifest_hits(cfg, now_epoch, mut out)
+        return out
+    }
     let (st1, starred, _, _) = gh_get(cfg, "/search/repositories?q=topic:blood-lang&sort=stars&order=desc&per_page=100")?
     if st1 != 200 { fail .Http { message: "GitHub repository search returned status $st1" } }
     let (st2, updated, _, _) = gh_get(cfg, "/search/repositories?q=topic:blood-lang&sort=updated&order=desc&per_page=100")?
     if st2 != 200 { fail .Http { message: "GitHub repository search returned status $st2" } }
-
-    let out: Vec<(str, str)> = []
-    let seen: Set<str> = Set.new()
+    let out = Discovery {}
     for full in interleave_unique(search_full_names(starred, ""), search_full_names(updated, "")) {
-        seen.insert(core.ascii_lower(full))
-        out.push((full.clone(), "github-topic"))
-    }
-
-    // Manifest code search finds repos without the topic. It needs a token and has a stricter limit.
-    if cfg.token is .Some(tok) && !tok.is_empty() {
-        let code_res = try gh_get(cfg, "/search/code?q=filename:package.blood+NOT+repo:anomalyco/blood&per_page=100")
-        if code_res is .Ok((st3, body, _, _)) && st3 == 200 {
-            for full in search_full_names(body, "repository") {
-                let key = core.ascii_lower(full)
-                if !seen.contains(key) {
-                    seen.insert(key)
-                    out.push((full.clone(), "github-code"))
-                }
-            }
-        }
+        out.repos.push((full.clone(), "github-topic"))
     }
     out
+}
+
+/// Manifest search finds repositories that no topic or README gives away. GitHub allows few code searches a
+/// minute, so each sync reads one of the ten pages it gives, in turn.
+priv fn add_manifest_hits(cfg: GitHubConfig, now_epoch: i64, mut out: Discovery) needs { http.Client } {
+    let page = 1 + (now_epoch / SECS_PER_HOUR) % 10
+    let code_res = try gh_get(cfg, "/search/code?q=filename:package.blood+path:/+NOT+repo:anomalyco/blood&per_page=100&page=$page")
+    let .Ok((status, body, _, _)) = code_res else { return }
+    if status != 200 { return }
+    let seen: Set<str> = Set.new()
+    for (full, _) in out.repos { seen.insert(core.ascii_lower(full)) }
+    for full in search_full_names(body, "repository") {
+        let key = core.ascii_lower(full)
+        if seen.contains(key) { continue }
+        seen.insert(key)
+        out.repos.push((full.clone(), "github-code"))
+    }
 }
 
 /// Lists the packages in Blood's own repository, as of its latest release.

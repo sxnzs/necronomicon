@@ -1,0 +1,185 @@
+// Finds Blood repositories on GitHub for the sync to add.
+namespace net
+
+/// What one sync's searches found, best starred first, and what they had to leave out.
+pub struct Discovery {
+    /// `(full_name, source_tag)` pairs.
+    pub repos: Vec<(str, str)> = [],
+    pub notes: Vec<str> = [],
+}
+
+/// One search. Words such as "blood" mean other things too, so a result needs a Blood manifest
+/// at its root unless `trusted`.
+struct Hunt {
+    query: str,
+    source: str,
+    trusted: bool,
+}
+
+struct Found {
+    full_name: str,
+    source: str,
+    stars: u64,
+    order: u64,
+}
+
+struct SearchPage {
+    total: u64,
+    next: str,
+    hits: Vec<Found>,
+}
+
+/// GitHub gives at most this many results for a search, however many it counts.
+const SEARCH_LIMIT: u64 = 1000
+const SECS_PER_HOUR: i64 = 3600
+const SECS_PER_DAY: i64 = 86_400
+/// 2008-01-01, before GitHub's first repository.
+const GITHUB_BEGAN: i64 = 1_199_145_600
+
+priv fn hunts() -> Vec<Hunt> {
+    [
+        Hunt { query: "topic:blood-lang", source: "github-topic", trusted: true },
+        Hunt { query: "topic:blood -topic:blood-lang", source: "github-topic", trusted: false },
+        // GitHub takes at most five ORs. "github-code" projects are only listed when they are mostly Blood.
+        Hunt {
+            query: "\"written in blood\" OR \"blood pkg\" OR \"blood build\" OR \"blood check\" OR \"package.blood\" OR \"anomalyco/blood\" in:readme,description",
+            source: "github-code",
+            trusted: false,
+        },
+    ]
+}
+
+priv fn iso(epoch: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: epoch * 1_000_000_000 }) }
+
+priv fn search_payload(query: str, after: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("query", "query($$q:String!,$$after:String){search(type:REPOSITORY,query:$$q,first:100,after:$$after){repositoryCount pageInfo{hasNextPage endCursor} nodes{... on Repository{nameWithOwner stargazerCount package:object(expression:\"HEAD:package.blood\"){oid} workspace:object(expression:\"HEAD:workspace.blood\"){oid}}}}}")
+    w.key("variables")
+    w.begin_object()
+    w.field_str("q", query)
+    if after.is_empty() { w.field_null("after") } else { w.field_str("after", after) }
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn has_object(node: std.json.Value, field: str) -> bool {
+    node.get_view(field) is .Some(v) && v.is_object()
+}
+
+priv fn read_page(body: str, hunt: Hunt) -> SearchPage fails { NetError } {
+    let root = try { std.json.Value.parse(body)? } catch {
+        _ => fail .Parse { message: "Malformed JSON from GitHub search" }
+    }
+    let .Some(data) = root.get_view("data") else { fail .Parse { message: "GitHub search gave no data" } }
+    let .Some(found) = data.get_view("search") else { fail .Parse { message: "GitHub search gave no results" } }
+    if !found.is_object() { fail .Parse { message: "GitHub search gave no results" } }
+    let page = SearchPage { total: core.json_u64(found, "repositoryCount", 0), next: "", hits: [] }
+    if found.get_view("pageInfo") is .Some(info) && core.json_bool(info, "hasNextPage", false) {
+        page.next = core.json_str(info, "endCursor", "")
+    }
+    if found.get_view("nodes") is .Some(nodes) && nodes.is_array() {
+        for i in 0..nodes.len() {
+            let .Some(node) = nodes.at_view(i) else { continue }
+            let full_name = core.json_str(node, "nameWithOwner", "")
+            // Blood itself is not a project written in Blood.
+            if full_name.is_empty() || core.ascii_lower(full_name) == "anomalyco/blood" { continue }
+            if !hunt.trusted && !has_object(node, "package") && !has_object(node, "workspace") { continue }
+            page.hits.push(Found { full_name, source: hunt.source.clone(), stars: core.json_u64(node, "stargazerCount", 0), order: 0 })
+        }
+    }
+    page
+}
+
+priv fn search_once(cfg: GitHubConfig, token: str, hunt: Hunt, query: str, after: str) -> SearchPage
+    needs { http.Client } fails { NetError } {
+    let req = try {
+        http.ClientRequest.post("${cfg.api_base}/graphql")
+            .with_header("Accept", "application/json")?
+            .with_header("Content-Type", "application/json")?
+            .with_header("Accept-Encoding", "identity")?
+            .with_bearer(token)?
+            .with_json_body(search_payload(query, after))
+    } catch {
+        _ => fail .Http { message: "Invalid header building GitHub search request" }
+    }
+    let resp = try { http.Client.execute(req)? } catch {
+        err => fail .Http { message: "GitHub search failed: ${err.describe()}" }
+    }
+    let (status, body, _, _) = gh_reply("/graphql", resp)?
+    if status != 200 { fail .Http { message: "GitHub search returned status $status" } }
+    read_page(body, hunt)?
+}
+
+/// GitHub gives up on a slow search now and then, so each page gets a second try.
+priv fn search_page(cfg: GitHubConfig, token: str, hunt: Hunt, query: str, after: str) -> SearchPage
+    needs { http.Client } fails { NetError } {
+    match (try search_once(cfg, token, hunt, query, after)) {
+        .Ok(page) => page,
+        .Err(e) => {
+            if e is .RateLimited { .. } { fail e }
+            search_once(cfg, token, hunt, query, after)?
+        }
+    }
+}
+
+/// Collects every result created from `since` to `until`, halving the time while it holds more than GitHub gives.
+priv fn sweep(cfg: GitHubConfig, token: str, hunt: Hunt, since: i64, until: i64, mut out: Vec<Found>, mut notes: Vec<str>)
+    needs { http.Client } fails { NetError } {
+    let query = "${hunt.query} created:${iso(since)}..${iso(until)}"
+    let page = search_page(cfg, token, hunt, query, "")?
+    if page.total > SEARCH_LIMIT {
+        if until - since > SECS_PER_HOUR {
+            let middle = since + (until - since) / 2
+            sweep(cfg, token, hunt, middle + 1, until, mut out, mut notes)?
+            sweep(cfg, token, hunt, since, middle, mut out, mut notes)?
+            return
+        }
+        notes.push("search \"${hunt.query}\" has ${page.total} results from ${iso(since)}, and GitHub gives $SEARCH_LIMIT")
+    }
+    loop {
+        for hit in page.hits { out.push(hit.clone()) }
+        if page.next.is_empty() { break }
+        let after = page.next.clone()
+        page = search_page(cfg, token, hunt, query, after)?
+    }
+}
+
+/// Runs every search in full. One that fails keeps what it found and leaves a note.
+pub fn discover_all(cfg: GitHubConfig, token: str, now_epoch: i64) -> Discovery needs { http.Client } {
+    let out = Discovery {}
+    let found: Vec<Found> = []
+    // Most Blood repositories are new, so the recent past gets its own searches.
+    let month_ago = now_epoch - 30 * SECS_PER_DAY
+    let year_ago = now_epoch - 365 * SECS_PER_DAY
+    for hunt in hunts() {
+        for (since, until) in [(month_ago + 1, now_epoch), (year_ago + 1, month_ago), (GITHUB_BEGAN, year_ago)] {
+            match (try sweep(cfg, token, hunt, since, until, mut found, mut out.notes)) {
+                .Ok(_) => {}
+                .Err(e) => out.notes.push("search \"${hunt.query}\" stopped early: ${e.describe()}"),
+            }
+        }
+    }
+    for i in 0..found.len() { found[i].order = i }
+    found.sort_by(|a: Found, b: Found| {
+        if a.stars > b.stars { return .Less }
+        if a.stars < b.stars { return .Greater }
+        if a.order < b.order { return .Less }
+        if a.order > b.order { return .Greater }
+        .Equal
+    })
+    let at: Map<str, u64> = Map.new()
+    for hit in found {
+        let key = core.ascii_lower(hit.full_name)
+        match at.get_cloned(key) {
+            // A topic says more than a README, whichever search came first.
+            .Some(i) => if hit.source == "github-topic" { out.repos[i].1 = hit.source.clone() },
+            .None => {
+                at.insert(key, out.repos.len())
+                out.repos.push((hit.full_name.clone(), hit.source.clone()))
+            }
+        }
+    }
+    out
+}

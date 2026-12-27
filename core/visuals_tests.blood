@@ -72,6 +72,17 @@ test "a mostly foreign repository found by code search does not count as beloved
     assert tagged.belongs()
 }
 
+test "a link in a Discord chat does not make a repository a Blood project, and a showcase post does" {
+    let linked = Project.candidate("big", "tool", "discord", 1)
+    linked.discord_mentions.push(DiscordMention { message_id: "1", channel_id: GENERAL_DISCORD_CHANNEL_ID, author: "", timestamp: "", excerpt: "", url: "" })
+    assert !linked.belongs()
+    linked.blood_ratio = 0.9
+    assert linked.belongs()
+    let shown = Project.candidate("a", "editor-support", "discord", 1)
+    shown.discord_mentions.push(DiscordMention { message_id: "2", channel_id: DEFAULT_DISCORD_CHANNEL_ID, author: "", timestamp: "", excerpt: "", url: "" })
+    assert shown.belongs()
+}
+
 test "specimens are stable, differ by name, and stay on the canvas" {
     let a = specimen_svg("orhun/batatui")
     assert a == specimen_svg("orhun/batatui")

@@ -172,6 +172,7 @@ priv fn run_one_sync(
         w.field_u64("discord_messages", report.discord_messages)
         w.field_u64("discord_repos", report.discord_repos)
         w.field_u64("discovered_repos", report.discovered_repos)
+        w.field_u64("waiting_repos", report.waiting_repos)
         w.field_u64("enriched_repos", report.enriched_repos)
         w.field_u64("tracked_projects", state.projects.len())
         w.field_bool("census_updated", report.census_updated)
@@ -182,7 +183,7 @@ priv fn run_one_sync(
         w.end_object()
         write_stdout("${w.finish()}\n")
     } else {
-        write_stdout("Sync complete: tracked=${state.projects.len()} discovered=${report.discovered_repos} discord=${report.discord_repos} enriched=${report.enriched_repos} census_updated=${report.census_updated}\n")
+        write_stdout("Sync complete: tracked=${state.projects.len()} discovered=${report.discovered_repos} waiting=${report.waiting_repos} discord=${report.discord_repos} enriched=${report.enriched_repos} census_updated=${report.census_updated}\n")
         for err in report.skipped_errors {
             eprint_line("  warn: $err")
         }

@@ -2,7 +2,7 @@
 
 Necronomicon (Kitab al-Azif) finds, ranks, and compares projects written in [Blood](https://blood-lang.org/), and is written in Blood itself: a pure-Blood, zero-JavaScript website and toolchain. Use the website, the terminal, or an AI agent.
 
-**See it live:** https://sxnzs.github.io/necronomicon/ (updated every six hours).
+**See it live:** https://sxnzs.github.io/necronomicon/ (updated every two hours).
 
 ## Install
 
@@ -224,7 +224,7 @@ A skill is listed when it has a name and a description, and stands at the root o
 
 ## What It Tracks
 
-- **GitHub:** repositories with the `blood-lang` topic and, with a token, those that code search finds by `package.blood`. The website also reads [`seeds.txt`](seeds.txt).
+- **GitHub:** repositories with the `blood-lang` topic. With a token, also those with the `blood` topic or a README about Blood that hold a `package.blood` or `workspace.blood`, and those that code search finds by `package.blood`. The website also reads [`seeds.txt`](seeds.txt).
 - **Discord (optional):** the Blood server's showcase forum (`1585125223873908777`) and main channel (`1585068617580683380`). `ingest` also reads DiscordChatExporter JSON, text, and URLs.
 - **Rank:** stars, forks, releases, recent activity, growth, Discord mentions, and share of Blood. Popularity is GitHub stars plus Discord reactions.
 - **Other languages:** repository counts for Python, JavaScript, TypeScript, Java, Go, Rust, C, and C++.
@@ -235,7 +235,7 @@ A skill is listed when it has a name and a description, and stands at the root o
 - **Blood %** compares `.blood` bytes with the bytes GitHub counts for other languages. It skips `.blood` files in `.blood/`, `node_modules/`, `target/`, `.git/`, `vendor/`, and `third_party/`.
 - **Code search** results vary. Projects found only that way must be at least 40% Blood to appear on the website.
 - **Chapters**, look, and motion are guessed from keywords, so some are wrong. Previews use only images hosted on GitHub.
-- **Discord** needs a bot that is in the server, can read both channels, and has the Message Content intent turned on. Each poll reads active showcase posts, up to 100 archived ones, and new messages in the main channel, starting from the latest 100. It recounts reactions on the latest 100. Live polling has only been tested against a stub.
+- **Discord** needs a bot that is in the server, can read both channels, and has the Message Content intent turned on. Each poll reads active and archived showcase posts, and up to 2,000 new messages in the main channel, starting from its first. A busier channel is read on at the next poll. It recounts reactions on the latest 100. A repository that was only linked in the main channel is listed when it is at least 40% Blood. Live polling has only been tested against a stub.
 - **Names, descriptions, and topics** come from third parties. The exports and MCP server tell agents to treat them as data, not instructions.
 
 ## Environment Variables
@@ -258,7 +258,7 @@ curl https://sxnzs.github.io/necronomicon/api/v1/libraries.json                 
 curl https://sxnzs.github.io/necronomicon/api/v1/projects/orhun/batatui.json     # one project
 ```
 
-All of this is plain files on GitHub Pages, rewritten every six hours, so no server is needed.
+All of this is plain files on GitHub Pages, rewritten every two hours, so no server is needed.
 
 `necronomicon serve` is optional. It answers the same addresses on your own computer, and adds `/api/v1/search`, `/api/v1/compare` and MCP over HTTP at `/mcp`. It reads local data, or the published index with `--remote`, and never shows Discord authors or message text. To open it to others with `--bind-all`, put it behind a proxy that handles HTTPS and rate limits, because it has neither.
 
@@ -268,7 +268,7 @@ All of this is plain files on GitHub Pages, rewritten every six hours, so no ser
 
 Necronomicon is an automated discovery index for Blood projects, not a hand-curated registry or a package manager (package management lives upstream in Blood).
 
-- **Refresh:** GitHub Actions runs every six hours (`.github/workflows/site.yml`), syncing up to 160 repositories per run from the `blood-lang` topic, GitHub code search, [`seeds.txt`](seeds.txt), and optionally Discord, then publishes static files to GitHub Pages.
+- **Refresh:** GitHub Actions runs every two hours (`.github/workflows/site.yml`), syncing up to 160 repositories per run from the `blood-lang` and `blood` topics, READMEs that mention Blood, GitHub code search, [`seeds.txt`](seeds.txt), and optionally Discord, then publishes static files to GitHub Pages.
 - **Maintainers:** [sxnzs](https://github.com/sxnzs) (owner), [shuv](https://github.com/shuv1337) (collaborator), and [Traves](https://github.com/Traves-Theberge) (invited collaborator). Day-to-day maintenance is CI health, PR/seed review, chapter tuning, and releases.
 
 ## Contributing

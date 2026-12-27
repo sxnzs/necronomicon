@@ -243,13 +243,15 @@ pub fn Project.love(p: Project) -> u64 {
 /// Blood share a repository needs when nobody tagged or listed it as a Blood project.
 const UNTAGGED_MIN_BLOOD: f64 = 0.4
 
-/// False for a repository that only code search found and that is mostly something else, such as a
-/// large project with one Blood example. Its stars say nothing about Blood.
+/// False for a repository that is mostly something else, such as a large project with one Blood example, when
+/// only code search found it or someone linked it in a Discord chat. Its stars say nothing about Blood.
 pub fn Project.belongs(p: Project) -> bool {
     if p.blood_ratio >= UNTAGGED_MIN_BLOOD { return true }
     for s in p.sources {
-        if s != "github-code" { return true }
+        if s != "github-code" && s != "discord" { return true }
     }
+    // Posts in the showcase channel are about Blood projects. Other channels link to anything.
+    for m in p.discord_mentions { if m.channel_id == DEFAULT_DISCORD_CHANNEL_ID { return true } }
     false
 }
 

@@ -5,7 +5,7 @@ on:
     branches: [main]
   pull_request:
   schedule:
-    - cron: "17 */6 * * *"
+    - cron: "17 */2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -72,7 +72,9 @@ jobs:
             sudo ln -sfn /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
           fi
           ./out/necronomicon ingest seeds.txt --data data
-          ./out/necronomicon sync --limit 160 --data data | tee sync.log
+          ./out/necronomicon sync --limit 160 --data data 2>&1 | tee sync.log
+          # A source that was cut short still leaves a good site, so say it where it is seen.
+          { grep -E 'warn: (discord|discovery|search) ' sync.log || true; } | sed 's/^ *warn: /::warning::/'
           # A refresh that reached nothing fails. A push still publishes its changes, with the old sync date.
           if grep -q 'enriched=0 ' sync.log; then
             getent ahosts api.github.com || true

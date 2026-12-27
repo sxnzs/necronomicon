@@ -10,7 +10,7 @@ Pick whichever is easiest:
 - [Fill in the project form](https://github.com/sxnzs/necronomicon/issues/new?template=add-project.yml).
 - Add the repository URL to [`seeds.txt`](seeds.txt), one per line, and open a pull request. This works best for long lists. Duplicate links are harmless.
 
-The site refreshes every six hours and syncs up to 160 repositories each time, so a long list takes a few refreshes to appear.
+The site refreshes every two hours and syncs up to 160 repositories each time, so a long list takes a few refreshes to appear.
 
 ## Fix a chapter
 
@@ -31,7 +31,7 @@ For large changes, open an issue first so we can agree on the direction.
 
 ## Maintenance and roles
 
-Necronomicon runs automatically via GitHub Actions (`.github/workflows/site.yml`), refreshing up to 160 repositories every six hours and publishing static files to GitHub Pages. Adding a project does not require a maintainer: tag the repository with `blood-lang`, open an issue, or submit a PR to `seeds.txt`.
+Necronomicon runs automatically via GitHub Actions (`.github/workflows/site.yml`), refreshing up to 160 repositories every two hours and publishing static files to GitHub Pages. Adding a project does not require a maintainer: tag the repository with `blood-lang`, open an issue, or submit a PR to `seeds.txt`.
 
 Maintainers handle CI fixes, PR and seed review, issue triage, and tagged releases:
 
