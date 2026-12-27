@@ -40,13 +40,12 @@ jobs:
       - name: Check, test and build
         run: |
           set -euo pipefail
-          command -v wasm-ld >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends lld)
           blood pkg fetch
           blood check
           blood test
           blood lint
           blood build app.main --release --opt 3 -o out/necronomicon
-          blood build wasm --target wasm32 --emit cdylib --release --opt 3 -o site/necronomicon.wasm
+          ./out/necronomicon smoke ./out/necronomicon site
           (cd plugin/skills/recommend-blood/scripts && blood pkg fetch && blood check && blood test && blood lint)
 
       # The catalog carries over between runs, so star changes and new projects add up.

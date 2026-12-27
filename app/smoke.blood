@@ -2,13 +2,15 @@
 namespace app
 
 const SMOKE_PORT: u16 = 18_787
+const SMOKE_READ_TIMEOUT_NS: u64 = 10_000_000_000
+const SMOKE_RESPONSE_CAP: u64 = 16_777_216
 
 const SMOKE_PATHS: [str; 6] = [
     "api/v1/search?q=json",
     "api/v1/words/json.json",
     "api/",
     "style.css",
-    "necronomicon.wasm",
+    "?q=json",
     "",
 ]
 
@@ -50,15 +52,34 @@ pub fn check_mcp_smoke_output(stdout: str) -> Result<u64, str> {
     .Ok(lines.len())
 }
 
-/// Parses an HTTP/1.x response into `(status_code, body_bytes)`.
-pub fn parse_http_smoke_response(raw: str) -> Result<(u16, u64), str> {
-    let split: Option<u64> = try raw.find("\r\n\r\n")
-    let .Some(sep) = split else { return .Err("missing HTTP header terminator") }
-    let line_end: Option<u64> = try raw.find("\r\n")
-    let status_line = match line_end {
-        .Some(k) => raw[0..k].clone(),
-        .None => raw[0..sep].clone(),
+priv fn find_crlf(raw: [u8], limit: u64) -> Option<u64> {
+    if limit < 2 { return .None }
+    for i in 0..limit - 1 {
+        if raw[i] == '\r' && raw[i + 1] == '\n' { return .Some(i) }
     }
+    .None
+}
+
+priv fn find_header_end(raw: [u8]) -> Option<u64> {
+    if raw.len() < 4 { return .None }
+    for i in 0..raw.len() - 3 {
+        if raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Parses an HTTP/1.x response into `(status_code, body_bytes)`.
+pub fn parse_http_smoke_response(raw: [u8]) -> Result<(u16, u64), str> {
+    let split = find_header_end(raw)
+    let .Some(sep) = split else { return .Err("missing HTTP header terminator") }
+    let line_end = find_crlf(raw, sep)
+    let status_end = match line_end {
+        .Some(k) => k,
+        .None => sep,
+    }
+    let status_line = std.text.from_utf8_lossy(raw[0..status_end])
     let parts = std.text.split(status_line, " ")
     if parts.len() < 2 { return .Err("malformed HTTP status line: $status_line") }
     let parsed_code: Option<u64> = try std.text.parse_u64(parts[1])
@@ -76,7 +97,8 @@ priv fn close_quietly(move fd: std.os.Fd) needs { std.sys.Net } {
     }
 }
 
-priv fn http_get_localhost(port: u16, path: str) -> Result<(u16, u64), str> needs { std.sys.Net } {
+priv fn http_get_localhost(port: u16, path: str) -> Result<(u16, u64), str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let timeout = std.os.Timespec { sec: 10, nsec: 0 }
     let dialed = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(timeout))
     let .Ok(fd) = dialed else { return .Err("connect failed") }
@@ -86,24 +108,65 @@ priv fn http_get_localhost(port: u16, path: str) -> Result<(u16, u64), str> need
         close_quietly(move fd)
         return .Err("send failed")
     }
+    let opened = try std.sys.Poll.open()
+    let .Ok(poll) = opened else {
+        close_quietly(move fd)
+        return .Err("failed to open poller")
+    }
+    let registered = try std.sys.Poll.register_fd(
+        mut poll,
+        fd.borrow(),
+        std.sys.Token { raw: 1 },
+        std.sys.Interest.of(.Readable),
+    )
+    if registered.is_err() {
+        std.sys.Poll.close(mut poll) ?? ()
+        close_quietly(move fd)
+        return .Err("failed to watch socket")
+    }
     let buf = std.bytes.Bytes.with_capacity(4096)
+    let deadline = std.sys.Clock.now() + SMOKE_READ_TIMEOUT_NS
+    let failure = ""
     loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            failure = "timed out reading HTTP response"
+            break
+        }
+        let events: Vec<std.sys.PollEvent> = []
+        let waited = try std.sys.Poll.wait(mut poll, mut events, .Some(deadline - now))
+        let .Ok(count) = waited else {
+            failure = "failed waiting for HTTP response"
+            break
+        }
+        if count == 0 {
+            failure = "timed out reading HTTP response"
+            break
+        }
         let got = try std.sys.Net.recv_upto(fd, mut buf, 16_384)
         match got {
-            .Ok(n) => if n == 0 { break },
+            .Ok(n) => {
+                if n == 0 { break }
+                if buf.len() > SMOKE_RESPONSE_CAP {
+                    failure = "HTTP response too large"
+                    break
+                }
+            },
             .Err(_) => {
-                close_quietly(move fd)
-                return .Err("recv failed")
+                failure = "recv failed"
+                break
             }
         }
     }
+    std.sys.Poll.close(mut poll) ?? ()
     close_quietly(move fd)
-    parse_http_smoke_response(buf.into_str_lossy())
+    if !failure.is_empty() { return .Err(failure) }
+    parse_http_smoke_response(buf.view_of())
 }
 
 /// Checks a built `binary` and `site_dir`: verifies `mcp --remote` and `serve --remote`.
 pub fn run_smoke(binary: str, site_dir: str) -> u8
-    needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Process } {
+    needs { std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process } {
     // 1. Check `mcp --remote`.
     let mcp_cmd = std.sys.command(binary)
     mcp_cmd.args = ["mcp", "--remote"]
@@ -127,6 +190,11 @@ pub fn run_smoke(binary: str, site_dir: str) -> u8
     }
     let stdout = out.stdout
     let stderr = out.stderr
+    if !(out.status is std.sys.Exit.Code { code: 0 }) {
+        eprint_line("smoke: mcp --remote exited with a non-zero status")
+        if !stderr.is_empty() { eprint_line(stderr) }
+        return 1
+    }
     match check_mcp_smoke_output(stdout) {
         .Ok(n) => write_stdout("mcp --remote answers $n tool calls\n"),
         .Err(msg) => {

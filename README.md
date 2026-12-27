@@ -1,6 +1,6 @@
 # Necronomicon
 
-Necronomicon (Kitab al-Azif) finds, ranks, and compares projects written in [Blood](https://blood-lang.org/), and is written in Blood itself. Use the website, the terminal, or an AI agent.
+Necronomicon (Kitab al-Azif) finds, ranks, and compares projects written in [Blood](https://blood-lang.org/), and is written in Blood itself: a pure-Blood, zero-JavaScript website and toolchain. Use the website, the terminal, or an AI agent.
 
 **See it live:** https://sxnzs.github.io/necronomicon/ (updated every six hours).
 
@@ -78,13 +78,15 @@ On Windows, build with `-o out/necronomicon.exe`, and run `.\out\necronomicon.ex
 
 ## The Website
 
-One search covers names, owners, descriptions, and tags, and forgives small typos. Press `/` to start. Filter by chapter, **Mostly Blood** (at least 50% Blood) or **Agent skill**, and sort by best match, most loved, or last updated.
+The website is pure Blood with zero JavaScript, zero WebAssembly, and zero Python: Blood generates static HTML, CSS, and SVG, and the Content-Security-Policy sets `script-src 'none'`. No `.js`, `.mjs`, or `.wasm` files are published, and `necronomicon verify` rejects them (or any `<script>` tag in HTML).
 
-- **Library**: a bookcase where the most loved projects have the tallest books. Hover one, or use the arrow keys, to see its GitHub cover.
-- **Chapters**: cards with pictures, 8 per page.
-- **List**: one line per project, 14 per page.
+Filter by chapter, **Mostly Blood** (at least 50% Blood), or **Agent skill**, and switch between the **Library**, **Chapters**, and **List** views with pure CSS (`:has()`). With `necronomicon serve --remote`, the same site adds server-side Blood search and highlighting at `/?q=json`, plus the JSON API at `/api/v1/search?q=json` and MCP at `/mcp`.
 
-The address keeps all of this, so you can share it: `?view=list&q=json&sort=new`. AI agents can start at [`llms.txt`](https://sxnzs.github.io/necronomicon/llms.txt).
+- **Library**: a bookcase where the most loved projects have the tallest books.
+- **Chapters**: cards with pictures.
+- **List**: one line per project.
+
+AI agents can start at [`llms.txt`](https://sxnzs.github.io/necronomicon/llms.txt).
 
 ## Get Recommendations While You Work
 
@@ -113,7 +115,7 @@ Then ask "is there a Blood library for this?", or ask to have your whole project
 
 It checks Blood's own packages first, then this index, then reads the best matches at their source. You get one or two picks, each with the line that adds it, the access it asks for, and what speaks against it. It also finds command-line tools, agent skills and Claude Code plugins.
 
-It needs Blood 0.0.24 and git. It searches on your computer, so your code and your questions are not sent to Necronomicon, and it adds nothing until you choose.
+The skill's CLI is a self-contained pure-Blood package (`necro`) for Blood 0.0.24. On first use, run `blood pkg fetch` in its `scripts/` folder (for example `plugin/skills/recommend-blood/scripts`) to fetch its packages, then `blood run necro.main -- ...`. It needs Blood 0.0.24 and git. It searches on your computer, so your code and your questions are not sent to Necronomicon, and it adds nothing until you choose.
 
 ## MCP Integration
 

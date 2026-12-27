@@ -6,7 +6,7 @@ on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [".github/workflows/release.yml", "Dockerfile", ".dockerignore"]
+    paths: [".github/workflows/release.yml", "Dockerfile", ".dockerignore", "app/smoke.blood"]
   workflow_dispatch:
 
 permissions:
@@ -77,6 +77,11 @@ jobs:
           echo "BIN=$folder/necronomicon$exe" >> "$GITHUB_ENV"
           echo "FOLDER=$folder" >> "$GITHUB_ENV"
 
+      - name: Check the plugin
+        run: |
+          set -euo pipefail
+          (cd plugin/skills/recommend-blood/scripts && blood pkg fetch && blood check && blood test && blood lint)
+
       - name: Check that it runs
         run: |
           set -euo pipefail
@@ -128,8 +133,9 @@ jobs:
       - name: Check that it runs
         run: |
           set -euo pipefail
+          trap 'docker rm -f necro-smoke-srv 2>/dev/null || true' EXIT
           docker run --rm necronomicon --help | head -1
-          printf '#!/bin/sh\nexec docker run --rm -i --network host necronomicon "$@"\n' > ../in-docker
+          printf '#!/bin/sh\nif [ "$1" = serve ]; then\n  exec docker run --rm --name necro-smoke-srv -i --network host necronomicon "$@"\nfi\nexec docker run --rm -i --network host necronomicon "$@"\n' > ../in-docker
           chmod +x ../in-docker
           cid=$(docker create necronomicon)
           docker cp "$cid:/app/necronomicon" ../necro-smoke

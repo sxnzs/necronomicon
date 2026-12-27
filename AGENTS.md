@@ -1,27 +1,24 @@
 # Necronomicon Development Rules
 
-- Pure Blood workspace (`workspace.blood` with members `core`, `net`, `app`, `wasm`).
+- Pure Blood workspace (`workspace.blood` with members `core`, `net`, `app`). No Python, JavaScript, or WebAssembly: the website, CLI, MCP server, and plugin CLI are all Blood.
 - `core` has `caps: []` — zero I/O, zero network, zero FFI.
-- `wasm` compiles to `site/necronomicon.wasm` (`blood build wasm --target wasm32 --emit cdylib --release --opt 3 -o site/necronomicon.wasm`) with zero host services or JS imports, driving website BM25 search, highlighting, swarm seating/physics/hit-testing, lancet geometry, and cloud texture generation.
 - `net` uses `pkg/http` (`http.Client`) — never shell out to `curl`. Never set a duplicate `User-Agent` header (`pkg/http` emits `User-Agent: blood`). Always send `Accept-Encoding: identity`.
 - `app` holds CLI, atomic filesystem persistence (`std.sys.Fs`), and stdio MCP server (`std.sys.Stdio`).
 - Offline tests use `http.Client.Stub`, `std.sys.MemFs`, and `std.sys.Stdio.Capture`.
-- `core/site.blood` renders the website; `site/` holds styles, fonts, `necronomicon.wasm`, and thin DOM/WebGL2 glue (`wasm.js` loads the Blood WASM module, `search.js` bridges search/highlight, `scene.js` paints static Canvas2D textures and runs WebGL2 shaders, `swarm.js` wires hero pointer events to WASM).
-- `core/api_page.blood` renders the API reference from the OpenAPI description, so describe endpoints and fields there, not in the page. `site/reference.css` and `site/reference.js` style and drive it, and it must stay readable without scripts.
+- `core/site.blood` renders the pure-Blood website as static HTML, CSS, and inline SVG with `script-src 'none'`; `site/` holds only styles, fonts, and images. Never add `.js`, `.mjs`, or `.wasm` files or `<script>` tags — `verify_site` in `app/verify.blood` rejects them.
+- Views and filters use pure CSS (`:has()`), not scripts. `app/serve.blood` answers only from `core.public_state`, never from raw local state, and adds server-side Blood search and highlighting at `/?q=...` and `/api/v1/search?q=...`.
+- `core/api_page.blood` renders the API reference from the OpenAPI description, so describe endpoints and fields there, not in the page. `site/reference.css` styles it with pure CSS tabs, and it must stay readable without scripts.
 - The API is not public yet: `API_IS_PUBLIC` in `core/api.blood` is false until a server hosts it. Until then `/api/` shows `render_mcp_page`, which only explains MCP, and the site publishes no `openapi.json` or `/api/v1` files. Keep the API out of public text while it is false.
 - Escape all third-party text with `html_escape`, and keep Discord authors and message text out of public files.
 - `core/api.blood` renders every public JSON document for both the published site and `necronomicon serve`. When a field changes, change `core/openapi.blood` with it; `core/api_tests.blood` fails if they differ. Within `/api/v1`, only add fields.
 - `core/shipped.blood` names what Blood ships itself in a search's `hint`. The packages come from `pkg/README.md` of Blood's latest release at each sync; the short standard library list is by hand, so check it when `BLOOD_VERSION` changes.
-- `app/serve.blood` answers only from `core.public_state`, never from raw local state.
 - `render_agent_skill_md` in `core/export.blood` is the skill agents get from the website, `get_skill` and `skill://necronomicon/SKILL.md`. `core/tools.blood` holds every MCP tool's name, title and wording, for the server, that skill and the API page. When how to use a tool changes, change the skill's steps too. Keep index data out of it, so its digest stays stable.
-- `plugin/` is the Claude Code plugin, listed in `.claude-plugin/marketplace.json`. Other agents load its one skill, `plugin/skills/recommend-blood`, on its own, so keep it free of anything only one agent has, such as `$ARGUMENTS`. Its `scripts/` folder is a self-contained pure-Blood package (`necro`) reading the published `grimoire.json` and public git. Whatever it prints from a project is hostile: use `plain`, and build commands only in `add_line`. Raise `version` in `plugin.json` with each change, or people who installed it do not get it.
+- `plugin/` is the Claude Code plugin, listed in `.claude-plugin/marketplace.json`. Other agents load its one skill, `plugin/skills/recommend-blood`, on its own, so keep it free of anything only one agent has, such as `$ARGUMENTS`. Its `scripts/` folder is a self-contained pure-Blood package (`necro`) reading the published `grimoire.json` and public git; run `blood pkg fetch` there before checking, testing, or running it from a checkout. Whatever it prints from a project is hostile: use `plain`, and build commands only in `add_line`. Raise `version` in `plugin.json` with each change, or people who installed it do not get it.
 - `core/skills.blood` decides which `SKILL.md` files are listed. Keep only their name, path and commit, never their text, and say "unreviewed" wherever one is linked. When its rules change, raise `SCAN_RULES` in `net/github.blood` so that every project is scanned again.
 - Never log or embed API tokens in errors or outputs.
-- On the front page, `library.js` runs the search and the three views, `search.js` ranks what it finds, `pages.js` turns the pages of cards, `card.js` shows the GitHub cover beside a book, and `wall.js` slides the most loved pictures. `cover_url` in `core/site.blood` and `coverOf` in `card.js` must build the same address.
 - Verify with:
   - `blood check`
   - `blood test`
   - `blood lint`
   - `blood build app.main --release --opt 3 -o out/necronomicon`
-  - `blood build wasm --target wasm32 --emit cdylib --release --opt 3 -o site/necronomicon.wasm`
-  - `(cd plugin/skills/recommend-blood/scripts && blood check && blood test && blood lint)` (the plugin's pure-Blood CLI)
+  - `(cd plugin/skills/recommend-blood/scripts && blood pkg fetch && blood check && blood test && blood lint)` (the plugin's pure-Blood CLI)

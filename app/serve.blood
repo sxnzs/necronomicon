@@ -11,7 +11,7 @@ pub struct ServeConfig {
     pub index: Index,
     /// Address clients use, without a trailing slash.
     pub base_url: str,
-    /// Folder with the website's styles, fonts and scripts.
+    /// Folder with the website's styles, fonts and SVG art.
     pub site_dir: str = "site",
 }
 
@@ -110,11 +110,9 @@ priv fn compare_reply(cfg: ServeConfig, query: str) -> Reply {
     text_reply(200, JSON, core.render_comparison_json(cfg.index.state, items))
 }
 
-/// Content type for the kinds of file the website uses. Anything else is not served.
+/// Content type for the kinds of file the website uses. Anything else, including scripts and WASM, is not served.
 priv fn asset_type(path: str) -> Option<str> {
     if path.ends_with(".css") { return .Some("text/css; charset=utf-8") }
-    if path.ends_with(".js") { return .Some("text/javascript; charset=utf-8") }
-    if path.ends_with(".wasm") { return .Some("application/wasm") }
     if path.ends_with(".svg") { return .Some("image/svg+xml") }
     if path.ends_with(".png") { return .Some("image/png") }
     if path.ends_with(".woff2") { return .Some("font/woff2") }
@@ -132,6 +130,37 @@ priv fn asset_reply(cfg: ServeConfig, path: str) -> Option<Reply> needs { std.sy
     .Some(Reply { status: 200, content_type, body: data.into_vec() })
 }
 
+/// Reads the homepage's GET query string into a live `core.SiteQuery`.
+priv fn site_query(query: str) -> core.SiteQuery {
+    let sq = core.SiteQuery { live: true }
+    if query.is_empty() { return sq }
+    let pairs: Option<Vec<(str, str)>> = try http.parse_query_pairs(query)
+    let .Some(pairs) = pairs else { return sq }
+    for (key, value) in pairs {
+        match key {
+            "q" => sq.query = std.text.trim(value).clone(),
+            "in" => {
+                let v = std.text.trim(value).clone()
+                if v == "all" || v == "name" || v == "about" { sq.scope = v }
+            }
+            "chapter" => {
+                if value == "all" || core.Category.parse(value).is_some() { sq.chapter = value.clone() }
+            }
+            "sort" => {
+                if value == "best" || value == "love" || value == "new" { sq.sort = value.clone() }
+            }
+            "view" => {
+                if value == "library" || value == "chapters" || value == "list" { sq.view = value.clone() }
+            }
+            "blood" => sq.mostly_blood = value == "1" || value == "true" || value == "on",
+            "skill" => sq.has_skill = value == "1" || value == "true" || value == "on",
+            _ => {}
+        }
+    }
+    if sq.query.len() > 200 { sq.query = sq.query[0..sq.query.floor_char_boundary(200)].clone() }
+    sq
+}
+
 /// Answers a GET for `path`, which starts with `/`.
 pub fn answer_get(cfg: ServeConfig, path: str, query: str) -> Reply needs { std.sys.Fs } {
     let rel = path[1..path.len()]
@@ -142,7 +171,7 @@ pub fn answer_get(cfg: ServeConfig, path: str, query: str) -> Reply needs { std.
     if !cfg.index.error.is_empty() { return problem(503, "Service Unavailable", "The index could not be loaded. Try again in a minute.") }
     let state = cfg.index.state
     match rel {
-        "" => return text_reply(200, "text/html; charset=utf-8", core.render_site_html(state)),
+        "" => return text_reply(200, "text/html; charset=utf-8", core.render_site_html_with(state, site_query(query))),
         "GRIMOIRE.md" => return text_reply(200, "text/markdown; charset=utf-8", core.render_grimoire_md(state)),
         "SKILL.md" => return text_reply(200, "text/markdown; charset=utf-8", core.render_agent_skill_md()),
         "llms.txt" => return text_reply(200, "text/plain; charset=utf-8", core.render_llms_txt(state, cfg.base_url, true)),
