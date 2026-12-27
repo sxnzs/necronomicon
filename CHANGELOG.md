@@ -4,6 +4,8 @@ Changes that people who use Necronomicon will notice. The format follows [Keep a
 
 ## [Unreleased]
 
+We invited [Traves](https://github.com/Traves-Theberge) to join Necronomicon as a maintainer. Thanks, Traves, for building the website's search, the MCP setup page, and the Docker image.
+
 ### Added
 
 - Get recommendations while you work: one skill for Claude Code, Antigravity, Codex, OpenCode, Pi, Bloodborne and other agents that reads your project and suggests Blood packages, tools and agent add-ons, each with the line that adds it.

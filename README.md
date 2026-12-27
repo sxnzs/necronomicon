@@ -262,6 +262,13 @@ All of this is plain files on GitHub Pages, rewritten every six hours, so no ser
 
 -->
 
+## Maintenance
+
+Necronomicon is an automated discovery index for Blood projects, not a hand-curated registry or a package manager (package management lives upstream in Blood).
+
+- **Refresh:** GitHub Actions runs every six hours (`.github/workflows/site.yml`), syncing up to 160 repositories per run from the `blood-lang` topic, GitHub code search, [`seeds.txt`](seeds.txt), and optionally Discord, then publishes static files to GitHub Pages.
+- **Maintainers:** [sxnzs](https://github.com/sxnzs) (owner), [shuv](https://github.com/shuv1337) (collaborator), and [Traves](https://github.com/Traves-Theberge) (invited collaborator). Day-to-day maintenance is CI health, PR/seed review, chapter tuning, and releases.
+
 ## Contributing
 
 Anyone can add a project, fix a chapter, or change the code. [CONTRIBUTING.md](CONTRIBUTING.md) says how, and lists the checks to run. [CHANGELOG.md](CHANGELOG.md) lists what changed.

@@ -29,6 +29,15 @@ The [README](README.md#cli-usage) shows how to sync projects and build the websi
 
 For large changes, open an issue first so we can agree on the direction.
 
+## Maintenance and roles
+
+Necronomicon runs automatically via GitHub Actions (`.github/workflows/site.yml`), refreshing up to 160 repositories every six hours and publishing static files to GitHub Pages. Adding a project does not require a maintainer: tag the repository with `blood-lang`, open an issue, or submit a PR to `seeds.txt`.
+
+Maintainers handle CI fixes, PR and seed review, issue triage, and tagged releases:
+
+- **Owner:** [sxnzs](https://github.com/sxnzs)
+- **Maintainers & collaborators:** [shuv](https://github.com/shuv1337), [Traves](https://github.com/Traves-Theberge) (invited)
+
 ## Publish a release
 
 Maintainers only. Update `VERSION` in `core/model.blood` and merge it, then push a matching tag:
