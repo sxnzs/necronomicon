@@ -165,7 +165,8 @@ a:hover .wings, a:focus-visible .wings { animation: flap 0.22s steps(2, jump-non
 .shelves::before { content: ""; position: absolute; inset: 3.9rem 0 0; z-index: 1; pointer-events: none; background: url(valance.svg) 50% 0 / 10rem var(--row), url(rail.svg) 50% 0 / 5rem var(--row); }
 .shelves { position: relative; list-style: none; display: flex; flex-wrap: wrap; align-content: flex-start; column-gap: 1px; }
 #no-match { display: grid; place-items: center; text-align: center; font-size: 1.5rem; text-shadow: 0 0 0.8rem #000, 0 0 0.4rem #000; }
-#some-match { margin: 0; padding: 0.6rem 1rem; text-align: center; background: #0a0406; }
+/* The ribbons hang over what follows them, so this starts below them and fills the room the view leaves for them. */
+#some-match { position: relative; z-index: 1; margin: 0 0 -3.3rem; padding: 4.2rem 1rem 0.6rem; text-align: center; background: #0a0406; }
 /* What stands at the end of the last shelf. */
 .prop { order: 9999; height: var(--row); padding-bottom: var(--board); display: flex; align-items: flex-end; pointer-events: none; }
 .prop::before { content: ""; display: block; background: 0 100% / contain no-repeat; }
@@ -272,7 +273,7 @@ a:hover .wings, a:focus-visible .wings { animation: flap 0.22s steps(2, jump-non
 @media (max-width: 80rem) { .slot { flex-basis: 100%; } .picks { flex: 1; } }
 
 /* Chapters hang from the beam as ribbons. The chosen one hangs lower. */
-.ribbons { position: relative; z-index: 1; display: flex; gap: 0.5rem; height: 3.6rem; margin: 0 0 -3.6rem; padding: 0 1rem; min-width: 0; border: 0; overflow-x: auto; scrollbar-width: none; pointer-events: none; }
+.ribbons { position: relative; z-index: 2; display: flex; gap: 0.5rem; height: 3.6rem; margin: 0 0 -3.6rem; padding: 0 1rem; min-width: 0; border: 0; overflow-x: auto; scrollbar-width: none; pointer-events: none; }
 .ribbons .all { --hue: #c9a58a; }
 .ribbons label { position: relative; flex: none; height: 2.75rem; pointer-events: auto; cursor: pointer; transition: height 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .ribbons label > span { display: block; height: 100%; padding: 0.35rem 0.9rem 0; font-size: 1.0625rem; line-height: 1.3; white-space: nowrap; color: var(--bone); background: linear-gradient(#000a, #0000 0.6rem), linear-gradient(90deg, #0000 4px, #c9994f99 0 5px, #0000 0 calc(100% - 5px), #c9994f99 0 calc(100% - 4px), #0000 0), color-mix(in oklab, var(--hue) 34%, #0c0507); clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 0.6rem), 0 100%); }

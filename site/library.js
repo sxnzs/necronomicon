@@ -161,7 +161,7 @@ function update() {
   none.hidden = shown.length > 0;
   const wholes = shown.filter((b) => whole.has(b)).length;
   some.hidden = wholes === shown.length;
-  some.textContent = wholes ? "Few books match every word, so some match only part of the search." : `No book ${chapter === "all" && !bloodOnly ? "" : "here "}matches every word. These match some of them.`;
+  some.textContent = wholes ? "Few books match every word, so some match only part of the search." : `No book ${chapter === "all" && !bloodOnly && !skillOnly ? "" : "here "}matches every word. These match some of them.`;
   clearer.hidden = !filtered;
   status.textContent = `${filtered ? `${shown.length} of ` : ""}${books.length} ${books.length === 1 ? "project" : "projects"}`;
   remember();

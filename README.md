@@ -161,7 +161,7 @@ The server speaks MCP `2026-07-28`, `2025-11-25`, and `2025-06-18`. Its tools:
 - **Choose:** `get_project` (full record, with its `blood pkg add` command) and `compare_projects` (2 to 5 side by side)
 - **Learn:** `compare_languages` and `get_skill`, a guide that teaches agents to use the rest
 
-Search matches every word, in any order and ending. `search_projects` and `list_projects` filter by category, license, stars, releases, agent skills (`has_agent_skill`), and share of Blood (`pure_only` means at least 90%).
+Search puts projects with every word first, in any order and ending. When there are few, projects with some of the words follow, and the answer says so. It understands a small typo, and names the package Blood itself ships for the job. `search_projects` and `list_projects` filter by category, license, stars, releases, agent skills (`has_agent_skill`), and share of Blood (`pure_only` means at least 90%).
 
 Clients that support the MCP [skills extension](https://modelcontextprotocol.io/extensions/skills/overview) also find the guide at `skill://necronomicon/SKILL.md`.
 

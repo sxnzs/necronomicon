@@ -12,15 +12,25 @@ Changes that people who use Necronomicon will notice. The format follows [Keep a
 - See on the website how many `.blood` files a project vendors, and how projects are counted.
 - Point agents to [`llms.txt`](https://sxnzs.github.io/necronomicon/llms.txt), on the website and from `serve`.
 - Check a built website with `necronomicon verify --out DIR`.
+- See in a search, from an agent or the terminal, which package Blood itself ships for the job, with the line that adds it.
+- Mistype a word in a search from an agent or the terminal and still find what you meant. The answer says what it searched for.
 
 ### Changed
 
+- Show the closest projects when none has every word of a search, and say so. Before, such a search found nothing.
+- Sort projects into chapters by what they say they are, so a game that runs in the browser is a game, and an experimental client is a client.
+- Refuse unknown options, wrong numbers, and extra words on the command line instead of ignoring them. `--no-github` now makes no request to GitHub at all.
 - Offer the downloads and the Docker image on the setup page.
 - Sync faster with a GitHub token: ask for many projects at once, and skip file lists that have not changed.
 - Leave cache folders (`.blood/`, `node_modules/`, `target/`, `.git/`) and vendored code (`vendor/`, `third_party/`) out of a project's share of Blood.
 
 ### Fixed
 
+- Leave deleted repositories out, and list a renamed one once, under its new name.
+- Keep the MCP server running after a message it cannot read.
+- Refuse a damaged index file instead of replacing it with an empty one.
+- Show names and descriptions from projects as one plain line, without control characters.
+- Name the filter that hides the matches when a search finds nothing.
 - Keep a project's last count on the website when GitHub fails to send its file list, instead of showing no Blood.
 
 ## [0.1.0] - 2026-12-25
