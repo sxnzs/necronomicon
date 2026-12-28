@@ -5,11 +5,12 @@ const SMOKE_PORT: u16 = 18_787
 const SMOKE_READ_TIMEOUT_NS: u64 = 10_000_000_000
 const SMOKE_RESPONSE_CAP: u64 = 16_777_216
 
-const SMOKE_PATHS: [str; 6] = [
+const SMOKE_PATHS: [str; 7] = [
     "api/v1/search?q=json",
     "api/v1/words/json.json",
     "api/",
     "style.css",
+    "swarm/charms.svg",
     "?q=json",
     "",
 ]

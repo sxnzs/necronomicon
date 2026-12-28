@@ -21,7 +21,8 @@ We invited [Traves](https://github.com/Traves-Theberge) to join Necronomicon as 
 
 ### Changed
 
-- Rewrite the website in pure Blood with zero JavaScript or WebAssembly: `script-src 'none'`, inline Blood SVG hero, pure CSS `:has()` views, filters, and tabs, server-side Blood search and highlighting on `necronomicon serve`, and no `.js` or `.wasm` files (enforced by `necronomicon verify`).
+- Bring back the blood moon cathedral on the website, still with no JavaScript. Every project is an insect in its chapter's window: the seven most loved in the middle, the rest beside them, larger near the top. Blood draws them again at each sync.
+- Rewrite the website in pure Blood with zero JavaScript or WebAssembly: `script-src 'none'`, pure CSS `:has()` views, filters, and tabs, server-side Blood search and highlighting on `necronomicon serve`, and no `.js` or `.wasm` files (enforced by `necronomicon verify`).
 - Port the `recommend-blood` skill CLI from Python 3.10 to pure Blood 0.0.24, leaving zero `.py` files in the repository.
 - Upgrade to Blood 0.0.24.
 - Optimize core search, site rendering, string helpers, and benchmarks.

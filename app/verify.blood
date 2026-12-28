@@ -152,6 +152,14 @@ pub fn verify_site(out_dir: str) -> VerifyReport needs { std.sys.Fs } fails { Ve
             fail VerifyError { message: "required file is empty: $req" }
         }
     }
+    for path in core.swarm_paths() {
+        let art = try { std.sys.Fs.read_text(std.path.join(out_dir, path))? } catch {
+            _ => fail VerifyError { message: "missing or unreadable window drawing: $path" }
+        }
+        if !art.starts_with("<svg ") || core.ascii_lower(art).contains("<script") {
+            fail VerifyError { message: "not a plain drawing: $path" }
+        }
+    }
     let projects = check_grimoire_privacy(out_dir)?
     let files: Vec<str> = []
     collect_files(out_dir, "", mut files)?

@@ -115,6 +115,7 @@ priv fn asset_type(path: str) -> Option<str> {
     if path.ends_with(".css") { return .Some("text/css; charset=utf-8") }
     if path.ends_with(".svg") { return .Some("image/svg+xml") }
     if path.ends_with(".png") { return .Some("image/png") }
+    if path.ends_with(".webp") { return .Some("image/webp") }
     if path.ends_with(".woff2") { return .Some("font/woff2") }
     if path.ends_with(".txt") { return .Some("text/plain; charset=utf-8") }
     .None
@@ -179,6 +180,7 @@ pub fn answer_get(cfg: ServeConfig, path: str, query: str) -> Reply needs { std.
         "api/v1/compare" => return compare_reply(cfg, query),
         _ => {}
     }
+    if core.render_swarm_path(state, rel) is .Some(art) { return text_reply(200, "image/svg+xml", art) }
     if core.render_api_path(state, rel, cfg.base_url, true) is .Some(body) { return text_reply(200, JSON, body) }
     not_found_reply(cfg, rel)
 }

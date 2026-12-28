@@ -22,21 +22,55 @@ fn next_random(mut seed: u64, below: u64) -> u64 {
     (seed / 65_536) % below
 }
 
-/// Adds one cell `dx` columns out from the body on both sides.
-fn push_pair(mut path: std.bytes.Bytes, dx: u64, y: u64) {
-    path.push_byte('M')
-    path.push_u64(15 - dx)
-    path.push_byte(' ')
-    path.push_u64(y)
-    path.push_str("h1v1h-1zM")
-    path.push_u64(16 + dx)
-    path.push_byte(' ')
-    path.push_u64(y)
-    path.push_str("h1v1h-1z")
+/// Marks one cell `dx` columns out from the body on both sides. Each row is a mask of its columns.
+fn push_pair(mut rows: Vec<u64>, dx: u64, y: u64) {
+    rows[y] = rows[y] | (1u64 << (15 - dx)) | (1u64 << (16 + dx))
+}
+
+/// Writes the marked cells as strokes one cell thick, one for each run of neighbours. A page draws thousands
+/// of insects, so a path for every cell would be most of its size.
+fn push_runs(mut out: std.bytes.Bytes, rows: Vec<u64>) {
+    for y in 0..rows.len() {
+        let x = 0u64
+        let end = 0u64
+        while x < SPECIMEN_WIDTH {
+            if (rows[y] >> x) & 1 == 0 {
+                x += 1
+                continue
+            }
+            let from = x
+            while x < SPECIMEN_WIDTH && (rows[y] >> x) & 1 == 1 { x += 1 }
+            // After the first stroke of a row, a step from its end is shorter than a position.
+            if end == 0 {
+                out.push_byte('M')
+                out.push_u64(from)
+                out.push_byte(' ')
+                out.push_u64(y)
+            } else {
+                out.push_byte('m')
+                out.push_u64(from - end)
+                out.push_str(" 0")
+            }
+            out.push_byte('h')
+            out.push_u64(x - from)
+            end = x
+        }
+    }
+}
+
+fn no_cells() -> Vec<u64> {
+    let rows: Vec<u64> = []
+    for _ in 0..SPECIMEN_HEIGHT { rows.push(0) }
+    rows
 }
 
 /// Renders the insect for `name` as inline SVG. CSS colors the classes `a`, `b`, and `c`.
 pub fn specimen_svg(name: str) -> str {
+    "<svg class=\"specimen\" viewBox=\"0 -.5 $SPECIMEN_WIDTH $SPECIMEN_HEIGHT\" shape-rendering=\"crispEdges\" aria-hidden=\"true\">${specimen_shapes(name)}</svg>"
+}
+
+/// The strokes of the insect for `name`, wings first, to go in a drawing of any size.
+fn specimen_shapes(name: str) -> str {
     let seed = seed_of(name)
     let kind = next_random(mut seed, 3)
     let upper = if kind == 0 { 9 + next_random(mut seed, 4) } else if kind == 1 { 11 + next_random(mut seed, 3) } else { 4 + next_random(mut seed, 3) }
@@ -44,9 +78,9 @@ pub fn specimen_svg(name: str) -> str {
     let spot = 2 + next_random(mut seed, 4)
     let stripe = 2 + next_random(mut seed, 3)
 
-    let edge = std.bytes.Bytes.with_capacity(512)
-    let fill = std.bytes.Bytes.with_capacity(512)
-    let marks = std.bytes.Bytes.with_capacity(128)
+    let edge = no_cells()
+    let fill = no_cells()
+    let marks = no_cells()
     // Kinds: 0 is a moth with broad wings, 1 a dragonfly with thin ones, 2 a beetle.
     for row in 0..12 {
         let y = row + 5
@@ -63,39 +97,35 @@ pub fn specimen_svg(name: str) -> str {
         }
         let reach = if widest > taper + 1 { widest - taper } else { 1u64 }
         for dx in 1..reach + 1 {
+            // The whole wing is filled first, in long strokes, and its pattern goes on top.
+            push_pair(mut fill, dx, y)
             if dx == reach || (kind == 0 && within == 0) {
                 push_pair(mut edge, dx, y)
             } else if (dx == spot + 1 || dx == spot + 2) && (within == 2 || within == 3) && kind != 1 {
                 push_pair(mut marks, dx, y)
             } else if (dx + row) % stripe == 0 || next_random(mut seed, 7) == 0 {
                 push_pair(mut edge, dx, y)
-            } else {
-                push_pair(mut fill, dx, y)
             }
         }
     }
 
-    let feelers = std.bytes.Bytes.with_capacity(192)
+    let feelers = no_cells()
     let long = 1 + next_random(mut seed, 3)
     for i in 0..long + 1 { push_pair(mut feelers, i + 1, 3 - (if i < 3 { i } else { 3 })) }
     if kind == 2 {
         for leg in 0..3 { push_pair(mut feelers, 7 + leg % 2, 6 + leg * 4) }
     }
-    let out = std.bytes.Bytes.with_capacity(edge.len() + fill.len() + marks.len() + feelers.len() + 256)
-    out.push_str("<svg class=\"specimen\" viewBox=\"0 0 ")
-    out.push_u64(SPECIMEN_WIDTH)
-    out.push_byte(' ')
-    out.push_u64(SPECIMEN_HEIGHT)
-    out.push_str("\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><g class=\"wings\"><path class=\"b\" d=\"")
-    out.push_bytes(fill.view_of())
+    let out = std.bytes.Bytes.with_capacity(1_024)
+    out.push_str("<g class=\"wings\"><path class=\"b\" d=\"")
+    push_runs(mut out, fill)
     out.push_str("\"/><path class=\"a\" d=\"")
-    out.push_bytes(edge.view_of())
+    push_runs(mut out, edge)
     out.push_str("\"/><path class=\"c\" d=\"")
-    out.push_bytes(marks.view_of())
+    push_runs(mut out, marks)
     out.push_str("\"/></g><path class=\"a\" d=\"")
-    out.push_bytes(feelers.view_of())
-    out.push_str("\"/><path class=\"c\" d=\"M15 4h2v")
+    push_runs(mut out, feelers)
+    out.push_str("\"/><path class=\"c\" stroke-width=\"2\" d=\"M16 3.5v")
     out.push_u64(if kind == 1 { 14u64 } else { 12u64 })
-    out.push_str("h-2z\"/></svg>")
+    out.push_str("\"/>")
     out.into_str_lossy()
 }
