@@ -66,6 +66,11 @@ fn no_cells() -> Vec<u64> {
 
 /// Renders the insect for `name` as inline SVG. CSS colors the classes `a`, `b`, and `c`.
 pub fn specimen_svg(name: str) -> str {
+    "<svg class=\"specimen\" viewBox=\"0 -.5 $SPECIMEN_WIDTH $SPECIMEN_HEIGHT\" shape-rendering=\"crispEdges\" aria-hidden=\"true\">${specimen_shapes(name)}</svg>"
+}
+
+/// The strokes of the insect for `name`, wings first, to go in a drawing of any size.
+fn specimen_shapes(name: str) -> str {
     let seed = seed_of(name)
     let kind = next_random(mut seed, 3)
     let upper = if kind == 0 { 9 + next_random(mut seed, 4) } else if kind == 1 { 11 + next_random(mut seed, 3) } else { 4 + next_random(mut seed, 3) }
@@ -111,11 +116,7 @@ pub fn specimen_svg(name: str) -> str {
         for leg in 0..3 { push_pair(mut feelers, 7 + leg % 2, 6 + leg * 4) }
     }
     let out = std.bytes.Bytes.with_capacity(1_024)
-    out.push_str("<svg class=\"specimen\" viewBox=\"0 -.5 ")
-    out.push_u64(SPECIMEN_WIDTH)
-    out.push_byte(' ')
-    out.push_u64(SPECIMEN_HEIGHT)
-    out.push_str("\" shape-rendering=\"crispEdges\" aria-hidden=\"true\"><g class=\"wings\"><path class=\"b\" d=\"")
+    out.push_str("<g class=\"wings\"><path class=\"b\" d=\"")
     push_runs(mut out, fill)
     out.push_str("\"/><path class=\"a\" d=\"")
     push_runs(mut out, edge)
@@ -125,6 +126,6 @@ pub fn specimen_svg(name: str) -> str {
     push_runs(mut out, feelers)
     out.push_str("\"/><path class=\"c\" stroke-width=\"2\" d=\"M16 3.5v")
     out.push_u64(if kind == 1 { 14u64 } else { 12u64 })
-    out.push_str("\"/></svg>")
+    out.push_str("\"/>")
     out.into_str_lossy()
 }

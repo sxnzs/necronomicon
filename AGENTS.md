@@ -6,6 +6,7 @@
 - `app` holds CLI, atomic filesystem persistence (`std.sys.Fs`), and stdio MCP server (`std.sys.Stdio`).
 - Offline tests use `http.Client.Stub`, `std.sys.MemFs`, and `std.sys.Stdio.Capture`.
 - `core/site.blood` renders the pure-Blood website as static HTML, CSS, and inline SVG with `script-src 'none'`; `site/` holds only styles, fonts, and images. Never add `.js`, `.mjs`, or `.wasm` files or `<script>` tags — `verify_site` in `app/verify.blood` rejects them.
+- `core/swarm.blood` draws the insects in the hero's six windows, one for every project, as `swarm/<chapter>.svg` and `swarm/<chapter>-small.svg`. `necronomicon site` writes them and `serve` answers them. The sky, stone and empty glass (`site/*.webp`) are fixed pictures, so nothing in them may depend on the index.
 - Views and filters use pure CSS (`:has()`), not scripts. `app/serve.blood` answers only from `core.public_state`, never from raw local state, and adds server-side Blood search and highlighting at `/?q=...` and `/api/v1/search?q=...`.
 - `core/api_page.blood` renders the API reference from the OpenAPI description, so describe endpoints and fields there, not in the page. `site/reference.css` styles it with pure CSS tabs, and it must stay readable without scripts.
 - The API is not public yet: `API_IS_PUBLIC` in `core/api.blood` is false until a server hosts it. Until then `/api/` shows `render_mcp_page`, which only explains MCP, and the site publishes no `openapi.json` or `/api/v1` files. Keep the API out of public text while it is false.

@@ -1,0 +1,267 @@
+// Draws the swarm in the cathedral's windows: one insect for every project, in one SVG for each chapter and
+// window shape. The page's own pictures hold the empty glass, so these files are all that change with the index.
+namespace core
+
+/// A window as the page shows it, in the units of its drawing: a picture as wide and high as the opening with
+/// its stone frame, and the glass inside.
+struct SwarmWindow {
+    suffix: str,
+    picture_width: f64,
+    picture_height: f64,
+    width: f64,
+    height: f64,
+    /// Rows of insects that get narrower towards the foot.
+    bands: u64,
+    /// How far a side light's rows curve with the arch above them.
+    bend: f64,
+    gap: f64,
+}
+
+/// Glass starts this far below the top of the picture.
+const GLASS_TOP: f64 = 9.0
+/// Projects that have the middle light to themselves.
+const LEADERS: u64 = 7
+/// Height of a row of insects at full size, with a little air.
+const ROW: f64 = 18.8
+/// Width an insect needs at full size.
+const SEAT: f64 = 28.0
+/// How a side light's height is shared between its bands, counted from the foot.
+const BAND_SHARE: [f64; 4] = [0.26, 0.25, 0.25, 0.24]
+/// How many more insects each band holds across than the first, from the top. Even bands are tried first.
+const BAND_STEPS: [[u64; 4]; 9] = [[0, 0, 0, 0], [0, 0, 0, 1], [0, 0, 1, 1], [0, 1, 1, 1], [0, 1, 1, 2], [0, 1, 2, 2], [0, 1, 2, 3], [0, 1, 2, 4], [0, 2, 3, 4]]
+
+fn swarm_windows() -> [SwarmWindow; 2] {
+    [
+        SwarmWindow { suffix: "", picture_width: 180.33, picture_height: 395.0, width: 160.33, height: 377.0, bands: 4, bend: 17.0, gap: 5.0 },
+        SwarmWindow { suffix: "-small", picture_width: 185.0, picture_height: 250.0, width: 165.0, height: 232.0, bands: 3, bend: 11.0, gap: 2.0 },
+    ]
+}
+
+/// Where an insect's middle is in the glass, and its size.
+@derive(Copy)
+struct Seat {
+    x: f64,
+    y: f64,
+    scale: f64,
+}
+
+@derive(Copy)
+struct Band {
+    across: u64,
+    rows: u64,
+    scale: f64,
+}
+
+/// Height of the pointed part of the window.
+fn arch_rise(w: SwarmWindow) -> f64 {
+    let radius = w.width * 0.8
+    let centre = radius - w.width / 2.0
+    std.num.min(w.height * 0.6, std.f64.sqrt(radius * radius - centre * centre))
+}
+
+/// The largest bands with a seat for each of `total` insects, and how many seats they have in both side lights.
+fn choose_bands(w: SwarmWindow, total: u64, depth: f64) -> (Vec<Band>, u64) {
+    let light = w.width / 3.0 - 6.0
+    let best: Vec<Band> = []
+    let best_room = 0u64
+    let best_worth = 0.0
+    let first = 1u64
+    let skipped = 4 - w.bands
+    let shares = 0.0
+    for i in 0..w.bands { shares += BAND_SHARE[w.bands - 1 - i] }
+    // Smaller insects always make more room, so this ends.
+    while best.is_empty() || first <= 10 {
+        for steps in BAND_STEPS {
+            let bands: Vec<Band> = []
+            let room = 0u64
+            let worth = 0.0
+            for i in 0..w.bands {
+                let across = first + steps[skipped + i]
+                let scale = std.num.min(light / across.to_f64() / SEAT, 1.02)
+                let fit = std.f64.floor(depth * BAND_SHARE[w.bands - 1 - i] / shares / (ROW * scale)).to_u64()
+                let rows = std.num.max(fit, 1u64)
+                bands.push(Band { across, rows, scale })
+                room += 2 * rows * across
+                worth += scale
+            }
+            // The top row holds one insect in each light, under the point of its arch.
+            room -= 2 * (bands[0].across - 1)
+            if room < total { continue }
+            worth -= (room - total).to_f64() / total.to_f64() * 0.35
+            if best.is_empty() || worth > best_worth {
+                best = bands
+                best_room = room
+                best_worth = worth
+            }
+        }
+        first += 1
+    }
+    (best, best_room)
+}
+
+/// Seats `total` insects in the side lights, larger at the top, in rows curved like the arch.
+fn seat_sides(mut seats: Vec<Seat>, w: SwarmWindow, total: u64) {
+    if total == 0 { return }
+    let light = w.width / 3.0 - 6.0
+    let top = arch_rise(w) * 0.72
+    let base = w.height - 6.0
+    let depth = (base - top - w.bend * 0.25 - w.gap * (w.bands - 1).to_f64()) * 0.94
+    let (bands, room) = choose_bands(w, total, depth)
+
+    let rows: Vec<(u64, u64)> = []
+    for b in 0..bands.len() {
+        for r in 0..bands[b].rows { rows.push((b, if b == 0 && r == 0 { 2u64 } else { 2 * bands[b].across })) }
+    }
+    // Rows nobody needs go from the foot, and the rest spread out a little.
+    let spare = room - total
+    while rows.len() > 1 {
+        let (_, slots) = rows[rows.len() - 1]
+        if spare < slots { break }
+        spare -= slots
+        rows = rows.slice(0, rows.len() - 1)
+    }
+    let used = 0.0
+    for (b, _) in rows { used += ROW * bands[b].scale }
+    let (last_band, _) = rows[rows.len() - 1]
+    let stretch = std.num.min(1.35, (base - top - w.bend * 0.12 - w.gap * last_band.to_f64()) / used)
+
+    let y = top
+    let left = total
+    for r in 0..rows.len() {
+        let (b, slots) = rows[r]
+        let band = bands[b]
+        let height = ROW * band.scale * stretch
+        let sag = w.bend * std.f64.pow(1.0 - (y - top) / (base - top), 1.2)
+        let count = std.num.min(slots, left)
+        let step = light / band.across.to_f64()
+        for side in 0..2 {
+            let here = if side == 0 { (count + 1) / 2 } else { count / 2 }
+            for j in 0..here {
+                let off = (j.to_f64() - (here - 1).to_f64() / 2.0) * step
+                let x = w.width / 6.0 + off
+                let lean = off / (light / 2.0)
+                seats.push(Seat { x: if side == 0 { x } else { w.width - x }, y: y + height / 2.0 + sag * lean * lean, scale: band.scale * 0.95 })
+            }
+        }
+        left -= count
+        y += height
+        if r + 1 < rows.len() {
+            let (next, _) = rows[r + 1]
+            if next != b { y += w.gap }
+        }
+    }
+}
+
+/// A seat for each of `total` insects, the best seats first: the middle light from the top, then the side lights.
+fn seat_swarm(w: SwarmWindow, total: u64) -> Vec<Seat> {
+    let seats: Vec<Seat> = Vec.with_capacity(total)
+    let base = w.height - 6.0
+    let top = arch_rise(w) * 0.6 + 0.2 * w.width + 4.0
+    let y = top
+    for i in 0..std.num.min(total, LEADERS) {
+        let at = i.to_f64()
+        let height = (base - top) / LEADERS.to_f64() * (1.38 - 0.76 * at / (LEADERS - 1).to_f64())
+        seats.push(Seat { x: w.width / 2.0, y: y + height / 2.0, scale: std.num.min(1.67 - 0.135 * at, height / 20.0) })
+        y += height
+    }
+    seat_sides(mut seats, w, total - seats.len())
+    seats
+}
+
+/// A chapter's color, the same as `--hue` in `site/style.css`.
+fn chapter_hue(c: Category) -> [u64; 3] {
+    match c.slug() {
+        "daemons" => [255, 90, 110],
+        "spells" => [180, 140, 240],
+        "charms" => [99, 207, 168],
+        "gates" => [116, 174, 245],
+        "relics" => [240, 143, 69],
+        _ => [220, 194, 92],
+    }
+}
+
+fn push_rgb(mut out: str, hue: [u64; 3], part: f64) {
+    out.push("rgb(")
+    for i in 0..3 {
+        if i > 0 { out.push(" ") }
+        out.push(format_fixed(hue[i].to_f64() * part, 0))
+    }
+    out.push(")")
+}
+
+/// The dark around an insect that lifts it off the glass, with some of the chapter's light in it.
+fn push_shade(mut out: str, id: str, hue: [u64; 3], light: f64) {
+    out.push("<radialGradient id=\"$id\">")
+    for i in 0..5 {
+        let far = i.to_f64() / 4.0
+        out.push("<stop offset=\"${format_fixed(far, 2)}\" stop-color=\"")
+        push_rgb(mut out, hue, light / 0.7)
+        out.push("\" stop-opacity=\"${format_fixed(0.7 * (1.0 - far) * (1.0 - far), 3)}\"/>")
+    }
+    out.push("</radialGradient>")
+}
+
+/// Every chapter's projects, most loved first, as the windows seat them.
+fn swarm_order(state: GrimoireState, c: Category) -> Vec<u64> {
+    let rows: Vec<SiteRow> = []
+    for i in 0..state.projects.len() {
+        let p = state.projects[i]
+        if p.category == c && !p.is_gone() { rows.push(SiteRow { idx: i, score: 0.0, love: p.love(), pushed: p.pushed_at.clone() }) }
+    }
+    rows.sort_by(site_cmp_love)
+    let order: Vec<u64> = []
+    for r in rows { order.push(r.idx) }
+    order
+}
+
+/// Five pictures, one below the other: the shades, then each half of the swarm with wings open and folded. Each
+/// insect is written once, and `--f` says how far its wings are open.
+fn render_swarm_svg(state: GrimoireState, c: Category, w: SwarmWindow) -> str {
+    let order = swarm_order(state, c)
+    let seats = seat_swarm(w, order.len())
+    let hue = chapter_hue(c)
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${format_fixed(w.picture_width, 2)} ${format_fixed(w.picture_height * 5.0, 0)}\"><style>path{fill:none;stroke-width:1.12}.a{stroke:#f4e4cf}.b{stroke:"
+    push_rgb(mut out, hue, 1.0)
+    out.push("}.c{stroke:#ffc46b}.wings{transform-origin:16px 0;transform:scaleX(var(--f))}ellipse{fill:url(#s)}.l{fill:url(#l)}</style><defs>")
+    push_shade(mut out, "s", hue, 0.12)
+    push_shade(mut out, "l", hue, 0.4)
+    let shades = ""
+    let side = (w.picture_width - w.width) / 2.0
+    for flock in 0..2 {
+        out.push("<g id=\"${if flock == 0 { "p" } else { "q" }}\">")
+        for i in 0..seats.len() {
+            if i % 2 != flock { continue }
+            let s = seats[i]
+            let (x, y) = (s.x + side, s.y + GLASS_TOP)
+            out.push("<g transform=\"translate(${format_fixed(x - 16.0 * s.scale, 1)} ${format_fixed(y - 9.5 * s.scale, 1)})scale(${format_fixed(s.scale, 2)})\">${specimen_shapes(state.projects[order[i]].full_name)}</g>")
+            shades.push("<ellipse${if s.scale > 1.5 { " class=\"l\"" } else { "" }} cx=\"${format_fixed(x, 1)}\" cy=\"${format_fixed(y, 1)}\" rx=\"${format_fixed(19.0 * s.scale, 1)}\" ry=\"${format_fixed(14.0 * s.scale, 1)}\"/>")
+        }
+        out.push("</g>")
+    }
+    out.push("</defs>$shades")
+    for i in 1..5 {
+        out.push("<use href=\"#${if i < 3 { "p" } else { "q" }}\" y=\"${format_fixed(w.picture_height * i.to_f64(), 0)}\" style=\"--f:${if i % 2 == 1 { "1" } else { ".55" }}\"/>")
+    }
+    out.push("</svg>\n")
+    out
+}
+
+/// The drawings the website's style sheet asks for.
+pub fn swarm_paths() -> Vec<str> {
+    let out: Vec<str> = []
+    for c in Category.all() {
+        for w in swarm_windows() { out.push("swarm/${c.slug()}${w.suffix}.svg") }
+    }
+    out
+}
+
+/// Renders the drawing at `path`, one of `swarm_paths`.
+pub fn render_swarm_path(state: GrimoireState, path: str) -> Option<str> {
+    if !path.starts_with("swarm/") { return .None }
+    for c in Category.all() {
+        for w in swarm_windows() {
+            if path == "swarm/${c.slug()}${w.suffix}.svg" { return .Some(render_swarm_svg(state, c, w)) }
+        }
+    }
+    .None
+}

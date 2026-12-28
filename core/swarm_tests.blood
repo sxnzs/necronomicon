@@ -1,0 +1,61 @@
+namespace core
+
+priv fn count_of(text: str, part: str) -> u64 { std.text.split(text, part).len() - 1 }
+
+test "every project has one seat, inside its light and clear of the others" {
+    for w in swarm_windows() {
+        for total in [0u64, 1, 2, 7, 8, 9, 20, 66, 183, 257, 384, 457, 900, 2_500] {
+            let seats = seat_swarm(w, total)
+            assert seats.len() == total
+            for i in 0..seats.len() {
+                let a = seats[i]
+                assert a.scale > 0.0 && a.y > 0.0 && a.y < w.height
+                let light = w.width / 3.0
+                let from = if a.x < light { 0.0 } else if a.x < light * 2.0 { light } else { light * 2.0 }
+                // The wide wings of the first few reach over the thin stone between the lights.
+                if i >= LEADERS { assert a.x - 13.5 * a.scale > from && a.x + 13.5 * a.scale < from + light }
+                if total > 500 { continue }
+                for j in i + 1..seats.len() {
+                    let b = seats[j]
+                    let reach = a.scale + b.scale
+                    let apart_x = if a.x > b.x { a.x - b.x } else { b.x - a.x }
+                    let apart_y = if a.y > b.y { a.y - b.y } else { b.y - a.y }
+                    assert apart_x > 13.4 * reach || apart_y > 8.9 * reach
+                }
+            }
+        }
+    }
+}
+
+test "the most loved project has the best seat, and every window draws its own chapter" {
+    let state = GrimoireState {}
+    for i in 0..30 {
+        let p = Project.candidate("a", "b$i", "manual", 1)
+        p.category = if i % 3 == 0 { .Charms } else { .Spells }
+        p.stars = i
+        state.projects.push(p)
+    }
+    let charms = render_swarm_path(state, "swarm/charms.svg") ?? ""
+    let small = render_swarm_path(state, "swarm/charms-small.svg") ?? ""
+    let spells = render_swarm_path(state, "swarm/spells.svg") ?? ""
+    let tomes = render_swarm_path(state, "swarm/tomes.svg") ?? ""
+    assert count_of(charms, "<ellipse") == 10 && count_of(charms, "class=\"wings\"") == 10
+    assert count_of(small, "<ellipse") == 10 && count_of(spells, "<ellipse") == 20
+    assert count_of(tomes, "<ellipse") == 0 && count_of(tomes, "<use ") == 4
+    let first = std.text.find(charms, "<g transform=")?
+    let best = std.text.find(charms, specimen_shapes("a/b27"))?
+    let next = std.text.find_from(charms, "<g transform=", first + 1)?
+    assert best > first && best < next
+    assert !charms.contains("NaN") && !charms.contains("translate(-")
+}
+
+test "a drawing carries no text from a project, and only known paths are drawn" {
+    let p = Project.candidate("<script>", "\"onload", "manual", 1)
+    p.category = .Tomes
+    let state = GrimoireState { projects: [p] }
+    let art = render_swarm_path(state, "swarm/tomes.svg") ?? ""
+    assert !art.is_empty() && !art.contains("<script") && !art.contains("onload")
+    assert swarm_paths().len() == 2 * Category.all().len()
+    for path in swarm_paths() { assert render_swarm_path(state, path).is_some() }
+    assert render_swarm_path(state, "swarm/none.svg").is_none() && render_swarm_path(state, "tomes.svg").is_none()
+}

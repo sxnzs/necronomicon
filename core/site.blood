@@ -115,93 +115,6 @@ fn buckets_for(state: GrimoireState, order: Vec<u64>) -> Vec<Vec<u64>> {
     buckets
 }
 
-/// Deterministic small generator for the cathedral skyline and embers.
-fn site_next(mut seed: u64, below: u64) -> u64 {
-    seed = (seed * 1_664_525 + 1_013_904_223) % 4_294_967_296
-    (seed / 65_536) % below
-}
-
-fn push_spire(mut path: str, x: u64, w: u64, shoulder: u64, tip: u64, base: u64) {
-    let mid = x + w / 2
-    let q = w / 4
-    path.push("M${x} ${base}V${shoulder}H${x + q}L${mid} ${tip}L${x + w - q} ${shoulder}H${x + w}V${base}Z")
-}
-
-/// An inline moonlit cathedral backdrop: crimson sky, blood moon halo, two deterministic Gothic skylines,
-/// drifting fog bands and embers. Motion lives in CSS and respects reduced motion. What moves is in drawings of
-/// its own, moved whole, so the browser never has to draw the still city again.
-fn push_cathedral(mut out: str) {
-    out.push("<svg class=\"cathedral\" viewBox=\"0 0 1440 900\" preserveAspectRatio=\"xMidYMax slice\" aria-hidden=\"true\">\n")
-    out.push("<defs>\n")
-    out.push("<linearGradient id=\"cathedral-sky\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#07060c\"/><stop offset=\"0.44\" stop-color=\"#240912\"/><stop offset=\"0.74\" stop-color=\"#4a0f18\"/><stop offset=\"1\" stop-color=\"#0b080e\"/></linearGradient>\n")
-    out.push("<radialGradient id=\"cathedral-halo\" cx=\"50%\" cy=\"50%\" r=\"50%\"><stop offset=\"0\" stop-color=\"#ff6a4a\" stop-opacity=\"0.72\"/><stop offset=\"0.38\" stop-color=\"#c22a30\" stop-opacity=\"0.42\"/><stop offset=\"1\" stop-color=\"#5a0e17\" stop-opacity=\"0\"/></radialGradient>\n")
-    out.push("<radialGradient id=\"cathedral-moon\" cx=\"42%\" cy=\"38%\" r=\"68%\"><stop offset=\"0\" stop-color=\"#ffe0b8\"/><stop offset=\"0.48\" stop-color=\"#ff7a5a\"/><stop offset=\"1\" stop-color=\"#8f1622\"/></radialGradient>\n")
-    out.push("<linearGradient id=\"cathedral-fog\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#ffb3a0\" stop-opacity=\"0\"/><stop offset=\"0.5\" stop-color=\"#ff8f8a\" stop-opacity=\"0.2\"/><stop offset=\"1\" stop-color=\"#ffb3a0\" stop-opacity=\"0\"/></linearGradient>\n")
-    out.push("</defs>\n")
-    out.push("<rect width=\"1440\" height=\"900\" fill=\"url(#cathedral-sky)\"/>\n")
-    let seed = 2_026_122_700u64
-    let stars = ""
-    for _ in 0..34 {
-        let sx = site_next(mut seed, 1440)
-        let sy = 20 + site_next(mut seed, 340)
-        let sr = 1 + site_next(mut seed, 2)
-        stars.push("<circle cx=\"$sx\" cy=\"$sy\" r=\"$sr\" fill=\"#ffe6d5\" opacity=\"0.55\"/>")
-    }
-    out.push("<g class=\"stars\">$stars</g>\n")
-    out.push("<circle cx=\"1080\" cy=\"152\" r=\"300\" fill=\"url(#cathedral-halo)\"/>\n")
-    out.push("<circle class=\"moon\" cx=\"1080\" cy=\"152\" r=\"68\" fill=\"url(#cathedral-moon)\"/>\n")
-    out.push("<g fill=\"#7a1118\" opacity=\"0.22\"><circle cx=\"1056\" cy=\"140\" r=\"12\"/><circle cx=\"1102\" cy=\"170\" r=\"18\"/><circle cx=\"1092\" cy=\"126\" r=\"8\"/></g>\n")
-    let back = ""
-    let bseed = 42u64
-    let bx = 0u64
-    while bx < 1440 {
-        let bw = 40 + site_next(mut bseed, 60)
-        let bh = 120 + site_next(mut bseed, 190)
-        let spire = 50 + site_next(mut bseed, 120)
-        let shoulder = 900 - bh
-        let tip = if shoulder > spire { shoulder - spire } else { 0 }
-        push_spire(mut back, bx, bw, shoulder, tip, 900)
-        bx += bw + site_next(mut bseed, 26)
-    }
-    out.push("<path class=\"skyline back\" d=\"$back\" fill=\"#2a0a14\" opacity=\"0.8\"/>\n")
-    let front = ""
-    let windows = ""
-    let fseed = 1337u64
-    let fx = 0u64
-    while fx < 1440 {
-        let fw = 72 + site_next(mut fseed, 90)
-        let fh = 210 + site_next(mut fseed, 210)
-        let spire = 70 + site_next(mut fseed, 170)
-        let shoulder = 900 - fh
-        let tip = if shoulder > spire { shoulder - spire } else { 0 }
-        push_spire(mut front, fx, fw, shoulder, tip, 900)
-        let win_x = fx + fw / 2 - 3
-        let win_top = shoulder + 30
-        let win_bottom = win_top + 54
-        if win_bottom < 890 {
-            windows.push("M${win_x} ${win_bottom}V${win_top + 10}Q${win_x + 3} ${win_top} ${win_x + 6} ${win_top + 10}V${win_bottom}Z")
-        }
-        fx += fw + site_next(mut fseed, 44)
-    }
-    out.push("<path class=\"skyline front\" d=\"$front\" fill=\"#12060a\"/>\n")
-    out.push("<path class=\"windows\" d=\"$windows\" fill=\"#ff9a55\" opacity=\"0.38\"/>\n")
-    out.push("</svg>\n")
-    let fog = "viewBox=\"0 600 1440 300\" preserveAspectRatio=\"xMidYMax slice\" aria-hidden=\"true\""
-    out.push("<svg class=\"fog fog-a\" $fog><g fill=\"url(#cathedral-fog)\"><ellipse cx=\"320\" cy=\"720\" rx=\"620\" ry=\"90\"/><ellipse cx=\"1080\" cy=\"690\" rx=\"560\" ry=\"76\"/></g></svg>\n")
-    out.push("<svg class=\"fog fog-b\" $fog><g fill=\"url(#cathedral-fog)\"><ellipse cx=\"760\" cy=\"790\" rx=\"760\" ry=\"84\"/><ellipse cx=\"380\" cy=\"840\" rx=\"720\" ry=\"72\"/></g></svg>\n")
-    let eseed = 777u64
-    for group in 0..4 {
-        out.push("<svg class=\"embers e$group\" viewBox=\"0 300 1440 600\" preserveAspectRatio=\"xMidYMax slice\" aria-hidden=\"true\">")
-        for _ in 0..7 {
-            let ex = 40 + site_next(mut eseed, 1360)
-            let ey = 300 + site_next(mut eseed, 560)
-            let er = 1 + site_next(mut eseed, 2)
-            out.push("<circle cx=\"$ex\" cy=\"$ey\" r=\"$er\"/>")
-        }
-        out.push("</svg>\n")
-    }
-}
-
 /// A chapter's name in the hero, linked to where that chapter is in one of the views.
 fn push_door(mut out: str, class: str, target: str, title: str, count: u64) {
     out.push("<a class=\"$class\" href=\"#$target\"><b>${html_escape(title)}</b> <span>${plural(count, "project", "projects")}</span></a>")
@@ -209,38 +122,17 @@ fn push_door(mut out: str, class: str, target: str, title: str, count: u64) {
 
 /// `shown` holds the chapters as the library renders them, which a live search can leave without some.
 fn push_hero(mut out: str, state: GrimoireState, buckets: Vec<Vec<u64>>, shown: Vec<Vec<u64>>) {
-    out.push("<header class=\"hero\" id=\"top\">\n")
-    push_cathedral(mut out)
+    out.push("<header class=\"hero\" id=\"top\">\n<div class=\"vault\">\n")
     out.push("<p class=\"doors\"><a class=\"button small\" href=\"api/\">Connect your agent</a></p>\n<div class=\"hero-text\">\n")
     out.push("<h1>Necronomicon</h1>\n<p class=\"lead\">A living index of projects written in <a href=\"https://blood-lang.org\">Blood</a>.</p>\n")
-    out.push("<p class=\"synced\">${plural(state.projects.len(), "project", "projects")}, last updated <time datetime=\"${html_escape(state.last_sync_at)}\">${html_escape(short_time(state.last_sync_at))}</time></p>\n</div>\n")
+    out.push("<p class=\"synced\">${plural(state.projects.len(), "project", "projects")} · Updated <time datetime=\"${html_escape(state.last_sync_at)}\">${html_escape(short_time(state.last_sync_at))}</time></p>\n</div>\n</div>\n")
     out.push("<nav class=\"chapters\" aria-label=\"Chapters\">\n")
     let cats = Category.all()
     for ci in 0..cats.len() {
         let c = cats[ci]
         let count = buckets[ci].len()
-        out.push("<div class=\"door\" data-chapter=\"${c.slug()}\"><span class=\"nest\"><span class=\"lancet\" aria-hidden=\"true\"></span>")
-        let used: Vec<u64> = []
-        for _ in 0..3 {
-            let best = 0u64
-            let best_love = 0u64
-            let have = false
-            for idx in buckets[ci] {
-                if used.contains(idx) { continue }
-                let p = state.projects[idx]
-                if !have || p.love() > best_love {
-                    best = idx
-                    best_love = p.love()
-                    have = true
-                }
-            }
-            if !have { break }
-            used.push(best)
-            let p = state.projects[best]
-            let slot = used.len() - 1
-            out.push("<span class=\"insect i$slot\">${specimen_svg(p.full_name)}</span>")
-        }
-        out.push("</span>")
+        // CSS hangs the chapter's drawing from `core/swarm.blood` in the window, half its insects in each flock.
+        out.push("<div class=\"door\" data-chapter=\"${c.slug()}\"><span class=\"nest\" aria-hidden=\"true\"><span class=\"flock\"></span><span class=\"flock\"></span></span>")
         // Each view keeps the chapter somewhere else, and a link to a hidden place goes nowhere. CSS shows the one that works.
         if !shown[ci].is_empty() {
             push_door(mut out, "to-shelf", "shelf-${c.slug()}", c.title(), count)

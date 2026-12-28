@@ -37,22 +37,14 @@ priv fn site_test_state() -> GrimoireState {
     state
 }
 
-test "site is pure HTML with zero scripts and an inline cathedral hero" {
+test "site is pure HTML with zero scripts and six windows in its cathedral" {
     let html = render_site_html(site_test_state())
     assert !html.contains("<script") && !html.contains("modulepreload")
     assert html.contains("script-src 'none'") && html.contains("form-action 'self'")
     assert !html.contains("<canvas") && !html.contains("id=\"swarm\"") && !html.contains("swarm-label")
-    assert html.contains("<svg class=\"cathedral\" viewBox=\"0 0 1440 900\" preserveAspectRatio=\"xMidYMax slice\" aria-hidden=\"true\">")
-    assert html.contains("id=\"cathedral-sky\"") && html.contains("id=\"cathedral-halo\"") && html.contains("id=\"cathedral-moon\"")
-    assert html.contains("radialGradient") && html.contains("class=\"skyline back\"") && html.contains("class=\"skyline front\"")
-    assert html.contains("class=\"fog fog-a\"") && html.contains("class=\"fog fog-b\"") && html.contains("class=\"embers e0\"")
-    assert html.contains("<span class=\"nest\"><span class=\"lancet\"")
-    assert html.contains("class=\"insect i0\"") && html.contains("class=\"insect i1\"")
-    // At most three specimens per chapter, even with more projects.
-    let many = GrimoireState {}
-    for i in 0..5 { many.projects.push(site_test_project("a", "b$i", .Charms, 5 - i, "Parser library $i")) }
-    let crowded = render_site_html(many)
-    assert std.text.split(crowded, "class=\"insect ").len() == 4
+    assert html.contains("<header class=\"hero\" id=\"top\">\n<div class=\"vault\">")
+    // The insects are in the drawings that CSS hangs in the windows, not in the page.
+    assert std.text.split(html, "<span class=\"nest\" aria-hidden=\"true\"><span class=\"flock\"></span><span class=\"flock\"></span></span>").len() == Category.all().len() + 1
     // Static finder is visible and carries no dead search input or buttons.
     assert html.contains("<div class=\"finder\" role=\"search\">")
     assert !html.contains("finder\" role=\"search\" hidden")

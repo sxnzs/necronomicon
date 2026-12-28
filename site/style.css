@@ -44,50 +44,70 @@ h3 { margin: 0; line-height: 1.2; }
 .doors { display: flex; flex-wrap: wrap; gap: 0.6rem; margin: 1.5rem 0 0; }
 @media (forced-colors: active) { .button { border: 1px solid; } }
 
-/* Hero: a moonlit cathedral of spires, fog and embers behind six stained-glass lancets. */
-.hero { content-visibility: auto; contain-intrinsic-size: auto 100vw auto 100svh; position: relative; min-height: 100svh; display: flex; flex-direction: column; justify-content: space-between; padding: clamp(1.25rem, 4vh, 3rem) var(--gutter) 1.75rem; overflow: hidden; background: var(--night); }
-.cathedral { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.cathedral .stars { opacity: 0.85; }
-.fog, .embers { position: absolute; left: 0; bottom: 0; width: 100%; overflow: visible; pointer-events: none; }
-/* What drifts here moves a few pixels a second, so it steps ten times a second instead of drawing every frame. The steps only help while they fall together: keep each length and delay a multiple of 0.1s. */
-.fog { height: 33.4%; animation: site-fog 26s steps(260) infinite alternate; }
-.fog-b { animation: site-fog 38s steps(380) -12s infinite alternate; }
-.embers { height: 66.7%; fill: #ffb46b; animation: site-ember 8s infinite; }
-.e1 { animation-delay: -2.3s; }
-.e2 { animation-delay: -4.1s; }
-.e3 { animation-delay: -6.2s; }
-@keyframes site-fog { from { transform: translateX(-70px); } to { transform: translateX(70px); } }
-@keyframes site-ember { 0% { opacity: 0; transform: translateY(16px); animation-timing-function: steps(16); } 20% { opacity: 0.85; transform: translateY(-5px); animation-timing-function: steps(40); } 70% { opacity: 0.55; transform: translateY(-58px); animation-timing-function: steps(24); } 100% { opacity: 0; transform: translateY(-90px); } }
-.hero-text { position: relative; pointer-events: none; }
+/* Hero: a blood moon over a cathedral with six lit windows. The sky, stone and empty glass are pictures, taken once from the drawing this page used to make on the GPU (site/scene.js at 9527989). Blood draws what lives in the windows. */
+.hero { content-visibility: auto; contain-intrinsic-size: auto 100vw auto 52rem; position: relative; isolation: isolate; overflow: hidden; max-width: 100rem; margin: auto; background: url(stone.webp) 0 0 / 256px 136px, linear-gradient(#17101a 14rem, #0b080d 60rem); }
+.vault { position: relative; min-height: min(27.37vw, 27.37rem); padding: clamp(1.25rem, 4vh, 3rem) var(--gutter) 1.25rem; background: #13050c url(belfry.webp) right bottom / cover no-repeat; background-image: image-set(url(belfry.webp) 1x, url(belfry-2x.webp) 2x); }
+.vault > * { position: relative; z-index: 3; }
+/* Fog drifts over the spires, twice as wide as the sky so it never shows an edge. */
+.vault::after { content: ""; position: absolute; z-index: 0; inset: 45% -50% 0; pointer-events: none; will-change: transform; background: radial-gradient(closest-side, rgb(170 42 40 / 0.34), transparent) 0 100% / 34% 90% repeat-x, radial-gradient(closest-side, rgb(74 14 26 / 0.6), transparent) 12% 100% / 50% 60% repeat-x; animation: swarm-fog 70s linear infinite; }
+@keyframes swarm-fog { to { transform: translateX(17%); } }
+/* Embers: one tile, rising by exactly its own height. */
+.hero::after { content: ""; position: absolute; z-index: 2; inset: 0 0 -44rem; pointer-events: none; will-change: transform; background: url(embers.webp) 0 0 / 31rem 44rem; animation: swarm-embers 26s linear infinite; }
+@keyframes swarm-embers { to { transform: translate3d(0, -44rem, 0); } }
+/* On a wider screen the scene ends in the dark, not at an edge. */
+@media (min-width: 100rem) { .hero::before { content: ""; position: absolute; z-index: 3; inset: 0; pointer-events: none; background: linear-gradient(90deg, var(--night), transparent min(5rem, 50vw - 50rem), transparent calc(100% - min(5rem, 50vw - 50rem)), var(--night)); } }
+.hero-text { pointer-events: none; }
 .hero-text a { pointer-events: auto; }
 h1 { font-size: clamp(4rem, 17vw, 16rem); margin-left: -0.03em; line-height: 0.82; }
 /* Jacquard's zero is 14 cells wide on a 43-cell em. Keep wider fallback fonts inside the hero while it loads. */
 .hero h1 { font-size: clamp(3rem, 17vw, 16rem); font-size-adjust: ch-width calc(14 / 43); }
 h1, .lead, .synced { text-shadow: 0 2px 0 var(--night), 0 0 1.2rem var(--night), 0 0 0.4rem var(--night); }
 .lead { font-size: clamp(1.25rem, 2vw, 1.625rem); line-height: 1.35; max-width: 27em; margin: 1.25rem 0 0; }
-.synced { margin: 0.5rem 0 0.75rem; }
-.hero > .doors { position: absolute; z-index: 1; top: 0.9rem; right: var(--gutter); margin: 0; }
-.chapters { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(6, 1fr); gap: 1.25rem; pointer-events: none; }
-.door { position: relative; line-height: 1.2; }
-.chapters a { pointer-events: auto; text-decoration: none; }
-.chapters a::after { content: ""; position: absolute; inset: 0; }
-.chapters a:hover b { text-decoration: underline; text-decoration-color: var(--tallow); }
-.chapters b { display: block; font-size: 1.1875rem; margin-top: 0.9rem; }
-.chapters a > span { color: var(--quiet); }
-.nest { position: relative; display: block; height: clamp(12rem, 46vh, 30rem); pointer-events: none; }
-/* The chapter window: a radial stained-glass glow clipped by the same Gothic arch as the bookcase tracery. */
-.nest .lancet { position: absolute; inset: 0; background: radial-gradient(circle at 50% 24%, color-mix(in oklab, var(--hue) 38%, #fff4d8), color-mix(in oklab, var(--hue) 62%, #7a1118) 32%, color-mix(in oklab, var(--hue) 36%, #24070e) 62%, #10050a 100%); mask: url(arch.svg) center / 100% 100% no-repeat; -webkit-mask: url(arch.svg) center / 100% 100% no-repeat; filter: drop-shadow(0 0 1.5rem color-mix(in srgb, var(--hue) 50%, transparent)); transition: filter 0.3s; }
-.nest .lancet::after { content: ""; position: absolute; inset: 0; opacity: 0.32; background: linear-gradient(90deg, #0a0408 0 1px, #0000 1px 25%), repeating-linear-gradient(0deg, #0a0408 0 1px, #0000 1px 1.35rem), linear-gradient(45deg, #0000 47%, #0a0408 48% 51%, #0000 52%), linear-gradient(-45deg, #0000 47%, #0a0408 48% 51%, #0000 52%); }
-.door:hover .lancet { filter: drop-shadow(0 0 2.2rem color-mix(in srgb, var(--hue) 72%, transparent)); }
-.nest .insect { position: absolute; display: block; width: clamp(2.8rem, 5vw, 4.6rem); aspect-ratio: 32 / 20; pointer-events: none; }
-/* The glow is on the drawing, not on what moves, so it is drawn once. */
-.nest .insect .specimen { width: 100%; height: 100%; padding: 0; overflow: visible; filter: drop-shadow(0 0 0.55rem color-mix(in srgb, var(--hue) 65%, transparent)); }
-.nest .insect.i0 { left: 13%; top: 22%; animation: site-float-a 7s steps(70) infinite alternate; }
-.nest .insect.i1 { right: 12%; top: 40%; animation: site-float-b 9s steps(90) -2.5s infinite alternate; }
-.nest .insect.i2 { left: 30%; bottom: 14%; animation: site-float-c 8s steps(80) -4.5s infinite alternate; }
-@keyframes site-float-a { from { transform: translate(-0.5rem, 0.35rem) rotate(-4deg); } to { transform: translate(0.7rem, -0.7rem) rotate(5deg); } }
-@keyframes site-float-b { from { transform: translate(0.4rem, -0.5rem) rotate(5deg); } to { transform: translate(-0.6rem, 0.6rem) rotate(-4deg); } }
-@keyframes site-float-c { from { transform: translate(-0.35rem, -0.35rem) rotate(-3deg); } to { transform: translate(0.55rem, 0.5rem) rotate(4deg); } }
+.synced { margin: 0.5rem 0 0; }
+.vault .doors { position: absolute; top: 0.9rem; right: var(--gutter); margin: 0; }
+.chapters { position: relative; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0 calc(var(--gutter) - 0.625rem); }
+/* A bay of the wall, with half a buttress at each side. */
+.door { position: relative; line-height: 1.2; padding: 0 0.625rem 1.75rem; background: linear-gradient(90deg, #09070b, #271924 3px, #3a2029 6px, #100b0f 9px, transparent 9px, transparent calc(100% - 9px), #0b070c calc(100% - 9px), #20141e 100%); }
+.door:nth-child(1) { --pane: 0%; --turn: 0; }
+.door:nth-child(2) { --pane: 20%; --turn: 1; }
+.door:nth-child(3) { --pane: 40%; --turn: 2; }
+.door:nth-child(4) { --pane: 60%; --turn: 3; }
+.door:nth-child(5) { --pane: 80%; --turn: 4; }
+.door:nth-child(6) { --pane: 100%; --turn: 5; }
+/* Each window's drawing is five pictures in a column: the shades behind its insects, which lie on the glass, then each flock with wings open and folded. `core/swarm.blood` draws them. */
+.door[data-chapter="daemons"] { --swarm: url(swarm/daemons.svg); }
+.door[data-chapter="spells"] { --swarm: url(swarm/spells.svg); }
+.door[data-chapter="charms"] { --swarm: url(swarm/charms.svg); }
+.door[data-chapter="gates"] { --swarm: url(swarm/gates.svg); }
+.door[data-chapter="relics"] { --swarm: url(swarm/relics.svg); }
+.door[data-chapter="tomes"] { --swarm: url(swarm/tomes.svg); }
+.nest { --glass: image-set(url(glass.webp) 1x, url(glass-2x.webp) 2x); position: relative; display: block; margin: 0 -0.625rem; aspect-ratio: 180.33 / 395; background: var(--swarm) 0 0 / 100% 500% no-repeat, var(--glass) var(--pane) 0 / 600% 100% no-repeat; }
+/* Candlelight behind the glass. */
+.nest::before { content: ""; position: absolute; inset: 4% 7% 3%; background: radial-gradient(closest-side, var(--hue), transparent); opacity: 0.14; animation: swarm-candle 5.5s ease-in-out calc(var(--turn) * -1.7s) infinite; }
+@keyframes swarm-candle { 0%, 100% { opacity: 0.08; } 22% { opacity: 0.2; } 41% { opacity: 0.12; } 63% { opacity: 0.24; } 80% { opacity: 0.13; } }
+/* The flocks fly in once. What hovers and beats is on their pictures, so each is painted once and only moved. */
+.flock { position: absolute; inset: 0; animation: swarm-arrive 2.4s cubic-bezier(0.16, 0.8, 0.24, 1) calc(var(--turn) * 90ms) backwards; }
+.flock + .flock { animation-name: swarm-arrive-too; animation-duration: 2.8s; }
+.flock::before, .flock::after { --at: 25%; content: ""; position: absolute; inset: 0; will-change: transform, opacity; background: var(--swarm) 0 var(--at) / 100% 500% no-repeat; animation: swarm-open 5.2s step-end calc(var(--turn) * -0.83s) infinite, swarm-hover 7.3s ease-in-out calc(var(--turn) * -1.9s) infinite; }
+.flock::after { --at: 50%; opacity: 0; animation-name: swarm-folded, swarm-hover; }
+.flock + .flock::before { --at: 75%; animation-name: swarm-open, swarm-hover-too; animation-duration: 6.7s, 8.9s; }
+.flock + .flock::after { --at: 100%; animation-name: swarm-folded, swarm-hover-too; animation-duration: 6.7s, 8.9s; }
+@keyframes swarm-arrive { from { translate: -38% -46%; scale: 1.7; rotate: -9deg; opacity: 0; } }
+@keyframes swarm-arrive-too { from { translate: 42% -30%; scale: 1.5; rotate: 8deg; opacity: 0; } }
+@keyframes swarm-open { 0%, 86%, 93% { opacity: 1; } 83%, 90%, 97% { opacity: 0; } }
+@keyframes swarm-folded { 0%, 86%, 93% { opacity: 0; } 83%, 90%, 97% { opacity: 1; } }
+@keyframes swarm-hover { 0%, 100% { transform: translate3d(-0.5%, 0.15%, 0); } 30% { transform: translate3d(0.5%, -0.3%, 0); } 65% { transform: translate3d(0.1%, 0.35%, 0); } }
+@keyframes swarm-hover-too { 0%, 100% { transform: translate3d(0.5%, -0.2%, 0); } 40% { transform: translate3d(-0.5%, 0.3%, 0); } 70% { transform: translate3d(-0.1%, -0.35%, 0); } }
+.chapters a { text-decoration: none; }
+.chapters a::after { content: ""; position: absolute; z-index: 3; inset: 0; }
+.chapters b { display: block; margin-top: 0.45rem; font-size: clamp(1rem, 1.61vw, 1.1875rem); }
+.chapters a > span { color: var(--quiet); font-size: 1.0625rem; }
+.chapters b, .chapters a > span { position: relative; z-index: 4; }
+.door:is(:hover, :focus-within) .nest::before { animation: none; opacity: 0.42; }
+.door:is(:hover, :focus-within) .flock::before, .door:is(:hover, :focus-within) .flock::after { animation-duration: 1.3s, 7.3s; }
+.door:is(:hover, :focus-within) b { color: var(--tallow); text-decoration: underline; }
+.chapters a:focus-visible { outline: none; }
+.chapters a:focus-visible::after { outline: 3px solid var(--tallow); outline-offset: -3px; }
 
 /* A chapter's link goes to its shelf, its section in the chapters view, or the library when neither shows. */
 .to-chapter, .to-library, body:has(input[name="view"]:not([value="library"]):checked) .to-shelf { display: none; }
@@ -122,7 +142,7 @@ body:has(input[name="chapter"]:not([value="all"]):checked) .to-library { display
 .specimen .b { stroke: var(--hue); }
 .specimen .c { stroke: var(--tallow); }
 .wings { transform-origin: 16px 10px; }
-a:hover .wings, a:focus-visible .wings, .door:is(:hover, :has(a:focus-visible)) .wings { animation: flap 0.22s steps(2, jump-none) infinite alternate; }
+a:hover .wings, a:focus-visible .wings { animation: flap 0.22s steps(2, jump-none) infinite alternate; }
 @keyframes flap { to { transform: scaleX(0.55); } }
 
 /* The most loved: a gallery wall that fills one screen, its frames hung on chains from an iron rail. Every six make a bento five columns wide and two rows tall, and the wall slides sideways to the next six. Most previews are twice as wide as tall, so a frame is half its width plus its nameplate. */
@@ -517,8 +537,6 @@ footer::after { content: ""; position: absolute; top: -4rem; left: 0; right: 0; 
   .altar h2::before, .altar h2::after { width: 5.6rem; height: 6.5rem; margin-left: -2.8rem; }
   /* Nine vials make three shelves of three, with ours in the middle. */
   .vials { display: grid; grid-template-columns: 1fr 1.2fr 1fr; background: url(grain.png) 0 0 / 64rem 5rem, #1f1113; }
-  .chapters { grid-template-columns: repeat(2, 1fr); gap: 0.75rem 1.25rem; }
-  .nest { height: 14.5rem; }
   .case { --row: 19.5rem; --board: 2.1rem; }
   .jar { --size: 0.875rem; }
   .skull::before { width: 10.9375rem; height: 13.125rem; }
@@ -562,11 +580,31 @@ footer::after { content: ""; position: absolute; top: -4rem; left: 0; right: 0; 
   .chapter-head .specimen { width: 5.5rem; }
   .tally { font-size: 1.0625rem; }
 }
-@media (prefers-reduced-motion: reduce) { .wings { animation: none !important; } .book a, .ribbons label, .tile, .tile img, .plate img, .nest .lancet { transition: none !important; } .fog, .embers, .nest .insect, .shelves::after, .candles::after, footer::after, .jar .specimen, .vial .drop, .tile, #index, .shelves { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .wings { animation: none !important; } .book a, .ribbons label, .tile, .tile img, .plate img { transition: none !important; } .hero::after, .vault::after, .nest::before, .flock, .flock::before, .flock::after, .shelves::after, .candles::after, footer::after, .jar .specimen, .vial .drop, .tile, #index, .shelves { animation: none !important; } }
 @media (max-width: 60rem) {
-  .hero > .doors { position: relative; top: 0; right: 0; margin-bottom: 1rem; }
-  .doors + .hero-text { margin-bottom: auto; }
+  .vault { background-position: 75% bottom; }
+  .vault .doors { position: relative; top: 0; right: 0; margin-bottom: 1rem; }
+  .chapters { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .chapters b { font-size: 1.1875rem; }
+  .door { padding-bottom: 1.25rem; }
+  .door[data-chapter="daemons"] { --swarm: url(swarm/daemons-small.svg); }
+  .door[data-chapter="spells"] { --swarm: url(swarm/spells-small.svg); }
+  .door[data-chapter="charms"] { --swarm: url(swarm/charms-small.svg); }
+  .door[data-chapter="gates"] { --swarm: url(swarm/gates-small.svg); }
+  .door[data-chapter="relics"] { --swarm: url(swarm/relics-small.svg); }
+  .door[data-chapter="tomes"] { --swarm: url(swarm/tomes-small.svg); }
+  .nest { --glass: image-set(url(glass-small.webp) 1x, url(glass-tablet.webp) 2x); aspect-ratio: 185 / 250; }
 }
+@media (max-width: 36rem) {
+  .hero h1 { font-size: 18vw; }
+  .hero .lead { font-size: 1.1875rem; margin-top: 0.875rem; }
+  .synced { font-size: 1rem; }
+  .vault { padding-bottom: 1rem; background-image: url(belfry-small.webp); background-position: right bottom; }
+  .chapters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .chapters b { font-size: 1.125rem; }
+  .nest { --glass: url(glass-small.webp); }
+}
+@media (max-width: 22rem) { .hero .lead { text-wrap: balance; } .synced { font-size: 0.9375rem; } }
 @media (max-width: 40rem) {
   .altar p { font-size: 1.1875rem; }
   .altar ul { grid-template-columns: none; }
