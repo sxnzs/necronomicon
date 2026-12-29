@@ -5,7 +5,6 @@ const MAX_REQUEST_BYTES: u64 = 65_536
 const MAX_ASSET_BYTES: u64 = 8_388_608
 const LOCAL_TTL_SECS: i64 = 30
 const ANY_ADDRESS: u32 = 0
-const JSON: str = "application/json"
 
 pub struct ServeConfig {
     pub index: Index,
@@ -14,8 +13,6 @@ pub struct ServeConfig {
     /// Folder with the website's styles, fonts and SVG art.
     pub site_dir: str = "site",
 }
-
-priv fn search_params() -> Vec<str> { ["q", "category", "license", "min_stars", "has_release", "has_agent_skill", "pure_only", "limit", "offset"] }
 
 /// An answer before it becomes an `http.Response`.
 pub struct Reply {
@@ -29,85 +26,12 @@ priv fn text_reply(status: u16, content_type: str, body: str) -> Reply {
     Reply { status, content_type: content_type.clone(), body: std.bytes.of_str(body) }
 }
 
+priv fn from_api_reply(r: core.ApiReply) -> Reply {
+    Reply { status: r.status, content_type: r.content_type.clone(), body: std.bytes.of_str(r.body), location: r.location.clone() }
+}
+
 priv fn problem(status: u16, title: str, detail: str) -> Reply {
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_str("type", "about:blank")
-    w.field_str("title", title)
-    w.field_u64("status", status.to_u64())
-    w.field_str("detail", detail)
-    w.end_object()
-    text_reply(status, "application/problem+json", w.finish())
-}
-
-priv fn bad_request(detail: str) -> Reply { problem(400, "Bad Request", detail) }
-
-/// A whole number from a query, or `None` when `value` is not one from `low` to `high`.
-priv fn number_in(value: str, low: u64, high: u64) -> Option<u64> {
-    let parsed: Option<u64> = try std.text.parse_u64(value)
-    let .Some(n) = parsed else { return .None }
-    if n < low || n > high { .None } else { .Some(n) }
-}
-
-priv fn search_reply(cfg: ServeConfig, query: str) -> Reply {
-    let .Ok(pairs) = (try http.parse_query_pairs(query)) else { return problem(400, "Bad Request", "The query string is malformed.") }
-    let s = core.Search { limit: 25 }
-    for (key, value) in pairs {
-        match key {
-            "q" => s.query = std.text.trim(value),
-            "category" => {
-                s.category = core.Category.parse(value)
-                if s.category is .None { return bad_request(core.unknown_category_text(value)) }
-            }
-            "pure_only" => {
-                if value != "true" && value != "false" { return bad_request("pure_only must be true or false, not ${core.quoted(value)}.") }
-                s.pure_only = value == "true"
-            }
-            "has_release" => {
-                if value != "true" && value != "false" { return bad_request("has_release must be true or false, not ${core.quoted(value)}.") }
-                s.has_release = value == "true"
-            }
-            "has_agent_skill" => {
-                if value != "true" && value != "false" { return bad_request("has_agent_skill must be true or false, not ${core.quoted(value)}.") }
-                s.has_agent_skill = value == "true"
-            }
-            "license" => s.license = std.text.trim(value),
-            "min_stars" => {
-                let .Some(n) = number_in(value, 0, u64.MAX) else { return bad_request("min_stars must be a whole number, 0 or more, not ${core.quoted(value)}.") }
-                s.min_stars = n
-            }
-            "limit" => {
-                let .Some(n) = number_in(value, 1, 100) else { return bad_request("limit must be a whole number from 1 to 100, not ${core.quoted(value)}. For more, read on with offset.") }
-                s.limit = n
-            }
-            "offset" => {
-                let .Some(n) = number_in(value, 0, u64.MAX) else { return bad_request("offset must be a whole number, 0 or more, not ${core.quoted(value)}.") }
-                s.offset = n
-            }
-            _ => return bad_request(core.unknown_name_text("parameter", key, search_params())),
-        }
-    }
-    if s.query.is_empty() { return bad_request("q is required: one to three words for what you need, such as ${cfg.base_url}/api/v1/search?q=json") }
-    if s.query.len() > 200 { return bad_request("q is too long. Use one to three words, 200 characters at most.") }
-    text_reply(200, JSON, core.render_found(cfg.index.state, core.find_for(cfg.index.state, s), cfg.base_url))
-}
-
-priv fn compare_reply(cfg: ServeConfig, query: str) -> Reply {
-    let .Ok(pairs) = (try http.parse_query_pairs(query)) else { return problem(400, "Bad Request", "The query string is malformed.") }
-    let ids: Vec<str> = []
-    for (key, value) in pairs {
-        if key != "ids" { return bad_request(core.unknown_name_text("parameter", key, ["ids"])) }
-        for part in std.text.split(value, ",") {
-            let id = core.repo_id(part)
-            if !id.is_empty() { core.add_unique_str(mut ids, id) }
-        }
-    }
-    if ids.len() < 2 || ids.len() > 5 { return bad_request("ids must list 2 to 5 different projects as owner/repo, separated by commas, such as ids=owner/one,owner/two. You sent ${ids.len()}.") }
-    let missing = core.missing_projects_text(cfg.index.state.projects, ids)
-    if !missing.is_empty() { return problem(404, "Not Found", missing) }
-    let items: Vec<core.Project> = []
-    for id in ids { if core.find_project(cfg.index.state.projects, id) is .Some(p) { items.push(p) } }
-    text_reply(200, JSON, core.render_comparison_json(cfg.index.state, items))
+    from_api_reply(core.api_problem(status, title, detail))
 }
 
 /// Content type for the kinds of file the website uses. Anything else, including scripts and WASM, is not served.
@@ -135,8 +59,7 @@ priv fn asset_reply(cfg: ServeConfig, path: str) -> Option<Reply> needs { std.sy
 priv fn site_query(query: str) -> core.SiteQuery {
     let sq = core.SiteQuery { live: true }
     if query.is_empty() { return sq }
-    let pairs: Option<Vec<(str, str)>> = try http.parse_query_pairs(query)
-    let .Some(pairs) = pairs else { return sq }
+    let .Some(pairs) = core.parse_api_query(query) else { return sq }
     for (key, value) in pairs {
         match key {
             "q" => sq.query = std.text.trim(value).clone(),
@@ -165,64 +88,35 @@ priv fn site_query(query: str) -> core.SiteQuery {
 /// Answers a GET for `path`, which starts with `/`.
 pub fn answer_get(cfg: ServeConfig, path: str, query: str) -> Reply needs { std.sys.Fs } {
     let rel = path[1..path.len()]
-    if rel == "api" { return Reply { status: 308, content_type: "text/plain", body: [], location: "${cfg.base_url}/api/" } }
-    if rel == "api/" { return text_reply(200, "text/html; charset=utf-8", core.render_docs_page(cfg.index.state, cfg.base_url, true)) }
-    if rel == "openapi.json" { return text_reply(200, "application/vnd.oai.openapi+json", core.render_openapi_json(cfg.base_url, true)) }
+    let api_req = core.ApiGetRequest {
+        base_url: cfg.base_url.clone(),
+        rel: rel.clone(),
+        query: query.clone(),
+        index_error: cfg.index.error.clone(),
+    }
+    if rel == "api" || rel == "api/" || rel == "openapi.json" {
+        return from_api_reply(core.answer_api_get(cfg.index.state, api_req))
+    }
     if asset_reply(cfg, rel) is .Some(found) { return found }
     if !cfg.index.error.is_empty() { return problem(503, "Service Unavailable", "The index could not be loaded. Try again in a minute.") }
     let state = cfg.index.state
-    match rel {
-        "" => return text_reply(200, "text/html; charset=utf-8", core.render_site_html_with(state, site_query(query))),
-        "GRIMOIRE.md" => return text_reply(200, "text/markdown; charset=utf-8", core.render_grimoire_md(state)),
-        "SKILL.md" => return text_reply(200, "text/markdown; charset=utf-8", core.render_agent_skill_md()),
-        "llms.txt" => return text_reply(200, "text/plain; charset=utf-8", core.render_llms_txt(state, cfg.base_url, true)),
-        "api/v1/search" => return search_reply(cfg, query),
-        "api/v1/compare" => return compare_reply(cfg, query),
-        _ => {}
+    if rel == "" {
+        return text_reply(200, "text/html; charset=utf-8", core.render_site_html_with(state, site_query(query)))
     }
     if core.render_swarm_path(state, rel) is .Some(art) { return text_reply(200, "image/svg+xml", art) }
-    if core.render_api_path(state, rel, cfg.base_url, true) is .Some(body) { return text_reply(200, JSON, body) }
-    not_found_reply(cfg, rel)
-}
-
-/// Says what to ask for instead of `rel`.
-priv fn not_found_reply(cfg: ServeConfig, rel: str) -> Reply {
-    let state = cfg.index.state
-    let (base, bare) = (cfg.base_url.clone(), if rel.ends_with("/") { rel[0..rel.len() - 1].clone() } else { rel.clone() })
-    for near in [bare.clone(), "$bare.json"] {
-        if near != rel && core.render_api_path(state, near, base, true).is_some() { return problem(404, "Not Found", "Nothing is here. Did you mean $base/$near?") }
-    }
-    if rel.starts_with("api/v1/projects/") && rel.ends_with(".json") {
-        return problem(404, "Not Found", core.not_found_text(state.projects, rel["api/v1/projects/".len()..rel.len() - 5]))
-    }
-    if rel.starts_with("api/v1/words/") {
-        return problem(404, "Not Found", "No project has this word. Use one plain word in lowercase, such as $base/api/v1/words/json.json, or $base/api/v1/search?q=json+parser for several.")
-    }
-    if rel.starts_with("api/v1/categories/") {
-        let slug = std.text.replace(bare["api/v1/categories/".len()..bare.len()].clone(), ".json", "")
-        if core.Category.parse(slug) is .Some(c) { return problem(404, "Not Found", "Nothing is here. Did you mean $base/api/v1/categories/${c.slug()}.json?") }
-        let text = core.unknown_category_text(slug)
-        return problem(404, "Not Found", "$text The address looks like $base/api/v1/categories/charms.json.")
-    }
-    problem(404, "Not Found", "Nothing is here. To search, use $base/api/v1/search?q=json. $base/openapi.json lists every address, and $base/api/ explains them.")
-}
-
-/// Web pages may call `/mcp` only from this server, the published site or this computer. Programs send no Origin.
-priv fn origin_allowed(cfg: ServeConfig, origin: Option<str>) -> bool {
-    let .Some(o) = origin else { return true }
-    if cfg.base_url == o || cfg.base_url.starts_with("$o/") { return true }
-    if core.PUBLISHED_URL.starts_with("$o/") { return true }
-    for local in ["http://localhost", "http://127.0.0.1", "http://[::1]"] {
-        if o == local || o.starts_with("$local:") { return true }
-    }
-    false
+    from_api_reply(core.answer_api_get(state, api_req))
 }
 
 /// Answers a POST to `/mcp`.
 pub fn answer_mcp_post(cfg: ServeConfig, origin: Option<str>, headers: McpHeaders, body: str) -> Reply {
-    if !origin_allowed(cfg, origin) { return problem(403, "Forbidden", "This Origin may not use the MCP endpoint.") }
-    let .Some(reply) = answer_mcp(body, cfg.index, .Some(headers.clone())) else { return Reply { status: 202, content_type: JSON, body: [] } }
-    text_reply(reply.status, JSON, reply.body)
+    let req = core.McpHttpRequest {
+        base_url: cfg.base_url.clone(),
+        origin: origin.clone(),
+        headers: to_core_mcp_headers(headers),
+        body: body.clone(),
+        index_error: cfg.index.error.clone(),
+    }
+    from_api_reply(core.answer_mcp_http(cfg.index.state, req))
 }
 
 priv fn share_config(move cfg: ServeConfig) -> std.sync.Shared<std.sync.Mutex<ServeConfig>> {

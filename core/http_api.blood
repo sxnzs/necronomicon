@@ -1,0 +1,248 @@
+// Pure HTTP API & MCP request router shared by native `necronomicon serve` and edge Workers.
+// Zero I/O, zero network, zero FFI.
+namespace core
+
+const API_JSON: str = "application/json"
+const API_PROBLEM: str = "application/problem+json"
+
+/// One pure HTTP reply before transport framing.
+pub struct ApiReply {
+    pub status: u16,
+    pub content_type: str,
+    pub body: str,
+    pub location: str = "",
+}
+
+/// Parameters for a live GET request handled by `answer_api_get`.
+pub struct ApiGetRequest {
+    pub base_url: str,
+    pub rel: str,
+    pub query: str = "",
+    pub index_error: str = "",
+}
+
+/// Parameters for an HTTP POST to `/mcp` handled by `answer_mcp_http`.
+pub struct McpHttpRequest {
+    pub base_url: str,
+    pub origin: Option<str> = .None,
+    pub headers: McpHeaders = McpHeaders {},
+    pub body: str,
+    pub index_error: str = "",
+}
+
+priv fn api_search_params() -> Vec<str> {
+    ["q", "category", "license", "min_stars", "has_release", "has_agent_skill", "pure_only", "limit", "offset"]
+}
+
+/// Renders an RFC 9457 Problem Details JSON response.
+pub fn api_problem(status: u16, title: str, detail: str) -> ApiReply {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("type", "about:blank")
+    w.field_str("title", title)
+    w.field_u64("status", status.to_u64())
+    w.field_str("detail", detail)
+    w.end_object()
+    ApiReply { status, content_type: API_PROBLEM, body: w.finish() }
+}
+
+priv fn api_bad_request(detail: str) -> ApiReply { api_problem(400, "Bad Request", detail) }
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+priv fn decode_query_component(bytes: [u8]) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let i = 0u64
+    let n = bytes.len()
+    while i < n {
+        let b = bytes[i]
+        if b == '+' {
+            out.push_byte(' ')
+            i += 1
+        } else if b == '%' {
+            if i + 2 >= n { return .None }
+            let .Some(hi) = hex_nibble(bytes[i + 1]) else { return .None }
+            let .Some(lo) = hex_nibble(bytes[i + 2]) else { return .None }
+            out.push_byte((hi << 4) | lo)
+            i += 3
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    let .Ok(s) = (try out.into_str()) else { return .None }
+    .Some(s)
+}
+
+/// Parses an `application/x-www-form-urlencoded` query string, returning `None` on malformed escapes or UTF-8.
+pub fn parse_api_query(query: str) -> Option<Vec<(str, str)>> {
+    let out: Vec<(str, str)> = []
+    if query.is_empty() { return .Some(out) }
+    let bytes: [u8] = query
+    let n = bytes.len()
+    let start = 0u64
+    for i in 0..n + 1 {
+        if i < n && bytes[i] != '&' { continue }
+        if i > start {
+            let eq = i
+            for j in start..i {
+                if bytes[j] == '=' {
+                    eq = j
+                    break
+                }
+            }
+            let .Some(k) = decode_query_component(bytes[start..eq]) else { return .None }
+            let v = if eq < i {
+                let .Some(val) = decode_query_component(bytes[eq + 1..i]) else { return .None }
+                val
+            } else {
+                ""
+            }
+            out.push((k, v))
+        }
+        start = i + 1
+    }
+    .Some(out)
+}
+
+priv fn api_number_in(value: str, low: u64, high: u64) -> Option<u64> {
+    let parsed: Option<u64> = try std.text.parse_u64(value)
+    let .Some(n) = parsed else { return .None }
+    if n < low || n > high { .None } else { .Some(n) }
+}
+
+priv fn api_search_reply(state: GrimoireState, base_url: str, query: str) -> ApiReply {
+    let .Some(pairs) = parse_api_query(query) else { return api_bad_request("The query string is malformed.") }
+    let s = Search { limit: 25 }
+    for (key, value) in pairs {
+        match key {
+            "q" => s.query = std.text.trim(value),
+            "category" => {
+                s.category = Category.parse(value)
+                if s.category is .None { return api_bad_request(unknown_category_text(value)) }
+            }
+            "pure_only" => {
+                if value != "true" && value != "false" { return api_bad_request("pure_only must be true or false, not ${quoted(value)}.") }
+                s.pure_only = value == "true"
+            }
+            "has_release" => {
+                if value != "true" && value != "false" { return api_bad_request("has_release must be true or false, not ${quoted(value)}.") }
+                s.has_release = value == "true"
+            }
+            "has_agent_skill" => {
+                if value != "true" && value != "false" { return api_bad_request("has_agent_skill must be true or false, not ${quoted(value)}.") }
+                s.has_agent_skill = value == "true"
+            }
+            "license" => s.license = std.text.trim(value),
+            "min_stars" => {
+                let .Some(n) = api_number_in(value, 0, u64.MAX) else { return api_bad_request("min_stars must be a whole number, 0 or more, not ${quoted(value)}.") }
+                s.min_stars = n
+            }
+            "limit" => {
+                let .Some(n) = api_number_in(value, 1, 100) else { return api_bad_request("limit must be a whole number from 1 to 100, not ${quoted(value)}. For more, read on with offset.") }
+                s.limit = n
+            }
+            "offset" => {
+                let .Some(n) = api_number_in(value, 0, u64.MAX) else { return api_bad_request("offset must be a whole number, 0 or more, not ${quoted(value)}.") }
+                s.offset = n
+            }
+            _ => return api_bad_request(unknown_name_text("parameter", key, api_search_params())),
+        }
+    }
+    if s.query.is_empty() { return api_bad_request("q is required: one to three words for what you need, such as $base_url/api/v1/search?q=json") }
+    if s.query.len() > 200 { return api_bad_request("q is too long. Use one to three words, 200 characters at most.") }
+    ApiReply { status: 200, content_type: API_JSON, body: render_found(state, find_for(state, s), base_url) }
+}
+
+priv fn api_compare_reply(state: GrimoireState, query: str) -> ApiReply {
+    let .Some(pairs) = parse_api_query(query) else { return api_bad_request("The query string is malformed.") }
+    let ids: Vec<str> = []
+    for (key, value) in pairs {
+        if key != "ids" { return api_bad_request(unknown_name_text("parameter", key, ["ids"])) }
+        for part in std.text.split(value, ",") {
+            let id = repo_id(part)
+            if !id.is_empty() { add_unique_str(mut ids, id) }
+        }
+    }
+    if ids.len() < 2 || ids.len() > 5 { return api_bad_request("ids must list 2 to 5 different projects as owner/repo, separated by commas, such as ids=owner/one,owner/two. You sent ${ids.len()}.") }
+    let missing = missing_projects_text(state.projects, ids)
+    if !missing.is_empty() { return api_problem(404, "Not Found", missing) }
+    let items: Vec<Project> = []
+    for id in ids { if find_project(state.projects, id) is .Some(p) { items.push(p) } }
+    ApiReply { status: 200, content_type: API_JSON, body: render_comparison_json(state, items) }
+}
+
+/// Suggests the nearest valid API address when `rel` misses.
+pub fn api_not_found_reply(state: GrimoireState, base_url: str, rel: str) -> ApiReply {
+    let bare = if rel.ends_with("/") { rel[0..rel.len() - 1].clone() } else { rel.clone() }
+    for near in [bare.clone(), "$bare.json"] {
+        if near != rel && render_api_path(state, near, base_url, true).is_some() {
+            return api_problem(404, "Not Found", "Nothing is here. Did you mean $base_url/$near?")
+        }
+    }
+    if rel.starts_with("api/v1/projects/") && rel.ends_with(".json") {
+        return api_problem(404, "Not Found", not_found_text(state.projects, rel["api/v1/projects/".len()..rel.len() - 5]))
+    }
+    if rel.starts_with("api/v1/words/") {
+        return api_problem(404, "Not Found", "No project has this word. Use one plain word in lowercase, such as $base_url/api/v1/words/json.json, or $base_url/api/v1/search?q=json+parser for several.")
+    }
+    if rel.starts_with("api/v1/categories/") {
+        let slug = std.text.replace(bare["api/v1/categories/".len()..bare.len()].clone(), ".json", "")
+        if Category.parse(slug) is .Some(c) {
+            return api_problem(404, "Not Found", "Nothing is here. Did you mean $base_url/api/v1/categories/${c.slug()}.json?")
+        }
+        let text = unknown_category_text(slug)
+        return api_problem(404, "Not Found", "$text The address looks like $base_url/api/v1/categories/charms.json.")
+    }
+    api_problem(404, "Not Found", "Nothing is here. To search, use $base_url/api/v1/search?q=json. $base_url/openapi.json lists every address, and $base_url/api/ explains them.")
+}
+
+/// Answers a live GET request for API/docs/export paths (`req.rel` has no leading `/`).
+pub fn answer_api_get(state: GrimoireState, req: ApiGetRequest) -> ApiReply {
+    let base_url = req.base_url
+    let rel = req.rel
+    let query = req.query
+    if rel == "api" { return ApiReply { status: 308, content_type: "text/plain", body: "", location: "$base_url/api/" } }
+    if rel == "api/" { return ApiReply { status: 200, content_type: "text/html; charset=utf-8", body: render_docs_page(state, base_url, true) } }
+    if rel == "openapi.json" { return ApiReply { status: 200, content_type: "application/vnd.oai.openapi+json", body: render_openapi_json(base_url, true) } }
+    if !req.index_error.is_empty() { return api_problem(503, "Service Unavailable", "The index could not be loaded. Try again in a minute.") }
+    match rel {
+        "GRIMOIRE.md" => return ApiReply { status: 200, content_type: "text/markdown; charset=utf-8", body: render_grimoire_md(state) },
+        "SKILL.md" => return ApiReply { status: 200, content_type: "text/markdown; charset=utf-8", body: render_agent_skill_md() },
+        "llms.txt" => return ApiReply { status: 200, content_type: "text/plain; charset=utf-8", body: render_llms_txt(state, base_url, true) },
+        "api/v1/search" => return api_search_reply(state, base_url, query),
+        "api/v1/compare" => return api_compare_reply(state, query),
+        _ => {}
+    }
+    if render_api_path(state, rel, base_url, true) is .Some(body) {
+        return ApiReply { status: 200, content_type: API_JSON, body }
+    }
+    api_not_found_reply(state, base_url, rel)
+}
+
+/// Web pages may call `/mcp` only from this server, the published site, or localhost. Programs send no Origin.
+pub fn origin_allowed(base_url: str, origin: Option<str>) -> bool {
+    let .Some(o) = origin else { return true }
+    if base_url == o || base_url.starts_with("$o/") { return true }
+    if PUBLISHED_URL == o || PUBLISHED_URL.starts_with("$o/") { return true }
+    for local in ["http://localhost", "http://127.0.0.1", "http://[::1]"] {
+        if o == local || o.starts_with("$local:") { return true }
+    }
+    false
+}
+
+/// Answers an HTTP POST to `/mcp` with Origin enforcement and JSON-RPC 2.0 dispatch.
+pub fn answer_mcp_http(state: GrimoireState, req: McpHttpRequest) -> ApiReply {
+    if !origin_allowed(req.base_url, req.origin) {
+        return api_problem(403, "Forbidden", "This Origin may not use the MCP endpoint.")
+    }
+    let .Some(reply) = answer_mcp_state(req.body, state, req.index_error, .Some(req.headers.clone())) else {
+        return ApiReply { status: 202, content_type: API_JSON, body: "" }
+    }
+    ApiReply { status: reply.status, content_type: API_JSON, body: reply.body }
+}

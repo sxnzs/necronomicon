@@ -1,0 +1,177 @@
+namespace core
+
+priv fn pack_test_project(owner: str, name: str, chapter: Category, stars: u64, description: str) -> Project {
+    let p = Project.candidate(owner, name, "manual", 1)
+    p.category = chapter
+    p.description = description.clone()
+    p.stars = stars
+    p.pushed_at = "2026-12-20T10:00:00Z"
+    p.blood_bytes = 900
+    p.regular_bytes = 100
+    p.blood_ratio = 0.9
+    p.purity = .PureBlood
+    p
+}
+
+priv fn pack_test_state() -> GrimoireState {
+    let state = GrimoireState { last_sync_at: "2026-12-25T18:00:00Z" }
+    let parser = pack_test_project("ann", "parserkit", .Charms, 12, "Parser library for JSON")
+    parser.agent_skills = [AgentSkill { name: "kit", path: "skills/kit/SKILL.md" }]
+    parser.skills_commit = "0123456789abcdef0123456789abcdef01234567"
+    parser.topics = ["json", "parsing"]
+    state.projects.push(parser)
+    let tiny = pack_test_project("zed", "tinycli", .Charms, 1, "Tiny parser library")
+    tiny.pushed_at = "2026-12-25T10:00:00Z"
+    state.projects.push(tiny)
+    let daemon = pack_test_project("bob", "daemonrun", .Daemons, 3, "Agent runner <script>alert(1)</script>")
+    daemon.blood_bytes = 400
+    daemon.regular_bytes = 600
+    daemon.blood_ratio = 0.4
+    daemon.purity = .Hybrid
+    state.projects.push(daemon)
+    let mystery = Project.candidate("cat", "mystery", "manual", 1)
+    mystery.category = .Spells
+    mystery.description = "CLI tool"
+    mystery.purity = .Unmeasured
+    mystery.pushed_at = "2026-12-18T10:00:00Z"
+    state.projects.push(mystery)
+    state
+}
+
+test "encoded binary SitePack matches render_site_html_with byte for byte across queries and modes" {
+    let state = pack_test_state()
+    let raw = encode_site_pack(state)
+    let .Some(pack) = SitePack.open(raw) else {
+        assert false
+        return
+    }
+    assert pack.doc_count() == 4
+
+    let queries: Vec<SiteQuery> = [
+        SiteQuery {},
+        SiteQuery { live: true },
+        SiteQuery { live: true, form_action: "/search#library" },
+        SiteQuery { query: "parser", live: true },
+        SiteQuery { query: "parser", live: true, form_action: "/search#library" },
+        SiteQuery { query: "library", scope: "about", live: true },
+        SiteQuery { query: "parserkit", scope: "name", live: true },
+        SiteQuery { query: "runner", scope: "all", live: true },
+        SiteQuery { query: "library", chapter: "charms", mostly_blood: true, has_skill: true, live: true },
+        SiteQuery { query: "library", chapter: "daemons", live: true },
+        SiteQuery { query: "zebra", live: true },
+        SiteQuery { sort: "love", view: "list", live: true },
+        SiteQuery { sort: "new", view: "chapters", live: true },
+        SiteQuery { query: "parser", sort: "new", view: "list", live: true },
+        SiteQuery { query: "parser", sort: "love", view: "library", live: true },
+    ]
+    for sq in queries {
+        assert render_pack_html(pack, sq) == render_site_html_with(state, sq)
+    }
+}
+
+test "SitePack enforces max_results caps and notices identically to direct rendering" {
+    let state = GrimoireState { last_sync_at: "2026-12-25T18:00:00Z" }
+    for i in 0..140 {
+        let p = pack_test_project("o", "item$i", if i < 110 { .Charms } else { .Tomes }, i, "Parser tool number $i")
+        p.pushed_at = if i < 10 { "2026-12-0${i}T10:00:00Z" } else { "2026-12-20T10:00:00Z" }
+        state.projects.push(p)
+    }
+    let .Some(pack) = SitePack.open(encode_site_pack(state)) else {
+        assert false
+        return
+    }
+    for sort in ["best", "love", "new"] {
+        let sq = SiteQuery { query: "parser", sort: sort.clone(), live: true, max_results: 120, form_action: "/search#library" }
+        let from_pack = render_pack_html(pack, sq)
+        let direct = render_site_html_with(state, sq)
+        assert from_pack == direct
+        assert from_pack.contains("action=\"/search#library\"")
+        assert from_pack.contains("Showing the first 120 of 140. Add a word to narrow it down.")
+    }
+}
+
+test "SitePack.open handles empty catalog and rejects malformed or truncated packs" {
+    let empty_state = GrimoireState { last_sync_at: "2026-12-25T18:00:00Z" }
+    let .Some(empty_pack) = SitePack.open(encode_site_pack(empty_state)) else {
+        assert false
+        return
+    }
+    assert empty_pack.doc_count() == 0
+    assert render_pack_html(empty_pack, SiteQuery { query: "json", live: true }) == render_site_html_with(empty_state, SiteQuery { query: "json", live: true })
+
+    assert SitePack.open([]).is_none()
+    let valid = encode_site_pack(pack_test_state())
+    assert SitePack.open(valid.slice(0, 64)).is_none()
+    assert SitePack.open(valid.slice(0, valid.len() - 1)).is_none()
+
+    let bad_magic = valid.clone()
+    bad_magic[0] = 'X'
+    assert SitePack.open(bad_magic).is_none()
+
+    let bad_ver = valid.clone()
+    bad_ver[4] = 99
+    assert SitePack.open(bad_ver).is_none()
+
+    let bad_cat = valid.clone()
+    bad_cat[160 + 8] = 9
+    assert SitePack.open(bad_cat).is_none()
+}
+
+test "NKA1 api pack round-trips GrimoireState identically for API and MCP" {
+    let state = pack_test_state()
+    state.last_sync_epoch = 1_766_685_600
+    state.shipped.push(ShippedPackage { name: "http", about: "HTTP client and server", early: false })
+    state.latest_share = .Some(BloodShareSnapshot {
+        captured_epoch: 1_766_685_600,
+        captured_at: "2026-12-25T18:00:00Z",
+        blood_topic_repos: 42,
+        regular_languages: [LanguageCensusEntry { language: "Rust", repo_count: 1000, code_file_count: 5000 }],
+        total_regular_repos: 1000,
+        blood_repo_share_ppm: 42000.0,
+        blood_vs_rust_pct: 4.2,
+        catalog_projects: 4,
+    })
+    state.projects[0].license = "MIT"
+    state.projects[0].package_name = "parserkit"
+    state.projects[0].package_ref = "tag=v1.0.0"
+    state.projects[0].has_package_blood = true
+    state.projects[0].languages = [LangBytes { language: "Shell", bytes: 100 }]
+    state.projects[0].discord_mentions.push(DiscordMention { message_id: "1", channel_id: "2", author: "secret-author", timestamp: "", excerpt: "secret-text", url: "", reactions: 5 })
+
+    let packed = encode_api_pack(state)
+    let .Some(round) = decode_api_pack(packed.view_of()) else {
+        assert false
+        return
+    }
+    assert round.projects.len() == 4
+    assert round.shipped.len() == 1
+    assert round.latest_share.is_some()
+
+    let base = "https://necronomicon.bloodpkgs.org"
+    let q1 = ApiGetRequest { base_url: base.clone(), rel: "api/v1/search", query: "q=parser&limit=5" }
+    assert answer_api_get(round, q1).body == answer_api_get(state, q1).body
+    let q2 = ApiGetRequest { base_url: base.clone(), rel: "api/v1/compare", query: "ids=ann/parserkit,zed/tinycli" }
+    assert answer_api_get(round, q2).body == answer_api_get(state, q2).body
+    let q3 = ApiGetRequest { base_url: base.clone(), rel: "api/v1/projects/ann/parserkit.json" }
+    let detail = answer_api_get(round, q3).body
+    assert detail == answer_api_get(state, q3).body
+    assert !detail.contains("secret-")
+    let q4 = ApiGetRequest { base_url: base.clone(), rel: "api/v1/adoption.json" }
+    assert answer_api_get(round, q4).body == answer_api_get(state, q4).body
+    let q5 = ApiGetRequest { base_url: base.clone(), rel: "openapi.json" }
+    assert answer_api_get(round, q5).body == answer_api_get(state, q5).body
+
+    let mcp_req = McpHttpRequest {
+        base_url: base.clone(),
+        body: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"search_projects\",\"arguments\":{\"query\":\"parser\"}}}",
+    }
+    let r1 = answer_mcp_http(round, mcp_req)
+    let r2 = answer_mcp_http(state, mcp_req)
+    assert r1.status == 200 && r1.body == r2.body && r1.body.contains("ann/parserkit")
+
+    assert decode_api_pack([]).is_none()
+    assert decode_api_pack(packed.slice(0, packed.len() - 1).view_of()).is_none()
+    let bad = packed.clone()
+    bad[0] = 'X'
+    assert decode_api_pack(bad.view_of()).is_none()
+}

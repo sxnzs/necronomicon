@@ -97,6 +97,11 @@ pub fn export_api(out_dir: str, state: core.GrimoireState) needs { std.sys.Fs } 
 /// Writes the website's pages and the public agent bundle into `out_dir`, and the JSON API once it is public.
 /// Discord authors and message text stay out of the public files.
 pub fn export_site(out_dir: str, state: core.GrimoireState) needs { std.sys.Fs } fails { StoreError } {
+    export_site_with_search(out_dir, state, "")?
+}
+
+/// Writes the website's pages into `out_dir`, optionally embedding a live search GET form pointing at `search_action`.
+pub fn export_site_with_search(out_dir: str, state: core.GrimoireState, search_action: str) needs { std.sys.Fs } fails { StoreError } {
     let public_state = core.public_state(state)
     export_agent_bundle(out_dir, public_state)?
     if core.API_IS_PUBLIC { export_api(out_dir, public_state)? }
@@ -111,9 +116,26 @@ pub fn export_site(out_dir: str, state: core.GrimoireState) needs { std.sys.Fs }
             let art = core.render_swarm_path(public_state, path) ?? ""
             std.sys.Fs.write_atomic(std.path.join(out_dir, path), std.bytes.of_str(art).view_of())?
         }
-        let html = core.render_site_html(public_state)
+        let html = if search_action.is_empty() {
+            core.render_site_html(public_state)
+        } else {
+            core.render_site_html_with(public_state, core.SiteQuery { live: true, form_action: search_action.clone() })
+        }
         std.sys.Fs.write_atomic(std.path.join(out_dir, "index.html"), std.bytes.of_str(html).view_of())?
     } catch {
         _ => fail StoreError { message: "Failed to write the website to $out_dir" }
+    }
+}
+
+/// Writes a binary `necro.pack` file from `state` atomically to `out_path`.
+pub fn export_pack(out_path: str, state: core.GrimoireState) needs { std.sys.Fs } fails { StoreError } {
+    try {
+        if (try std.path.parent(out_path)) is .Ok(dir) && !dir.is_empty() {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        let packed = core.encode_site_pack(state)
+        std.sys.Fs.write_atomic(out_path, packed.view_of())?
+    } catch {
+        _ => fail StoreError { message: "Failed to write pack to $out_path" }
     }
 }

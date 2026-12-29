@@ -163,3 +163,42 @@ test "watch refuses an interval shorter than 60 seconds" {
         assert std.sys.Stdio.Capture.stderr_text()? == "--interval must be at least 60 seconds.\n"
     }
 }
+
+test "export_pack and --search-action produce a valid pack and live-form static index" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Net.Live,
+        std.sys.Poll.Test,
+        std.sys.SystemProcess,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        let state = core.GrimoireState { last_sync_epoch: 1_700_000_000, last_sync_at: "2026-12-23T18:00:00Z" }
+        let p = core.Project.candidate("Orhun", "Codec", "manual", 1_700_000_000)
+        p.description = "Parser library"
+        p.last_synced_epoch = 1_700_000_000
+        p.blood_bytes = 900
+        state.projects.push(p)
+        core.rank_projects(mut state.projects, 1_700_000_000)
+        save_state("/data", state)?
+
+        assert run_cli(["site", "--data", "/data", "--out", "/site", "--search-action", "/search#library"]) == 0
+        let index_html = std.sys.Fs.read_text("/site/index.html")?
+        assert index_html.contains("<form class=\"beam\" method=\"get\" action=\"/search#library\">")
+        assert index_html.contains("form-action 'self'")
+        assert !index_html.contains("<script")
+
+        assert run_cli(["pack", "/site/grimoire.json", "--out", "/out/necro.pack"]) == 0
+        let raw = std.sys.Fs.read("/out/necro.pack")?
+        let .Some(pack) = core.SitePack.open(move raw) else {
+            assert false
+            return
+        }
+        assert pack.doc_count() == 1
+        let rendered = core.render_pack_html(pack, core.SiteQuery { query: "parser", live: true, form_action: "/search#library" })
+        assert rendered.contains("<mark>Parser</mark>")
+        assert rendered.contains("action=\"/search#library\"")
+    }
+}

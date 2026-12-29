@@ -123,7 +123,11 @@ test "live homepage renders a GET form, Blood search marks and no-match state" {
     let no_skill = render_site_html_with(state, SiteQuery { query: "library", live: true, has_skill: true, chapter: "charms", mostly_blood: true })
     assert no_skill.contains("ann/parserkit")
     let wrong_chapter = render_site_html_with(state, SiteQuery { query: "library", live: true, chapter: "daemons" })
-    assert wrong_chapter.contains("id=\"no-match\"")
+    assert !wrong_chapter.contains("id=\"no-match\"")
+    assert wrong_chapter.contains("<p class=\"pick none daemons m0 s0\">No book matches. Try another chapter or filter.</p>")
+    assert wrong_chapter.contains("<span class=\"pick all m0 s0\">2 projects</span>")
+    assert wrong_chapter.contains("<span class=\"pick charms m0 s0\">2 projects</span>")
+    assert wrong_chapter.contains("<span class=\"pick charms m0 s0\">None of these 2 are shown yet. Press Search to see them.</span>")
 }
 
 test "live homepage honors sort order and highlights escaped third-party text" {
@@ -142,4 +146,99 @@ test "live homepage honors sort order and highlights escaped third-party text" {
     assert escaped.contains("<mark>runner</mark>")
     assert escaped.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
     assert !escaped.contains("<script>alert")
+}
+
+test "pre-indexed and warmed RenderCache match direct site rendering byte for byte" {
+    let state = site_test_state()
+    let all = build_site_index(state, "all")
+    let name = build_site_index(state, "name")
+    let about = build_site_index(state, "about")
+    let cache = RenderCache.build(state, true)
+    cache.warm(state, false)
+
+    let all_cases: Vec<SiteQuery> = [
+        SiteQuery {},
+        SiteQuery { live: true },
+        SiteQuery { query: "parser", live: true },
+        SiteQuery { query: "library", chapter: "charms", mostly_blood: true, has_skill: true, live: true },
+        SiteQuery { query: "library", chapter: "daemons", live: true },
+        SiteQuery { query: "zebra", live: true },
+        SiteQuery { sort: "love", view: "list", live: true },
+        SiteQuery { sort: "new", view: "chapters", live: true },
+    ]
+    for sq in all_cases {
+        let direct = render_site_html_with(state, sq)
+        assert render_site_html_indexed(state, all, sq) == direct
+        assert render_site_html_cached(state, all, sq, mut cache) == direct
+    }
+    let name_sq = SiteQuery { query: "parserkit", scope: "name", live: true }
+    let name_direct = render_site_html_with(state, name_sq)
+    assert render_site_html_indexed(state, name, name_sq) == name_direct
+    assert render_site_html_cached(state, name, name_sq, mut cache) == name_direct
+    let about_sq = SiteQuery { query: "runner", scope: "about", live: true }
+    let about_direct = render_site_html_with(state, about_sq)
+    assert render_site_html_indexed(state, about, about_sq) == about_direct
+    assert render_site_html_cached(state, about, about_sq, mut cache) == about_direct
+}
+
+test "max_results keeps the ranked head and emits per-state notices and chapter tallies" {
+    let state = GrimoireState { last_sync_at: "2026-12-25T18:00:00Z" }
+    for i in 0..130 {
+        let p = site_test_project("o", "parser$i", .Charms, i, "Parser tool number $i")
+        state.projects.push(p)
+    }
+    let index = build_site_index(state, "all")
+    let cache = RenderCache.build(state, true)
+    let capped = render_site_html_cached(state, index, SiteQuery { query: "parser", live: true, max_results: 120 }, mut cache)
+    let full = render_site_html_cached(state, index, SiteQuery { query: "parser", live: true }, mut cache)
+    assert capped == render_site_html_indexed(state, index, SiteQuery { query: "parser", live: true, max_results: 120 })
+    assert capped.contains("<span class=\"quiet\" role=\"status\"><span class=\"pick all m0 s0\">Showing the first 120 of 130. Add a word to narrow it down.</span>")
+    assert capped.contains("<span class=\"pick charms m0 s0\">Showing 120 of 130. Press Search to see more.</span>")
+    assert capped.contains("<span class=\"pick all m1 s0\">Showing 120 of 130. Press Search to see more.</span>")
+    assert !full.contains("class=\"quiet\" role=\"status\"><span class=\"pick ")
+    assert capped.contains("pick all m0 s0\">130 projects")
+    assert capped.contains("<p class=\"tally\"><span class=\"m0 s0\">120 of 130 projects</span><span class=\"m0 s1\">0 projects</span><span class=\"m1 s0\">120 of 130 projects</span><span class=\"m1 s1\">0 projects</span></p>")
+    assert full.contains("<p class=\"tally\"><span class=\"m0 s0\">130 projects</span>")
+    assert std.text.split(capped, "<li class=\"book ").len() == 121
+    assert std.text.split(full, "<li class=\"book ").len() == 131
+    assert std.text.split(capped, "<li class=\"tile ").len() == 121
+    assert std.text.split(full, "<li class=\"tile ").len() == 131
+    assert capped.contains(">parser0<") && capped.contains(">parser119<")
+    assert !capped.contains(">parser120<") && !capped.contains(">parser129<")
+
+    let by_love = render_site_html_cached(state, index, SiteQuery { query: "parser", sort: "love", live: true, max_results: 120 }, mut cache)
+    assert by_love.contains(">parser129<") && by_love.contains(">parser10<")
+    assert !by_love.contains(">parser9<") && !by_love.contains(">parser0<")
+    let first = std.text.find(by_love, ">parser129<") ?? u64.MAX
+    let later = std.text.find(by_love, ">parser10<") ?? u64.MAX
+    assert first < later
+}
+
+test "cap notices cover missing chapters, one match, and checkbox query-wide tallies" {
+    let state = GrimoireState { last_sync_at: "2026-12-25T18:00:00Z" }
+    for i in 0..130 {
+        let p = site_test_project("o", "char$i", .Charms, i, "Parser parser parser parser parser parser")
+        if i < 10 {
+            p.agent_skills = [AgentSkill { name: "kit", path: "skills/kit/SKILL.md" }]
+            p.skills_commit = "0123456789abcdef0123456789abcdef01234567"
+        }
+        state.projects.push(p)
+    }
+    for i in 0..9 {
+        state.projects.push(site_test_project("o", "tome$i", .Tomes, i, "Parser"))
+    }
+    state.projects.push(site_test_project("o", "spellone", .Spells, 1, "Parser"))
+    let index = build_site_index(state, "all")
+    let html = render_site_html_indexed(state, index, SiteQuery { query: "parser", live: true, max_results: 120 })
+    assert html.contains("<span class=\"pick all m0 s0\">Showing the first 120 of 140. Add a word to narrow it down.</span>")
+    assert html.contains("<span class=\"pick tomes m0 s0\">None of these 9 are shown yet. Press Search to see them.</span>")
+    assert html.contains("<span class=\"pick spells m0 s0\">This 1 match is not shown yet. Press Search to see it.</span>")
+    assert !html.contains("class=\"chapter tomes\"")
+
+    let skill_only = render_site_html_indexed(state, index, SiteQuery { query: "parser", has_skill: true, live: true })
+    assert skill_only.contains("<span class=\"pick all m0 s0\">140 projects</span>")
+    assert skill_only.contains("<span class=\"pick all m0 s1\">10 projects</span>")
+    assert skill_only.contains("<span class=\"pick all m0 s0\">Showing 10 of 140. Press Search to see more.</span>")
+    assert !skill_only.contains("<span class=\"pick all m0 s1\">Showing")
+    assert std.text.split(skill_only, "<li class=\"tile ").len() == 11
 }

@@ -1,0 +1,1142 @@
+// Build-time binary pack (`NCK1`) for zero-parse, zero-stem, zero-SVG edge rendering.
+// Encodes all three pre-stemmed CSR search scopes, exact IEEE-754 BM25 weights, compact
+// per-document metadata, and prebuilt spines, tile fragments, and static page chrome.
+namespace core
+
+const PACK_MAGIC: u32 = 0x314B_434Eu32 // "NCK1" little-endian
+const PACK_VERSION: u32 = 1u32
+const PACK_HEADER_SIZE: u64 = 160u64
+const PACK_SCOPE_COUNT: u64 = 3u64
+const PACK_CHROME_COUNT: u64 = 29u64
+const PACK_DOC_STRIDE: u64 = 16u64
+const PACK_DOC_FIELDS: u64 = 7u64
+const PACK_MAX_DOCS: u64 = 2_000_000u64
+const PACK_MAX_TERMS: u64 = 4_000_000u64
+const PACK_MAX_POSTINGS: u64 = 50_000_000u64
+
+const DOC_FLAG_GONE: u8 = 1u8
+const DOC_FLAG_MOSTLY: u8 = 2u8
+const DOC_FLAG_SKILL: u8 = 4u8
+const DOC_FLAG_SUMMARY: u8 = 8u8
+
+priv struct PackTermRef {
+    term: str,
+    orig_id: u64,
+}
+
+priv struct EncodedScope {
+    n_docs_bits: u64,
+    norms: Vec<u64>,
+    term_rel_offs: Vec<u32>,
+    post_starts: Vec<u32>,
+    post_docs: Vec<u32>,
+    post_tfs: Vec<u64>,
+}
+
+priv fn append_blob_str(mut blob: std.bytes.Bytes, mut offs: Vec<u32>, s: str) {
+    offs.push(blob.len().to_u32())
+    blob.push_str(s)
+}
+
+priv fn encode_scope(index: SiteIndex, mut blob: std.bytes.Bytes) -> EncodedScope {
+    let entries: Vec<PackTermRef> = []
+    for (term, orig_id) in index.term_ids.entries() {
+        entries.push(PackTermRef { term: term.clone(), orig_id })
+    }
+    entries.sort_by(|a: PackTermRef, b: PackTermRef| std.text.cmp(a.term, b.term))
+    let n_terms = entries.len()
+    let term_rel_offs = Vec.with_capacity<u32>(n_terms + 1)
+    let post_starts = Vec.with_capacity<u32>(n_terms + 1)
+    let post_docs = Vec.with_capacity<u32>(index.docs.len())
+    let post_tfs = Vec.with_capacity<u64>(index.tfs.len())
+    let cursor = 0u32
+    for e in entries {
+        term_rel_offs.push(blob.len().to_u32())
+        blob.push_str(e.term)
+        post_starts.push(cursor)
+        let s = index.starts[e.orig_id]
+        let end = index.starts[e.orig_id + 1]
+        for k in s..end {
+            post_docs.push(index.docs[k].to_u32())
+            post_tfs.push(std.f64.to_bits(index.tfs[k]))
+            cursor += 1
+        }
+    }
+    term_rel_offs.push(blob.len().to_u32())
+    post_starts.push(cursor)
+    let norms = Vec.with_capacity<u64>(index.norms.len())
+    for v in index.norms { norms.push(std.f64.to_bits(v)) }
+    EncodedScope {
+        n_docs_bits: std.f64.to_bits(index.n_docs),
+        norms,
+        term_rel_offs,
+        post_starts,
+        post_docs,
+        post_tfs,
+    }
+}
+
+/// Encodes `state` into a self-contained binary `NCK1` pack for instant edge search and HTML rendering.
+pub fn encode_site_pack(state: GrimoireState) -> Vec<u8> {
+    let n = state.projects.len()
+    let cache = RenderCache.build(state, true)
+    cache.warm(state, false)
+    let idx_all = build_site_index(state, "all")
+    let idx_name = build_site_index(state, "name")
+    let idx_about = build_site_index(state, "about")
+
+    let blob = std.bytes.Bytes.with_capacity(65_536 + n * 1_100)
+    let chrome_rel = Vec.with_capacity<u32>(PACK_CHROME_COUNT + 1)
+    append_blob_str(mut blob, mut chrome_rel, cache.page_open)
+    for s in cache.door_full { append_blob_str(mut blob, mut chrome_rel, s) }
+    for s in cache.door_empty { append_blob_str(mut blob, mut chrome_rel, s) }
+    for s in cache.placards { append_blob_str(mut blob, mut chrome_rel, s) }
+    for s in cache.chapter_heads { append_blob_str(mut blob, mut chrome_rel, s) }
+    append_blob_str(mut blob, mut chrome_rel, cache.beloved_search)
+    append_blob_str(mut blob, mut chrome_rel, cache.beloved_browse)
+    append_blob_str(mut blob, mut chrome_rel, cache.share)
+    append_blob_str(mut blob, mut chrome_rel, cache.footer)
+    chrome_rel.push(blob.len().to_u32())
+
+    let doc_rel = Vec.with_capacity<u32>(n * PACK_DOC_FIELDS + 1)
+    for i in 0..n {
+        let p = state.projects[i]
+        append_blob_str(mut blob, mut doc_rel, p.name)
+        append_blob_str(mut blob, mut doc_rel, p.pushed_at)
+        append_blob_str(mut blob, mut doc_rel, cache.spines[i])
+        if cache.tiles.get_view(i) is .Some(t) {
+            append_blob_str(mut blob, mut doc_rel, t.head)
+            append_blob_str(mut blob, mut doc_rel, t.after_name)
+            append_blob_str(mut blob, mut doc_rel, t.summary)
+            append_blob_str(mut blob, mut doc_rel, t.tail)
+        } else {
+            for _ in 0..4 { append_blob_str(mut blob, mut doc_rel, "") }
+        }
+    }
+    doc_rel.push(blob.len().to_u32())
+
+    let scopes: Vec<EncodedScope> = [
+        encode_scope(idx_all, mut blob),
+        encode_scope(idx_name, mut blob),
+        encode_scope(idx_about, mut blob),
+    ]
+
+    // Precompute aligned table offsets (8-byte tables first, then 4-byte tables, then blob).
+    let off = PACK_HEADER_SIZE
+    let docs_off = off
+    off += n * PACK_DOC_STRIDE
+
+    let norms_offs: [u64; 3] = [0, 0, 0]
+    let post_tfs_offs: [u64; 3] = [0, 0, 0]
+    for si in 0..PACK_SCOPE_COUNT {
+        norms_offs[si] = off
+        off += n * 8
+        post_tfs_offs[si] = off
+        off += scopes[si].post_tfs.len() * 8
+    }
+
+    let chrome_off = off
+    off += (PACK_CHROME_COUNT + 1) * 4
+    let doc_spans_off = off
+    off += (n * PACK_DOC_FIELDS + 1) * 4
+
+    let term_offs_offs: [u64; 3] = [0, 0, 0]
+    let post_starts_offs: [u64; 3] = [0, 0, 0]
+    let post_docs_offs: [u64; 3] = [0, 0, 0]
+    for si in 0..PACK_SCOPE_COUNT {
+        let nt = scopes[si].post_starts.len() - 1
+        term_offs_offs[si] = off
+        off += (nt + 1) * 4
+        post_starts_offs[si] = off
+        off += (nt + 1) * 4
+        post_docs_offs[si] = off
+        off += scopes[si].post_docs.len() * 4
+    }
+    let blob_off = off.to_u32()
+
+    let out = std.bytes.Bytes.with_capacity(off + blob.len())
+    // Header (160 bytes)
+    out.push_u32_le(PACK_MAGIC)
+    out.push_u32_le(PACK_VERSION)
+    out.push_u32_le(n.to_u32())
+    out.push_u32_le(chrome_off.to_u32())
+    out.push_u32_le(docs_off.to_u32())
+    out.push_u32_le(doc_spans_off.to_u32())
+    out.push_u64_le(0u64)
+    for si in 0..PACK_SCOPE_COUNT {
+        let sc = scopes[si]
+        let nt = (sc.post_starts.len() - 1).to_u32()
+        let np = sc.post_docs.len().to_u32()
+        out.push_u64_le(sc.n_docs_bits)
+        out.push_u32_le(nt)
+        out.push_u32_le(np)
+        out.push_u32_le(norms_offs[si].to_u32())
+        out.push_u32_le(term_offs_offs[si].to_u32())
+        out.push_u32_le(post_starts_offs[si].to_u32())
+        out.push_u32_le(post_docs_offs[si].to_u32())
+        out.push_u32_le(post_tfs_offs[si].to_u32())
+        out.push_u32_le(0u32)
+    }
+    out.push_u64_le(0u64)
+
+    // Doc metadata table (16 bytes/doc)
+    for i in 0..n {
+        let p = state.projects[i]
+        let cat = category_index(p.category).to_u8()
+        let flags = 0u8
+        if p.is_gone() { flags = flags | DOC_FLAG_GONE }
+        if site_mostly(p) { flags = flags | DOC_FLAG_MOSTLY }
+        if site_has_skill(p) { flags = flags | DOC_FLAG_SKILL }
+        if !p.description.is_empty() { flags = flags | DOC_FLAG_SUMMARY }
+        out.push_u64_le(p.love())
+        out.push_byte(cat)
+        out.push_byte(flags)
+        out.push_u16_le(0u16)
+        out.push_u32_le(0u32)
+    }
+
+    // 8-byte scope tables: norms and post_tfs
+    for si in 0..PACK_SCOPE_COUNT {
+        let sc = scopes[si]
+        for bits in sc.norms { out.push_u64_le(bits) }
+        for bits in sc.post_tfs { out.push_u64_le(bits) }
+    }
+
+    // 4-byte offset tables: chrome, doc_spans, and scope term/posting tables
+    for rel in chrome_rel { out.push_u32_le(blob_off + rel) }
+    for rel in doc_rel { out.push_u32_le(blob_off + rel) }
+    for si in 0..PACK_SCOPE_COUNT {
+        let sc = scopes[si]
+        for rel in sc.term_rel_offs { out.push_u32_le(blob_off + rel) }
+        for start in sc.post_starts { out.push_u32_le(start) }
+        for doc in sc.post_docs { out.push_u32_le(doc) }
+    }
+
+    // Contiguous UTF-8 blob
+    out.push_bytes(blob.view_of())
+    out.into_vec()
+}
+
+@derive(Copy)
+priv struct PackScopeHeader {
+    n_docs: f64,
+    n_terms: u64,
+    n_postings: u64,
+    norms_off: u64,
+    term_offs_off: u64,
+    post_starts_off: u64,
+    post_docs_off: u64,
+    post_tfs_off: u64,
+}
+
+/// A validated, zero-copy view over a binary `NCK1` pack.
+pub struct SitePack {
+    data: Vec<u8>,
+    doc_count: u64,
+    chrome_off: u64,
+    docs_off: u64,
+    doc_spans_off: u64,
+    scopes: [PackScopeHeader; 3],
+}
+
+priv fn check_span(off: u64, count: u64, stride: u64, total: u64) -> bool {
+    if off > total { return false }
+    let bytes = count * stride
+    bytes <= total - off
+}
+
+priv fn check_monotone_u32(bytes: [u8], off: u64, count: u64, max_val: u64) -> bool {
+    if !check_span(off, count, 4, bytes.len()) { return false }
+    let prev = 0u64
+    for i in 0..count {
+        let v = std.bytes.load_u32_le(bytes, off + i * 4).to_u64()
+        if v < prev || v > max_val { return false }
+        prev = v
+    }
+    true
+}
+
+/// Validates every header, offset, and index bound in `data` once on load so queries can never trap.
+pub fn SitePack.open(move data: Vec<u8>) -> Option<SitePack> {
+    let bytes = data.view_of()
+    let total = bytes.len()
+    if total < PACK_HEADER_SIZE { return .None }
+    if std.bytes.load_u32_le(bytes, 0) != PACK_MAGIC { return .None }
+    if std.bytes.load_u32_le(bytes, 4) != PACK_VERSION { return .None }
+
+    let n = std.bytes.load_u32_le(bytes, 8).to_u64()
+    if n > PACK_MAX_DOCS { return .None }
+    let chrome_off = std.bytes.load_u32_le(bytes, 12).to_u64()
+    let docs_off = std.bytes.load_u32_le(bytes, 16).to_u64()
+    let doc_spans_off = std.bytes.load_u32_le(bytes, 20).to_u64()
+
+    if !check_monotone_u32(bytes, chrome_off, PACK_CHROME_COUNT + 1, total) { return .None }
+    if !check_span(docs_off, n, PACK_DOC_STRIDE, total) { return .None }
+    for i in 0..n {
+        let cat = bytes[docs_off + i * PACK_DOC_STRIDE + 8]
+        if cat >= 6 { return .None }
+    }
+    if !check_monotone_u32(bytes, doc_spans_off, n * PACK_DOC_FIELDS + 1, total) { return .None }
+
+    let empty_sc = PackScopeHeader {
+        n_docs: 0.0, n_terms: 0, n_postings: 0,
+        norms_off: 0, term_offs_off: 0, post_starts_off: 0, post_docs_off: 0, post_tfs_off: 0,
+    }
+    let scopes: [PackScopeHeader; 3] = [empty_sc, empty_sc, empty_sc]
+    for si in 0..PACK_SCOPE_COUNT {
+        let base = 32 + si * 40
+        let n_docs = std.f64.from_bits(std.bytes.load_u64_le(bytes, base))
+        let n_terms = std.bytes.load_u32_le(bytes, base + 8).to_u64()
+        let n_postings = std.bytes.load_u32_le(bytes, base + 12).to_u64()
+        if n_terms > PACK_MAX_TERMS || n_postings > PACK_MAX_POSTINGS { return .None }
+        let norms_off = std.bytes.load_u32_le(bytes, base + 16).to_u64()
+        let term_offs_off = std.bytes.load_u32_le(bytes, base + 20).to_u64()
+        let post_starts_off = std.bytes.load_u32_le(bytes, base + 24).to_u64()
+        let post_docs_off = std.bytes.load_u32_le(bytes, base + 28).to_u64()
+        let post_tfs_off = std.bytes.load_u32_le(bytes, base + 32).to_u64()
+
+        if !check_span(norms_off, n, 8, total) { return .None }
+        if !check_monotone_u32(bytes, term_offs_off, n_terms + 1, total) { return .None }
+        if !check_monotone_u32(bytes, post_starts_off, n_terms + 1, n_postings) { return .None }
+        let last_start = std.bytes.load_u32_le(bytes, post_starts_off + n_terms * 4).to_u64()
+        if last_start != n_postings { return .None }
+        if !check_span(post_docs_off, n_postings, 4, total) { return .None }
+        if !check_span(post_tfs_off, n_postings, 8, total) { return .None }
+        for k in 0..n_postings {
+            let d = std.bytes.load_u32_le(bytes, post_docs_off + k * 4).to_u64()
+            if d >= n { return .None }
+        }
+        scopes[si] = PackScopeHeader {
+            n_docs, n_terms, n_postings,
+            norms_off, term_offs_off, post_starts_off, post_docs_off, post_tfs_off,
+        }
+    }
+    .Some(SitePack { data: move data, doc_count: n, chrome_off, docs_off, doc_spans_off, scopes })
+}
+
+pub fn SitePack.doc_count(pack: SitePack) -> u64 { pack.doc_count }
+
+priv fn pack_chrome_slice(bytes: [u8], chrome_off: u64, slot: u64) -> [u8] {
+    let from = std.bytes.load_u32_le(bytes, chrome_off + slot * 4).to_u64()
+    let to = std.bytes.load_u32_le(bytes, chrome_off + (slot + 1) * 4).to_u64()
+    bytes[from..to]
+}
+
+priv fn pack_doc_slice(bytes: [u8], doc_spans_off: u64, doc: u64, field: u64) -> [u8] {
+    let slot = doc * PACK_DOC_FIELDS + field
+    let from = std.bytes.load_u32_le(bytes, doc_spans_off + slot * 4).to_u64()
+    let to = std.bytes.load_u32_le(bytes, doc_spans_off + (slot + 1) * 4).to_u64()
+    bytes[from..to]
+}
+
+priv fn cmp_bytes(a: [u8], b: [u8]) -> Ordering {
+    let na = a.len()
+    let nb = b.len()
+    let lim = if na < nb { na } else { nb }
+    for i in 0..lim {
+        let ba = a[i]
+        let bb = b[i]
+        if ba < bb { return .Less }
+        if ba > bb { return .Greater }
+    }
+    if na < nb { return .Less }
+    if na > nb { return .Greater }
+    .Equal
+}
+
+priv fn pack_find_term(bytes: [u8], sc: PackScopeHeader, needle: [u8]) -> Option<u64> {
+    let lo = 0u64
+    let hi = sc.n_terms
+    while lo < hi {
+        let mid = lo + ((hi - lo) >> 1)
+        let from = std.bytes.load_u32_le(bytes, sc.term_offs_off + mid * 4).to_u64()
+        let to = std.bytes.load_u32_le(bytes, sc.term_offs_off + (mid + 1) * 4).to_u64()
+        match cmp_bytes(bytes[from..to], needle) {
+            .Less => lo = mid + 1,
+            .Greater => hi = mid,
+            .Equal => return .Some(mid),
+        }
+    }
+    .None
+}
+
+priv fn pack_query_scores(bytes: [u8], sc: PackScopeHeader, n: u64, stems: Vec<str>) -> Vec<f64> {
+    let k1: f64 = 1.2
+    let scores = Vec.with_capacity<f64>(n)
+    for _ in 0..n { scores.push(0.0) }
+    for si in 0..stems.len() {
+        let needle: [u8] = stems[si]
+        let .Some(id) = pack_find_term(bytes, sc, needle) else { continue }
+        let start = std.bytes.load_u32_le(bytes, sc.post_starts_off + id * 4).to_u64()
+        let end = std.bytes.load_u32_le(bytes, sc.post_starts_off + (id + 1) * 4).to_u64()
+        let d = (end - start).to_f64()
+        let idf = std.f64.log1p((sc.n_docs - d + 0.5) / (d + 0.5))
+        for k in start..end {
+            let doc = std.bytes.load_u32_le(bytes, sc.post_docs_off + k * 4).to_u64()
+            let tf = std.f64.from_bits(std.bytes.load_u64_le(bytes, sc.post_tfs_off + k * 8))
+            let norm = std.f64.from_bits(std.bytes.load_u64_le(bytes, sc.norms_off + doc * 8))
+            let denom = tf + norm
+            if denom > 0.0 { scores[doc] += idf * (tf * (k1 + 1.0) / denom) }
+        }
+    }
+    scores
+}
+
+@derive(Copy)
+priv struct PackRow {
+    idx: u64,
+    score: f64,
+    love: u64,
+}
+
+priv fn pack_cmp_best(a: PackRow, b: PackRow) -> Ordering {
+    if a.idx < b.idx { return .Less }
+    if a.idx > b.idx { return .Greater }
+    .Equal
+}
+
+priv fn pack_cmp_best_query(a: PackRow, b: PackRow) -> Ordering {
+    if a.score > b.score { return .Less }
+    if a.score < b.score { return .Greater }
+    pack_cmp_best(a, b)
+}
+
+priv fn pack_cmp_love(a: PackRow, b: PackRow) -> Ordering {
+    if a.love > b.love { return .Less }
+    if a.love < b.love { return .Greater }
+    pack_cmp_best_query(a, b)
+}
+
+priv fn pack_select(pack: SitePack, sq: SiteQuery) -> (Vec<u64>, Vec<u64>, Vec<str>) {
+    let bytes = pack.data.view_of()
+    let stems = site_query_stems(sq.query)
+    let has_query = !std.text.trim(sq.query).is_empty()
+    let live_query = sq.live && has_query
+    let n = pack.doc_count
+    let scope_idx = if sq.scope == "name" { 1u64 } else if sq.scope == "about" { 2u64 } else { 0u64 }
+    let scores: Vec<f64> = if has_query && !stems.is_empty() && n > 0 {
+        pack_query_scores(bytes, pack.scopes[scope_idx], n, stems)
+    } else {
+        []
+    }
+    let want_cat: u8 = if sq.chapter == "all" {
+        255u8
+    } else if Category.parse(sq.chapter) is .Some(c) {
+        category_index(c).to_u8()
+    } else {
+        255u8
+    }
+    let rows: Vec<PackRow> = []
+    for i in 0..n {
+        let meta = pack.docs_off + i * PACK_DOC_STRIDE
+        let flags = bytes[meta + 9]
+        if (flags & DOC_FLAG_GONE) != 0 { continue }
+        let score = if scores.is_empty() { 0.0 } else { scores[i] }
+        if has_query && score <= 0.0 { continue }
+        if !live_query {
+            let cat = bytes[meta + 8]
+            if want_cat != 255u8 && cat != want_cat { continue }
+            if sq.mostly_blood && (flags & DOC_FLAG_MOSTLY) == 0 { continue }
+            if sq.has_skill && (flags & DOC_FLAG_SKILL) == 0 { continue }
+        }
+        let love = std.bytes.load_u64_le(bytes, meta)
+        rows.push(PackRow { idx: i, score, love })
+    }
+    if sq.sort == "love" {
+        rows.sort_by(pack_cmp_love)
+    } else if sq.sort == "new" {
+        let spans_off = pack.doc_spans_off
+        rows.sort_by(|a: PackRow, b: PackRow| {
+            let c = cmp_bytes(pack_doc_slice(bytes, spans_off, b.idx, 1), pack_doc_slice(bytes, spans_off, a.idx, 1))
+            if c != .Equal { return c }
+            pack_cmp_best_query(a, b)
+        })
+    } else if has_query {
+        rows.sort_by(pack_cmp_best_query)
+    }
+    let all_order = Vec.with_capacity<u64>(rows.len())
+    let selected = Vec.with_capacity<u64>(rows.len())
+    if live_query {
+        for r in rows {
+            all_order.push(r.idx)
+            let meta = pack.docs_off + r.idx * PACK_DOC_STRIDE
+            let cat = bytes[meta + 8]
+            let flags = bytes[meta + 9]
+            if want_cat != 255u8 && cat != want_cat { continue }
+            if sq.mostly_blood && (flags & DOC_FLAG_MOSTLY) == 0 { continue }
+            if sq.has_skill && (flags & DOC_FLAG_SKILL) == 0 { continue }
+            selected.push(r.idx)
+        }
+    } else {
+        for r in rows {
+            all_order.push(r.idx)
+            selected.push(r.idx)
+        }
+    }
+    (all_order, selected, stems)
+}
+
+priv fn pack_buckets_and_tallies(bytes: [u8], docs_off: u64, order: Vec<u64>) -> (Vec<Vec<u64>>, Vec<[u64; 4]>) {
+    let buckets: Vec<Vec<u64>> = [[], [], [], [], [], []]
+    let tallies: Vec<[u64; 4]> = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]
+    for idx in order {
+        let meta = docs_off + idx * PACK_DOC_STRIDE
+        let ci = bytes[meta + 8].to_u64()
+        let flags = bytes[meta + 9]
+        let mostly = (flags & DOC_FLAG_MOSTLY) != 0
+        let skill = (flags & DOC_FLAG_SKILL) != 0
+        buckets[ci].push(idx)
+        let ti = ci + 1
+        tallies[0][0] += 1
+        tallies[ti][0] += 1
+        if skill {
+            tallies[0][1] += 1
+            tallies[ti][1] += 1
+        }
+        if mostly {
+            tallies[0][2] += 1
+            tallies[ti][2] += 1
+        }
+        if mostly && skill {
+            tallies[0][3] += 1
+            tallies[ti][3] += 1
+        }
+    }
+    (buckets, tallies)
+}
+
+priv fn push_html_escape_bytes(mut out: std.bytes.Bytes, bytes: [u8]) {
+    let n = bytes.len()
+    let first = n
+    for i in 0..n {
+        let b = bytes[i]
+        if b < 64 && ((HTML_ESC_MASK >> b) & 1) != 0 {
+            first = i
+            break
+        }
+    }
+    if first == n {
+        out.push_bytes(bytes)
+        return
+    }
+    if first > 0 { out.push_bytes(bytes[0..first]) }
+    let start = first
+    for i in first..n {
+        let b = bytes[i]
+        if b >= 64 || ((HTML_ESC_MASK >> b) & 1) == 0 { continue }
+        let esc = match b {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            _ => "&#39;",
+        }
+        if i > start { out.push_bytes(bytes[start..i]) }
+        out.push_str(esc)
+        start = i + 1
+    }
+    if start < n { out.push_bytes(bytes[start..n]) }
+}
+
+priv fn stems_match_bytes(stems: Vec<str>, bytes: [u8]) -> bool {
+    for s in stems {
+        let sb: [u8] = s
+        if std.bytes.eq(sb, bytes) { return true }
+    }
+    false
+}
+
+/// Zero-allocation byte-slice equivalent of `push_site_mark_text`.
+priv fn push_mark_bytes(mut out: std.bytes.Bytes, bytes: [u8], stems: Vec<str>, mut keybuf: std.bytes.Bytes) {
+    if stems.is_empty() {
+        push_html_escape_bytes(mut out, bytes)
+        return
+    }
+    let n = bytes.len()
+    let i = 0u64
+    while i < n {
+        if site_word_byte(bytes[i]) {
+            let start = i
+            while i < n && site_word_byte(bytes[i]) { i += 1 }
+            keybuf.clear()
+            for j in start..i {
+                let b = bytes[j]
+                keybuf.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+            }
+            let kw = keybuf.view_of()
+            let kw_len = kw.len()
+            let stem_len = kw_len
+            for ending in ["ing", "ies", "ers", "er", "es", "s", "e", "y"] {
+                let eb: [u8] = ending
+                let el = eb.len()
+                if kw_len >= el + 4 && std.bytes.ends_with(kw, eb) {
+                    stem_len = kw_len - el
+                    break
+                }
+            }
+            if stems_match_bytes(stems, kw[0..stem_len]) {
+                out.push_str("<mark>")
+                push_html_escape_bytes(mut out, bytes[start..i])
+                out.push_str("</mark>")
+            } else {
+                push_html_escape_bytes(mut out, bytes[start..i])
+            }
+        } else {
+            let start = i
+            while i < n && !site_word_byte(bytes[i]) { i += 1 }
+            push_html_escape_bytes(mut out, bytes[start..i])
+        }
+    }
+}
+
+/// Renders the complete HTML page directly from a validated binary `SitePack`, byte-identical to `render_site_html_with`.
+pub fn render_pack_html(pack: SitePack, sq: SiteQuery) -> str {
+    let bytes = pack.data.view_of()
+    let live_query = sq.live && !std.text.trim(sq.query).is_empty()
+    let (all_matches, selected, terms) = pack_select(pack, sq)
+    let order = if live_query && sq.max_results > 0 && selected.len() > sq.max_results { selected.slice(0, sq.max_results) } else { selected.clone() }
+    let (buckets, shown_tallies) = pack_buckets_and_tallies(bytes, pack.docs_off, order)
+    let (_, tallies) = pack_buckets_and_tallies(bytes, pack.docs_off, all_matches)
+    let view = site_effective_view(sq)
+    let active = site_filter_active(sq)
+    let no_match = if live_query { all_matches.is_empty() } else { sq.live && active && selected.is_empty() }
+    let skip_empty = active || !terms.is_empty()
+
+    let out = std.bytes.Bytes.with_capacity(if order.is_empty() { 80_000u64 } else { 384_000u64 })
+    let keybuf = std.bytes.Bytes.with_capacity(64u64)
+
+    out.push_bytes(pack_chrome_slice(bytes, pack.chrome_off, 0))
+    for ci in 0..6u64 {
+        let slot = if buckets[ci].is_empty() { 7 + ci } else { 1 + ci }
+        out.push_bytes(pack_chrome_slice(bytes, pack.chrome_off, slot))
+    }
+    out.push_str("</nav>\n</header>\n<main>\n")
+    out.push_bytes(pack_chrome_slice(bytes, pack.chrome_off, if sq.live { 25 } else { 26 }))
+
+    out.push_str("<section id=\"library\">\n<h2>The library</h2>\n<div class=\"case\">\n")
+    push_finder(mut out, tallies, shown_tallies, sq, view, no_match, site_any_active(sq))
+    out.push_str("<ul class=\"shelves\" aria-label=\"Books\">\n")
+    for ci in 0..6u64 {
+        let items = buckets[ci]
+        if items.is_empty() { continue }
+        out.push_bytes(pack_chrome_slice(bytes, pack.chrome_off, 13 + ci))
+        for idx in items {
+            out.push_bytes(pack_doc_slice(bytes, pack.doc_spans_off, idx, 2))
+        }
+    }
+    out.push_str("<li class=\"prop skull\" aria-hidden=\"true\"></li>\n<li class=\"prop candles\" aria-hidden=\"true\"></li>\n</ul>\n")
+
+    out.push_str("<div id=\"index\">\n")
+    for ci in 0..6u64 {
+        let items = buckets[ci]
+        if skip_empty && items.is_empty() { continue }
+        out.push_bytes(pack_chrome_slice(bytes, pack.chrome_off, 19 + ci))
+        push_chapter_tallies(mut out, tallies[ci + 1], shown_tallies[ci + 1])
+        out.push_str("</p></div>\n")
+        if items.is_empty() {
+            out.push_str("<p>Nothing here yet.</p>\n</section>\n")
+            continue
+        }
+        out.push_str("<ul class=\"tiles\">\n")
+        for idx in items {
+            let flags = bytes[pack.docs_off + idx * PACK_DOC_STRIDE + 9]
+            out.push_bytes(pack_doc_slice(bytes, pack.doc_spans_off, idx, 3))
+            push_mark_bytes(mut out, pack_doc_slice(bytes, pack.doc_spans_off, idx, 0), terms, mut keybuf)
+            out.push_bytes(pack_doc_slice(bytes, pack.doc_spans_off, idx, 4))
+            if (flags & DOC_FLAG_SUMMARY) != 0 {
+                out.push_str("<p>")
+                push_mark_bytes(mut out, pack_doc_slice(bytes, pack.doc_spans_off, idx, 5), terms, mut keybuf)
+                out.push_str("</p>")
+            }
+            out.push_bytes(pack_doc_slice(bytes, pack.doc_spans_off, idx, 6))
+        }
+        out.push_str("</ul>\n</section>\n")
+    }
+    out.push_str("</div>\n</div>\n</section>\n")
+    out.push_bytes(pack_chrome_slice(bytes, pack.chrome_off, 27))
+    out.push_str("</main>\n")
+    out.push_bytes(pack_chrome_slice(bytes, pack.chrome_off, 28))
+    out.push_str("</body>\n</html>\n")
+    out.into_str_lossy()
+}
+
+// ============================================================================
+// Binary API/MCP state pack (`NKA1`) — fast zero-JSON decode of `GrimoireState`
+// ============================================================================
+
+const API_PACK_MAGIC: u32 = 0x3141_4B4Eu32 // "NKA1" little-endian
+const API_PACK_VERSION: u32 = 1u32
+const API_PACK_MAX_ITEMS: u64 = 1_000_000u64
+
+priv fn write_lp_str(mut out: std.bytes.Bytes, s: str) {
+    let b: [u8] = s
+    out.push_u32_le(b.len().to_u32())
+    out.push_bytes(b)
+}
+
+priv fn write_str_vec(mut out: std.bytes.Bytes, xs: Vec<str>) {
+    out.push_u32_le(xs.len().to_u32())
+    for s in xs { write_lp_str(mut out, s) }
+}
+
+priv fn purity_to_u8(p: PurityTier) -> u8 {
+    match p {
+        .PureBlood => 0,
+        .BloodFirst => 1,
+        .Hybrid => 2,
+        .BloodTouched => 3,
+        .Unmeasured => 4,
+    }
+}
+
+priv fn u8_to_purity(b: u8) -> Option<PurityTier> {
+    match b {
+        0 => .Some(.PureBlood),
+        1 => .Some(.BloodFirst),
+        2 => .Some(.Hybrid),
+        3 => .Some(.BloodTouched),
+        4 => .Some(.Unmeasured),
+        _ => .None,
+    }
+}
+
+priv fn u8_to_category(b: u8) -> Option<Category> {
+    match b {
+        0 => .Some(.Daemons),
+        1 => .Some(.Spells),
+        2 => .Some(.Charms),
+        3 => .Some(.Gates),
+        4 => .Some(.Relics),
+        5 => .Some(.Tomes),
+        _ => .None,
+    }
+}
+
+priv fn lore_to_u8(r: LoreRank) -> u8 {
+    match r {
+        .OuterGod => 0,
+        .GreatOldOne => 1,
+        .ElderThing => 2,
+        .Servitor => 3,
+        .Awakening => 4,
+        .Whisper => 5,
+    }
+}
+
+priv fn u8_to_lore(b: u8) -> Option<LoreRank> {
+    match b {
+        0 => .Some(.OuterGod),
+        1 => .Some(.GreatOldOne),
+        2 => .Some(.ElderThing),
+        3 => .Some(.Servitor),
+        4 => .Some(.Awakening),
+        5 => .Some(.Whisper),
+        _ => .None,
+    }
+}
+
+/// Encodes `state` into a compact binary `NKA1` pack for fast API and MCP boot without JSON parsing.
+pub fn encode_api_pack(state: GrimoireState) -> Vec<u8> {
+    let n = state.projects.len()
+    let out = std.bytes.Bytes.with_capacity(16_384 + n * 512)
+    out.push_u32_le(API_PACK_MAGIC)
+    out.push_u32_le(API_PACK_VERSION)
+    out.push_u64_le(state.last_sync_epoch.to_u64())
+    write_lp_str(mut out, state.last_sync_at)
+
+    out.push_u32_le(state.shipped.len().to_u32())
+    for sp in state.shipped {
+        write_lp_str(mut out, sp.name)
+        write_lp_str(mut out, sp.about)
+        out.push_byte(if sp.early { 1u8 } else { 0u8 })
+    }
+
+    match state.latest_share {
+        .Some(sh) => {
+            out.push_byte(1u8)
+            out.push_u64_le(sh.captured_epoch.to_u64())
+            write_lp_str(mut out, sh.captured_at)
+            out.push_u64_le(sh.blood_topic_repos)
+            out.push_u64_le(sh.blood_package_manifests)
+            out.push_u64_le(sh.blood_source_files)
+            out.push_u32_le(sh.regular_languages.len().to_u32())
+            for e in sh.regular_languages {
+                write_lp_str(mut out, e.language)
+                out.push_u64_le(e.repo_count)
+                out.push_u64_le(e.code_file_count)
+            }
+            out.push_u64_le(sh.total_regular_repos)
+            out.push_u64_le(std.f64.to_bits(sh.blood_repo_share_ppm))
+            out.push_u64_le(std.f64.to_bits(sh.blood_vs_rust_pct))
+            out.push_u64_le(sh.catalog_projects)
+            out.push_u64_le(sh.catalog_blood_bytes)
+            out.push_u64_le(sh.catalog_regular_bytes)
+            out.push_u64_le(std.f64.to_bits(sh.catalog_blood_pct))
+            out.push_u64_le(sh.pure_blood_count)
+            out.push_u64_le(sh.blood_first_count)
+            out.push_u64_le(sh.hybrid_count)
+            out.push_u64_le(sh.blood_touched_count)
+            out.push_byte(if sh.census_partial { 1u8 } else { 0u8 })
+            write_lp_str(mut out, sh.census_note)
+        }
+        .None => out.push_byte(0u8),
+    }
+
+    out.push_u32_le(n.to_u32())
+    for p in state.projects {
+        write_lp_str(mut out, p.full_name)
+        write_lp_str(mut out, p.owner)
+        write_lp_str(mut out, p.name)
+        write_lp_str(mut out, p.html_url)
+        write_lp_str(mut out, p.homepage)
+        write_lp_str(mut out, p.description)
+        write_lp_str(mut out, p.license)
+        write_lp_str(mut out, p.default_branch)
+        write_lp_str(mut out, p.latest_release)
+        write_lp_str(mut out, p.created_at)
+        write_lp_str(mut out, p.pushed_at)
+        write_lp_str(mut out, p.package_name)
+        write_lp_str(mut out, p.package_ref)
+        write_lp_str(mut out, p.package_path)
+        write_lp_str(mut out, p.skills_commit)
+        write_lp_str(mut out, p.category_reason)
+        write_lp_str(mut out, p.visuals.preview_url)
+        write_lp_str(mut out, p.visuals.preview_alt)
+
+        write_str_vec(mut out, p.topics)
+        write_str_vec(mut out, p.sources)
+        write_str_vec(mut out, p.former_names)
+        write_str_vec(mut out, p.visuals.look)
+        write_str_vec(mut out, p.visuals.motion)
+
+        out.push_u32_le(p.agent_skills.len().to_u32())
+        for sk in p.agent_skills {
+            write_lp_str(mut out, sk.name)
+            write_lp_str(mut out, sk.path)
+        }
+        out.push_u32_le(p.languages.len().to_u32())
+        for lb in p.languages {
+            write_lp_str(mut out, lb.language)
+            out.push_u64_le(lb.bytes)
+        }
+        // Only public reaction total (never private Discord author/excerpt text).
+        out.push_u64_le(p.reactions())
+
+        out.push_u64_le(p.stars)
+        out.push_u64_le(p.forks)
+        out.push_u64_le(p.watchers)
+        out.push_u64_le(p.open_issues)
+        out.push_u64_le(p.release_count)
+        out.push_u64_le(p.first_seen_epoch.to_u64())
+        out.push_u64_le(p.last_synced_epoch.to_u64())
+        out.push_u64_le(p.last_failed_epoch.to_u64())
+        out.push_u64_le(p.times_missing)
+        out.push_u64_le(p.prev_stars)
+        out.push_u64_le(p.prev_forks)
+        out.push_u64_le(p.stars_delta.to_u64())
+        out.push_u64_le(p.forks_delta.to_u64())
+        out.push_u64_le(p.blood_files)
+        out.push_u64_le(p.blood_bytes)
+        out.push_u64_le(p.vendored_blood_files)
+        out.push_u64_le(p.skipped_cache_files)
+        out.push_u64_le(p.regular_bytes)
+        out.push_u64_le(std.f64.to_bits(p.blood_ratio))
+        out.push_u64_le(std.f64.to_bits(p.score))
+        out.push_u64_le(p.visuals.image_count)
+        out.push_u64_le(p.visuals.animation_count)
+
+        out.push_byte(category_index(p.category).to_u8())
+        out.push_byte(purity_to_u8(p.purity))
+        out.push_byte(lore_to_u8(p.lore_rank))
+        let flags = 0u8
+        if p.archived { flags = flags | 1u8 }
+        if p.has_package_blood { flags = flags | 2u8 }
+        if p.package_runs { flags = flags | 4u8 }
+        if p.has_workspace_blood { flags = flags | 8u8 }
+        if p.tree_truncated { flags = flags | 16u8 }
+        if p.visuals.preview_moves { flags = flags | 32u8 }
+        out.push_byte(flags)
+    }
+    out.into_vec()
+}
+
+priv fn read_u8_at(bytes: [u8], mut at: u64) -> Option<u8> {
+    if at >= bytes.len() { return .None }
+    let v = bytes[at]
+    at += 1
+    .Some(v)
+}
+
+priv fn read_u32_at(bytes: [u8], mut at: u64) -> Option<u32> {
+    if at > bytes.len() || bytes.len() - at < 4 { return .None }
+    let v = std.bytes.load_u32_le(bytes, at)
+    at += 4
+    .Some(v)
+}
+
+priv fn read_u64_at(bytes: [u8], mut at: u64) -> Option<u64> {
+    if at > bytes.len() || bytes.len() - at < 8 { return .None }
+    let v = std.bytes.load_u64_le(bytes, at)
+    at += 8
+    .Some(v)
+}
+
+priv fn read_str_at(bytes: [u8], mut at: u64) -> Option<str> {
+    let .Some(len32) = read_u32_at(bytes, mut at) else { return .None }
+    let len = len32.to_u64()
+    if len > bytes.len() - at { return .None }
+    let slice = bytes[at..at + len]
+    at += len
+    let .Ok(s) = (try std.bytes.to_str(slice)) else { return .None }
+    .Some(s)
+}
+
+priv fn read_str_vec_at(bytes: [u8], mut at: u64) -> Option<Vec<str>> {
+    let .Some(count32) = read_u32_at(bytes, mut at) else { return .None }
+    let count = count32.to_u64()
+    if count > API_PACK_MAX_ITEMS { return .None }
+    let out = Vec.with_capacity<str>(count)
+    for _ in 0..count {
+        let .Some(s) = read_str_at(bytes, mut at) else { return .None }
+        out.push(s)
+    }
+    .Some(out)
+}
+
+/// Decodes a binary `NKA1` pack back into `GrimoireState`, returning `None` on invalid or truncated input.
+pub fn decode_api_pack(bytes: [u8]) -> Option<GrimoireState> {
+    let at = 0u64
+    let .Some(magic) = read_u32_at(bytes, mut at) else { return .None }
+    if magic != API_PACK_MAGIC { return .None }
+    let .Some(ver) = read_u32_at(bytes, mut at) else { return .None }
+    if ver != API_PACK_VERSION { return .None }
+    let .Some(sync_epoch_u) = read_u64_at(bytes, mut at) else { return .None }
+    let .Some(sync_at) = read_str_at(bytes, mut at) else { return .None }
+
+    let .Some(n_shipped32) = read_u32_at(bytes, mut at) else { return .None }
+    let n_shipped = n_shipped32.to_u64()
+    if n_shipped > API_PACK_MAX_ITEMS { return .None }
+    let shipped = Vec.with_capacity<ShippedPackage>(n_shipped)
+    for _ in 0..n_shipped {
+        let .Some(name) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(about) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(early_b) = read_u8_at(bytes, mut at) else { return .None }
+        shipped.push(ShippedPackage { name, about, early: early_b != 0 })
+    }
+
+    let .Some(has_share) = read_u8_at(bytes, mut at) else { return .None }
+    let latest_share: Option<BloodShareSnapshot> = if has_share == 1 {
+        let .Some(cap_ep) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(cap_at) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(btr) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(bpm) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(bsf) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(n_langs32) = read_u32_at(bytes, mut at) else { return .None }
+        let n_langs = n_langs32.to_u64()
+        if n_langs > API_PACK_MAX_ITEMS { return .None }
+        let regular_languages = Vec.with_capacity<LanguageCensusEntry>(n_langs)
+        for _ in 0..n_langs {
+            let .Some(lang) = read_str_at(bytes, mut at) else { return .None }
+            let .Some(rc) = read_u64_at(bytes, mut at) else { return .None }
+            let .Some(cfc) = read_u64_at(bytes, mut at) else { return .None }
+            regular_languages.push(LanguageCensusEntry { language: lang, repo_count: rc, code_file_count: cfc })
+        }
+        let .Some(trr) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(ppm_b) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(rust_b) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(cp) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(cbb) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(crb) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(cbp_b) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(pbc) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(bfc) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(hc) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(btc) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(part_b) = read_u8_at(bytes, mut at) else { return .None }
+        let .Some(note) = read_str_at(bytes, mut at) else { return .None }
+        .Some(BloodShareSnapshot {
+            captured_epoch: cap_ep.to_i64(),
+            captured_at: cap_at,
+            blood_topic_repos: btr,
+            blood_package_manifests: bpm,
+            blood_source_files: bsf,
+            regular_languages,
+            total_regular_repos: trr,
+            blood_repo_share_ppm: std.f64.from_bits(ppm_b),
+            blood_vs_rust_pct: std.f64.from_bits(rust_b),
+            catalog_projects: cp,
+            catalog_blood_bytes: cbb,
+            catalog_regular_bytes: crb,
+            catalog_blood_pct: std.f64.from_bits(cbp_b),
+            pure_blood_count: pbc,
+            blood_first_count: bfc,
+            hybrid_count: hc,
+            blood_touched_count: btc,
+            census_partial: part_b != 0,
+            census_note: note,
+        })
+    } else if has_share == 0 {
+        .None
+    } else {
+        return .None
+    }
+
+    let .Some(n_proj32) = read_u32_at(bytes, mut at) else { return .None }
+    let n_proj = n_proj32.to_u64()
+    if n_proj > PACK_MAX_DOCS { return .None }
+    let projects = Vec.with_capacity<Project>(n_proj)
+    for _ in 0..n_proj {
+        let .Some(full_name) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(owner) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(name) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(html_url) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(homepage) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(description) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(license) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(default_branch) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(latest_release) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(created_at) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(pushed_at) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(package_name) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(package_ref) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(package_path) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(skills_commit) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(category_reason) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(preview_url) = read_str_at(bytes, mut at) else { return .None }
+        let .Some(preview_alt) = read_str_at(bytes, mut at) else { return .None }
+
+        let .Some(topics) = read_str_vec_at(bytes, mut at) else { return .None }
+        let .Some(sources) = read_str_vec_at(bytes, mut at) else { return .None }
+        let .Some(former_names) = read_str_vec_at(bytes, mut at) else { return .None }
+        let .Some(look) = read_str_vec_at(bytes, mut at) else { return .None }
+        let .Some(motion) = read_str_vec_at(bytes, mut at) else { return .None }
+
+        let .Some(n_sk32) = read_u32_at(bytes, mut at) else { return .None }
+        let n_sk = n_sk32.to_u64()
+        if n_sk > API_PACK_MAX_ITEMS { return .None }
+        let agent_skills = Vec.with_capacity<AgentSkill>(n_sk)
+        for _ in 0..n_sk {
+            let .Some(sn) = read_str_at(bytes, mut at) else { return .None }
+            let .Some(sp) = read_str_at(bytes, mut at) else { return .None }
+            agent_skills.push(AgentSkill { name: sn, path: sp })
+        }
+
+        let .Some(n_lb32) = read_u32_at(bytes, mut at) else { return .None }
+        let n_lb = n_lb32.to_u64()
+        if n_lb > API_PACK_MAX_ITEMS { return .None }
+        let languages = Vec.with_capacity<LangBytes>(n_lb)
+        for _ in 0..n_lb {
+            let .Some(ln) = read_str_at(bytes, mut at) else { return .None }
+            let .Some(lb) = read_u64_at(bytes, mut at) else { return .None }
+            languages.push(LangBytes { language: ln, bytes: lb })
+        }
+
+        let .Some(reactions) = read_u64_at(bytes, mut at) else { return .None }
+        let discord_mentions: Vec<DiscordMention> = if reactions > 0 {
+            [DiscordMention { message_id: "", channel_id: "", author: "", timestamp: "", excerpt: "", url: "", reactions }]
+        } else {
+            []
+        }
+
+        let .Some(stars) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(forks) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(watchers) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(open_issues) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(release_count) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(first_seen_u) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(last_synced_u) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(last_failed_u) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(times_missing) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(prev_stars) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(prev_forks) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(stars_delta_u) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(forks_delta_u) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(blood_files) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(blood_bytes) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(vendored_blood_files) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(skipped_cache_files) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(regular_bytes) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(blood_ratio_b) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(score_b) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(image_count) = read_u64_at(bytes, mut at) else { return .None }
+        let .Some(animation_count) = read_u64_at(bytes, mut at) else { return .None }
+
+        let .Some(cat_b) = read_u8_at(bytes, mut at) else { return .None }
+        let .Some(pur_b) = read_u8_at(bytes, mut at) else { return .None }
+        let .Some(lore_b) = read_u8_at(bytes, mut at) else { return .None }
+        let .Some(flags) = read_u8_at(bytes, mut at) else { return .None }
+        let .Some(category) = u8_to_category(cat_b) else { return .None }
+        let .Some(purity) = u8_to_purity(pur_b) else { return .None }
+        let .Some(lore_rank) = u8_to_lore(lore_b) else { return .None }
+
+        projects.push(Project {
+            full_name,
+            owner,
+            name,
+            html_url,
+            homepage,
+            description,
+            license,
+            default_branch,
+            topics,
+            sources,
+            stars,
+            forks,
+            watchers,
+            open_issues,
+            release_count,
+            latest_release,
+            archived: (flags & 1u8) != 0,
+            created_at,
+            pushed_at,
+            first_seen_epoch: first_seen_u.to_i64(),
+            last_synced_epoch: last_synced_u.to_i64(),
+            last_failed_epoch: last_failed_u.to_i64(),
+            times_missing,
+            former_names,
+            prev_stars,
+            prev_forks,
+            stars_delta: stars_delta_u.to_i64(),
+            forks_delta: forks_delta_u.to_i64(),
+            blood_files,
+            blood_bytes,
+            vendored_blood_files,
+            skipped_cache_files,
+            has_package_blood: (flags & 2u8) != 0,
+            package_name,
+            package_ref,
+            package_path,
+            package_runs: (flags & 4u8) != 0,
+            has_workspace_blood: (flags & 8u8) != 0,
+            tree_truncated: (flags & 16u8) != 0,
+            agent_skills,
+            skills_commit,
+            regular_bytes,
+            languages,
+            blood_ratio: std.f64.from_bits(blood_ratio_b),
+            purity,
+            category,
+            category_reason,
+            score: std.f64.from_bits(score_b),
+            lore_rank,
+            discord_mentions,
+            visuals: Visuals {
+                preview_url,
+                preview_alt,
+                preview_moves: (flags & 32u8) != 0,
+                image_count,
+                animation_count,
+                look,
+                motion,
+            },
+        })
+    }
+    if at != bytes.len() { return .None }
+    .Some(GrimoireState {
+        last_sync_epoch: sync_epoch_u.to_i64(),
+        last_sync_at: sync_at,
+        projects,
+        latest_share,
+        shipped,
+    })
+}

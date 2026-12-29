@@ -23,6 +23,10 @@ pub struct SiteQuery {
     pub mostly_blood: bool = false,
     pub has_skill: bool = false,
     pub live: bool = false,
+    /// 0 renders every match; a positive value keeps only the first that many, after sorting.
+    pub max_results: u64 = 0,
+    /// Action URL for the live search GET form; defaults to `/#library`.
+    pub form_action: str = "/#library",
 }
 
 /// Escapes text for HTML content and quoted attributes in a single pass.
@@ -338,8 +342,8 @@ fn push_door(mut out: std.bytes.Bytes, class: str, target: str, title: str, coun
     out.push_str("</span></a>")
 }
 
-/// `shown` holds the chapters as the library renders them, which a live search can leave without some.
-fn push_hero(mut out: std.bytes.Bytes, state: GrimoireState, buckets: Vec<Vec<u64>>, shown: Vec<Vec<u64>>) {
+/// Everything in the hero before the chapter doors, which depend on which chapters are shown.
+priv fn push_hero_intro(mut out: std.bytes.Bytes, state: GrimoireState) {
     out.push_str("<header class=\"hero\" id=\"top\">\n<div class=\"vault\">\n<p class=\"doors\"><a class=\"button small\" href=\"api/\">Connect your agent</a></p>\n<div class=\"hero-text\">\n<h1>Necronomicon</h1>\n<p class=\"lead\">A living index of projects written in <a href=\"https://blood-lang.org\">Blood</a>.</p>\n<p class=\"synced\">")
     push_plural(mut out, state.projects.len(), "project", "projects")
     out.push_str(" · Updated <time datetime=\"")
@@ -347,31 +351,39 @@ fn push_hero(mut out: std.bytes.Bytes, state: GrimoireState, buckets: Vec<Vec<u6
     out.push_str("\">")
     push_short_time(mut out, state.last_sync_at)
     out.push_str("</time></p>\n</div>\n</div>\n<nav class=\"chapters\" aria-label=\"Chapters\">\n")
+}
+
+/// One chapter's doorway block in the hero, with the doors that work when the chapter is shown or empty.
+priv fn push_door_chunk(mut out: std.bytes.Bytes, c: Category, count: u64, nonempty: bool) {
+    let slug = c.slug()
+    let title = c.title()
+    // CSS hangs the chapter's drawing from `core/swarm.blood` in the window, half its insects in each flock.
+    out.push_str("<div class=\"door\" data-chapter=\"")
+    out.push_str(slug)
+    out.push_str("\"><span class=\"nest\" aria-hidden=\"true\"><span class=\"flock\"></span><span class=\"flock\"></span></span>")
+    // Each view keeps the chapter somewhere else, and a link to a hidden place goes nowhere. CSS shows the one that works.
+    if nonempty {
+        out.push_str("<a class=\"to-shelf\" href=\"#shelf-")
+        out.push_str(slug)
+        out.push_str("\"><b>")
+        push_html_escape(mut out, title)
+        out.push_str("</b> <span>")
+        push_plural(mut out, count, "project", "projects")
+        out.push_str("</span></a>")
+        push_door(mut out, "to-chapter", slug, title, count)
+        push_door(mut out, "to-library", "library", title, count)
+    } else {
+        push_door(mut out, "to-empty", "library", title, count)
+    }
+    out.push_str("</div>\n")
+}
+
+/// `shown` holds the chapters as the library renders them, which a live search can leave without some.
+fn push_hero(mut out: std.bytes.Bytes, state: GrimoireState, buckets: Vec<Vec<u64>>, shown: Vec<Vec<u64>>) {
+    push_hero_intro(mut out, state)
     let cats = Category.all()
     for ci in 0..cats.len() {
-        let c = cats[ci]
-        let slug = c.slug()
-        let title = c.title()
-        let count = buckets[ci].len()
-        // CSS hangs the chapter's drawing from `core/swarm.blood` in the window, half its insects in each flock.
-        out.push_str("<div class=\"door\" data-chapter=\"")
-        out.push_str(slug)
-        out.push_str("\"><span class=\"nest\" aria-hidden=\"true\"><span class=\"flock\"></span><span class=\"flock\"></span></span>")
-        // Each view keeps the chapter somewhere else, and a link to a hidden place goes nowhere. CSS shows the one that works.
-        if !shown[ci].is_empty() {
-            out.push_str("<a class=\"to-shelf\" href=\"#shelf-")
-            out.push_str(slug)
-            out.push_str("\"><b>")
-            push_html_escape(mut out, title)
-            out.push_str("</b> <span>")
-            push_plural(mut out, count, "project", "projects")
-            out.push_str("</span></a>")
-            push_door(mut out, "to-chapter", slug, title, count)
-            push_door(mut out, "to-library", "library", title, count)
-        } else {
-            push_door(mut out, "to-empty", "library", title, count)
-        }
-        out.push_str("</div>\n")
+        push_door_chunk(mut out, cats[ci], buckets[ci].len(), !shown[ci].is_empty())
     }
     out.push_str("</nav>\n</header>\n")
 }
@@ -643,16 +655,77 @@ fn site_any_active(sq: SiteQuery) -> bool {
     site_filter_active(sq) || sq.scope == "name" || sq.scope == "about" || sq.sort == "love" || sq.sort == "new" || sq.view == "chapters" || sq.view == "list"
 }
 
+priv fn push_cut_state(mut out: std.bytes.Bytes, ti: u64, i: u64, answered_ti: u64, answered_i: u64, shown: u64, matched: u64) {
+    if ti == answered_ti && i == answered_i {
+        out.push_str("Showing the first ")
+        push_u64_commas(mut out, shown)
+        out.push_str(" of ")
+        push_u64_commas(mut out, matched)
+        out.push_str(". Add a word to narrow it down.")
+        return
+    }
+    if shown > 0 {
+        out.push_str("Showing ")
+        push_u64_commas(mut out, shown)
+        out.push_str(" of ")
+        push_u64_commas(mut out, matched)
+        out.push_str(". Press Search to see more.")
+        return
+    }
+    if matched == 1 {
+        out.push_str("This 1 match is not shown yet. Press Search to see it.")
+        return
+    }
+    out.push_str("None of these ")
+    push_u64_commas(mut out, matched)
+    out.push_str(" are shown yet. Press Search to see them.")
+}
+
+priv fn push_cut_notices(mut out: std.bytes.Bytes, cats: Vec<Category>, tallies: Vec<[u64; 4]>, shown_tallies: Vec<[u64; 4]>, sq: SiteQuery, chapter: str) {
+    if !sq.live || std.text.trim(sq.query).is_empty() { return }
+    let answered_ti = 0u64
+    for ci in 0..cats.len() {
+        if cats[ci].slug() == chapter { answered_ti = ci + 1 }
+    }
+    let answered_i: u64 = if sq.mostly_blood { 2u64 } else { 0u64 }
+    if sq.has_skill { answered_i += 1 }
+    let opened = false
+    for ti in 0..tallies.len() {
+        let slug = if ti == 0 { "all" } else { cats[ti - 1].slug() }
+        for i in 0..4 {
+            let matched = tallies[ti][i]
+            let shown = shown_tallies[ti][i]
+            if shown < matched {
+                if !opened {
+                    out.push_str("<span class=\"quiet\" role=\"status\">")
+                    opened = true
+                }
+                out.push_str("<span class=\"pick ")
+                out.push_str(slug)
+                out.push_byte(' ')
+                out.push_str(tally_class(i))
+                out.push_str("\">")
+                push_cut_state(mut out, ti, i, answered_ti, answered_i, shown, matched)
+                out.push_str("</span>")
+            }
+        }
+    }
+    if opened { out.push_str("</span>\n") }
+}
+
 /// The search beam, carved into the cabinet. Static pages show the pure-CSS controls and send search to the agent page;
 /// a live server renders a GET form that submits to Blood's own search.
-priv fn push_finder(mut out: std.bytes.Bytes, tallies: Vec<[u64; 4]>, sq: SiteQuery, view: str, no_match: bool, active: bool) {
+priv fn push_finder(mut out: std.bytes.Bytes, tallies: Vec<[u64; 4]>, shown_tallies: Vec<[u64; 4]>, sq: SiteQuery, view: str, no_match: bool, active: bool) {
     let scope = if sq.scope == "name" || sq.scope == "about" { sq.scope.clone() } else { "all" }
     let sort = if sq.sort == "love" || sq.sort == "new" { sq.sort.clone() } else { "best" }
     let chapter = site_chapter_slug(sq.chapter)
     let cats = Category.all()
     out.push_str("<div class=\"finder\" role=\"search\">\n")
     if sq.live {
-        out.push_str("<form class=\"beam\" method=\"get\" action=\"/#library\">\n<div class=\"beam-row\">\n<div class=\"slot\"><label class=\"unseen\" for=\"q\">Search by name or description</label><input id=\"q\" name=\"q\" type=\"search\" value=\"")
+        let action = if sq.form_action.is_empty() { "/#library" } else { sq.form_action.clone() }
+        out.push_str("<form class=\"beam\" method=\"get\" action=\"")
+        push_html_escape(mut out, action)
+        out.push_str("\">\n<div class=\"beam-row\">\n<div class=\"slot\"><label class=\"unseen\" for=\"q\">Search by name or description</label><input id=\"q\" name=\"q\" type=\"search\" value=\"")
         push_html_escape(mut out, sq.query)
         out.push_str("\" placeholder=\"Search the library\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" enterkeyhint=\"search\"><button type=\"submit\" class=\"button small\">Search</button>")
         if active { out.push_str("<a class=\"clear\" href=\"/#library\">Clear</a>") }
@@ -670,6 +743,7 @@ priv fn push_finder(mut out: std.bytes.Bytes, tallies: Vec<[u64; 4]>, sq: SiteQu
         if sq.has_skill { out.push_str(" checked") }
         out.push_str("><span>Agent skill</span></label>")
         push_found(mut out, cats, tallies)
+        push_cut_notices(mut out, cats, tallies, shown_tallies, sq, chapter)
         out.push_str("</div>\n<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
         push_view(mut out, "library", "Library", view)
         push_view(mut out, "chapters", "Chapters", view)
@@ -715,10 +789,7 @@ priv fn push_finder(mut out: std.bytes.Bytes, tallies: Vec<[u64; 4]>, sq: SiteQu
     out.push_str("</div>\n")
 }
 
-/// One cabinet with three views of every project: spines on shelves, a page of cards for each chapter, and
-/// a flat ledger built from the same chapter cards by CSS.
-priv fn push_library(mut out: std.bytes.Bytes, state: GrimoireState, buckets: Vec<Vec<u64>>, sq: SiteQuery, view: str, no_match: bool, active: bool, terms: Vec<str>, skip_empty: bool) {
-    out.push_str("<section id=\"library\">\n<h2>The library</h2>\n<div class=\"case\">\n")
+priv fn compute_tallies(state: GrimoireState, buckets: Vec<Vec<u64>>) -> Vec<[u64; 4]> {
     let tallies: Vec<[u64; 4]> = [[0, 0, 0, 0]]
     let all_t: [u64; 4] = [0, 0, 0, 0]
     for items in buckets {
@@ -730,52 +801,214 @@ priv fn push_library(mut out: std.bytes.Bytes, state: GrimoireState, buckets: Ve
         tallies.push(t)
     }
     tallies[0] = all_t
-    push_finder(mut out, tallies, sq, view, no_match, active)
+    tallies
+}
+
+priv fn push_placard(mut out: std.bytes.Bytes, c: Category) {
+    let slug = c.slug()
+    out.push_str("<li class=\"placard ")
+    out.push_str(slug)
+    out.push_str("\" id=\"shelf-")
+    out.push_str(slug)
+    out.push_str("\" data-chapter=\"")
+    out.push_str(slug)
+    out.push_str("\"><span class=\"jar\">")
+    push_specimen_svg(mut out, c.lore_name())
+    out.push_str("<b>")
+    push_html_escape(mut out, c.title())
+    out.push_str("</b></span></li>\n")
+}
+
+priv fn push_chapter_head(mut out: std.bytes.Bytes, c: Category) {
+    let slug = c.slug()
+    let lore = c.lore_name()
+    out.push_str("<section class=\"chapter ")
+    out.push_str(slug)
+    out.push_str("\" id=\"")
+    out.push_str(slug)
+    out.push_str("\">\n<div class=\"chapter-head\">")
+    push_specimen_svg(mut out, lore)
+    out.push_str("<div><h2>")
+    push_html_escape(mut out, c.title())
+    out.push_str("</h2>\n<p class=\"lore-name\">")
+    push_html_escape(mut out, lore)
+    out.push_str("</p></div><p class=\"tally\">")
+}
+
+priv fn push_spine(mut out: std.bytes.Bytes, p: Project) {
+    let cloth = (p.name.len() + p.owner.len() * 3) % 4
+    let mostly = if site_mostly(p) { "1" } else { "0" }
+    let skill = if site_has_skill(p) { "1" } else { "0" }
+    out.push_str("<li class=\"book ")
+    out.push_str(p.category.slug())
+    out.push_str(" size")
+    out.push_str(book_size(p.love()))
+    out.push_str(" cloth")
+    out.push_byte('0' + cloth.to_u8())
+    if p.name.len() > SPINE_NAME { out.push_str(" long") }
+    out.push_str("\" data-mostly=\"")
+    out.push_str(mostly)
+    out.push_str("\" data-skill=\"")
+    out.push_str(skill)
+    out.push_str("\"><a href=\"")
+    push_project_link(mut out, p)
+    out.push_str("\" tabindex=\"-1\" title=\"")
+    push_book_title(mut out, p)
+    out.push_str("\"><span>")
+    push_html_escape(mut out, p.name)
+    out.push_str("</span></a></li>\n")
+}
+
+priv fn build_spine(p: Project) -> str {
+    let out = std.bytes.Bytes.with_capacity(256)
+    push_spine(mut out, p)
+    out.into_str_lossy()
+}
+
+/// The static parts of one card, with only the marked name and summary left to the query.
+priv struct TileParts {
+    head: str,
+    after_name: str,
+    summary: str,
+    has_summary: bool,
+    tail: str,
+}
+
+priv fn push_tile_tail(mut out: std.bytes.Bytes, p: Project, skills: Vec<(str, str)>) {
+    let has_fact = p.stars > 0 || p.purity != .Unmeasured || p.vendored_blood_files > 0
+    if has_fact {
+        out.push_str("<p class=\"love\">")
+        let sep = false
+        if p.stars > 0 {
+            push_plural(mut out, p.stars, "star", "stars")
+            sep = true
+        }
+        if p.purity != .Unmeasured {
+            if sep { out.push_str(", ") }
+            push_fixed(mut out, p.blood_ratio * 100.0, 0)
+            out.push_str("% Blood")
+            sep = true
+        }
+        if p.vendored_blood_files > 0 {
+            if sep { out.push_str(", ") }
+            out.push_u64(p.vendored_blood_files)
+            out.push_str(" vendored")
+        }
+        out.push_str("</p>")
+    }
+    if !skills.is_empty() {
+        let (skill_name, skill_url) = skills[0].clone()
+        out.push_str("<p class=\"skill-note\"><a class=\"skill-link\" href=\"")
+        push_html_escape(mut out, skill_url)
+        out.push_str("\" title=\"")
+        push_html_escape(mut out, skill_name)
+        out.push_str(": unreviewed third-party agent skill — read before using\">Agent skill (unreviewed)</a></p>")
+    }
+    out.push_str("</li>\n")
+}
+
+priv fn build_tile_parts(p: Project) -> TileParts {
+    let mostly = if site_mostly(p) { "1" } else { "0" }
+    let has_skills = !p.agent_skills.is_empty()
+    let skills: Vec<(str, str)> = if has_skills { listed_skills(p) } else { [] }
+    let has_skill = if skills.is_empty() { "0" } else { "1" }
+    let head = std.bytes.Bytes.with_capacity(896)
+    head.push_str("<li class=\"tile ")
+    head.push_str(p.category.slug())
+    head.push_str("\" data-mostly=\"")
+    head.push_str(mostly)
+    head.push_str("\" data-skill=\"")
+    head.push_str(has_skill)
+    head.push_str("\"><a href=\"")
+    push_project_link(mut head, p)
+    head.push_str("\">")
+    push_picture(mut head, p)
+    head.push_str("<b>")
+    let after = std.bytes.Bytes.with_capacity(64)
+    after.push_str("</b></a><span class=\"quiet\">")
+    push_html_escape(mut after, p.owner)
+    after.push_str("</span>")
+    let tail = std.bytes.Bytes.with_capacity(128)
+    push_tile_tail(mut tail, p, skills)
+    let has_summary = !p.description.is_empty()
+    let summary = if has_summary { clean_summary(p.description, TILE_SUMMARY) } else { "" }
+    TileParts {
+        head: head.into_str_lossy(),
+        after_name: after.into_str_lossy(),
+        summary,
+        has_summary,
+        tail: tail.into_str_lossy(),
+    }
+}
+
+priv fn push_tile_cached(mut out: std.bytes.Bytes, state: GrimoireState, mut cache: RenderCache, idx: u64, terms: Vec<str>) {
+    if cache.tiles.get_view(idx) is .Some(parts) && parts.head.is_empty() {
+        cache.tiles[idx] = build_tile_parts(state.projects[idx])
+    }
+    let p = state.projects[idx]
+    if cache.tiles.get_view(idx) is .Some(parts) {
+        out.push_str(parts.head)
+        push_site_mark_text(mut out, p.name, terms)
+        out.push_str(parts.after_name)
+        if parts.has_summary {
+            out.push_str("<p>")
+            push_site_mark_text(mut out, parts.summary, terms)
+            out.push_str("</p>")
+        }
+        out.push_str(parts.tail)
+    }
+}
+
+priv fn push_chapter_tallies(mut out: std.bytes.Bytes, matched: [u64; 4], shown: [u64; 4]) {
+    for i in 0..4 {
+        let n = matched[i]
+        let s = shown[i]
+        out.push_str("<span class=\"")
+        out.push_str(tally_class(i))
+        out.push_str("\">")
+        if s < n {
+            push_u64_commas(mut out, s)
+            out.push_str(" of ")
+        }
+        push_plural(mut out, n, "project", "projects")
+        out.push_str("</span>")
+    }
+}
+
+/// One cabinet with three views of every project: spines on shelves, a page of cards for each chapter, and
+/// a flat ledger built from the same chapter cards by CSS.
+priv fn push_library(mut out: std.bytes.Bytes, state: GrimoireState, buckets: Vec<Vec<u64>>, tallies: Vec<[u64; 4]>, shown_tallies: Vec<[u64; 4]>, sq: SiteQuery, view: str, no_match: bool, active: bool, terms: Vec<str>, skip_empty: bool) {
+    out.push_str("<section id=\"library\">\n<h2>The library</h2>\n<div class=\"case\">\n")
+    push_finder(mut out, tallies, shown_tallies, sq, view, no_match, active)
     out.push_str("<ul class=\"shelves\" aria-label=\"Books\">\n")
     let cats = Category.all()
     for ci in 0..cats.len() {
-        let c = cats[ci]
-        let slug = c.slug()
         let items = buckets[ci]
         if items.is_empty() { continue }
-        out.push_str("<li class=\"placard ")
-        out.push_str(slug)
-        out.push_str("\" id=\"shelf-")
-        out.push_str(slug)
-        out.push_str("\" data-chapter=\"")
-        out.push_str(slug)
-        out.push_str("\"><span class=\"jar\">")
-        push_specimen_svg(mut out, c.lore_name())
-        out.push_str("<b>")
-        push_html_escape(mut out, c.title())
-        out.push_str("</b></span></li>\n")
+        push_placard(mut out, cats[ci])
+        for idx in items { push_spine(mut out, state.projects[idx]) }
+    }
+    out.push_str("<li class=\"prop skull\" aria-hidden=\"true\"></li>\n<li class=\"prop candles\" aria-hidden=\"true\"></li>\n</ul>\n")
+    push_chapters(mut out, state, buckets, tallies, shown_tallies, terms, skip_empty)
+    out.push_str("</div>\n</section>\n")
+}
+
+priv fn push_library_cached(mut out: std.bytes.Bytes, state: GrimoireState, mut cache: RenderCache, buckets: Vec<Vec<u64>>, tallies: Vec<[u64; 4]>, shown_tallies: Vec<[u64; 4]>, sq: SiteQuery, view: str, no_match: bool, active: bool, terms: Vec<str>, skip_empty: bool) {
+    out.push_str("<section id=\"library\">\n<h2>The library</h2>\n<div class=\"case\">\n")
+    push_finder(mut out, tallies, shown_tallies, sq, view, no_match, active)
+    out.push_str("<ul class=\"shelves\" aria-label=\"Books\">\n")
+    let cats = Category.all()
+    for ci in 0..cats.len() {
+        let items = buckets[ci]
+        if items.is_empty() { continue }
+        out.push_str(cache.placards[ci])
         for idx in items {
-            let p = state.projects[idx]
-            let cloth = (p.name.len() + p.owner.len() * 3) % 4
-            let mostly = if site_mostly(p) { "1" } else { "0" }
-            let skill = if site_has_skill(p) { "1" } else { "0" }
-            out.push_str("<li class=\"book ")
-            out.push_str(slug)
-            out.push_str(" size")
-            out.push_str(book_size(p.love()))
-            out.push_str(" cloth")
-            out.push_byte('0' + cloth.to_u8())
-            if p.name.len() > SPINE_NAME { out.push_str(" long") }
-            out.push_str("\" data-mostly=\"")
-            out.push_str(mostly)
-            out.push_str("\" data-skill=\"")
-            out.push_str(skill)
-            out.push_str("\"><a href=\"")
-            push_project_link(mut out, p)
-            out.push_str("\" tabindex=\"-1\" title=\"")
-            push_book_title(mut out, p)
-            out.push_str("\"><span>")
-            push_html_escape(mut out, p.name)
-            out.push_str("</span></a></li>\n")
+            if cache.spines[idx].is_empty() { cache.spines[idx] = build_spine(state.projects[idx]) }
+            out.push_str(cache.spines[idx])
         }
     }
     out.push_str("<li class=\"prop skull\" aria-hidden=\"true\"></li>\n<li class=\"prop candles\" aria-hidden=\"true\"></li>\n</ul>\n")
-    push_chapters(mut out, state, buckets, tallies, terms, skip_empty)
+    push_chapters_cached(mut out, state, mut cache, buckets, tallies, shown_tallies, terms, skip_empty)
     out.push_str("</div>\n</section>\n")
 }
 
@@ -813,59 +1046,17 @@ fn push_tile(mut out: std.bytes.Bytes, p: Project, terms: Vec<str>) {
         }
         out.push_str("</p>")
     }
-    let has_fact = p.stars > 0 || p.purity != .Unmeasured || p.vendored_blood_files > 0
-    if has_fact {
-        out.push_str("<p class=\"love\">")
-        let sep = false
-        if p.stars > 0 {
-            push_plural(mut out, p.stars, "star", "stars")
-            sep = true
-        }
-        if p.purity != .Unmeasured {
-            if sep { out.push_str(", ") }
-            push_fixed(mut out, p.blood_ratio * 100.0, 0)
-            out.push_str("% Blood")
-            sep = true
-        }
-        if p.vendored_blood_files > 0 {
-            if sep { out.push_str(", ") }
-            out.push_u64(p.vendored_blood_files)
-            out.push_str(" vendored")
-        }
-        out.push_str("</p>")
-    }
-    if !skills.is_empty() {
-        let (skill_name, skill_url) = skills[0].clone()
-        out.push_str("<p class=\"skill-note\"><a class=\"skill-link\" href=\"")
-        push_html_escape(mut out, skill_url)
-        out.push_str("\" title=\"")
-        push_html_escape(mut out, skill_name)
-        out.push_str(": unreviewed third-party agent skill — read before using\">Agent skill (unreviewed)</a></p>")
-    }
-    out.push_str("</li>\n")
+    push_tile_tail(mut out, p, skills)
 }
 
-fn push_chapters(mut out: std.bytes.Bytes, state: GrimoireState, buckets: Vec<Vec<u64>>, tallies: Vec<[u64; 4]>, terms: Vec<str>, skip_empty: bool) {
+fn push_chapters(mut out: std.bytes.Bytes, state: GrimoireState, buckets: Vec<Vec<u64>>, tallies: Vec<[u64; 4]>, shown_tallies: Vec<[u64; 4]>, terms: Vec<str>, skip_empty: bool) {
     out.push_str("<div id=\"index\">\n")
     let cats = Category.all()
     for ci in 0..cats.len() {
-        let c = cats[ci]
-        let slug = c.slug()
-        let lore = c.lore_name()
         let items = buckets[ci]
         if skip_empty && items.is_empty() { continue }
-        out.push_str("<section class=\"chapter ")
-        out.push_str(slug)
-        out.push_str("\" id=\"")
-        out.push_str(slug)
-        out.push_str("\">\n<div class=\"chapter-head\">")
-        push_specimen_svg(mut out, lore)
-        out.push_str("<div><h2>")
-        push_html_escape(mut out, c.title())
-        out.push_str("</h2>\n<p class=\"lore-name\">")
-        push_html_escape(mut out, lore)
-        out.push_str("</p></div><p class=\"tally\">")
-        push_tallies(mut out, tallies[ci + 1], true)
+        push_chapter_head(mut out, cats[ci])
+        push_chapter_tallies(mut out, tallies[ci + 1], shown_tallies[ci + 1])
         out.push_str("</p></div>\n")
         if items.is_empty() {
             out.push_str("<p>Nothing here yet.</p>\n</section>\n")
@@ -873,6 +1064,26 @@ fn push_chapters(mut out: std.bytes.Bytes, state: GrimoireState, buckets: Vec<Ve
         }
         out.push_str("<ul class=\"tiles\">\n")
         for idx in items { push_tile(mut out, state.projects[idx], terms) }
+        out.push_str("</ul>\n</section>\n")
+    }
+    out.push_str("</div>\n")
+}
+
+priv fn push_chapters_cached(mut out: std.bytes.Bytes, state: GrimoireState, mut cache: RenderCache, buckets: Vec<Vec<u64>>, tallies: Vec<[u64; 4]>, shown_tallies: Vec<[u64; 4]>, terms: Vec<str>, skip_empty: bool) {
+    out.push_str("<div id=\"index\">\n")
+    let cats = Category.all()
+    for ci in 0..cats.len() {
+        let items = buckets[ci]
+        if skip_empty && items.is_empty() { continue }
+        out.push_str(cache.chapter_heads[ci])
+        push_chapter_tallies(mut out, tallies[ci + 1], shown_tallies[ci + 1])
+        out.push_str("</p></div>\n")
+        if items.is_empty() {
+            out.push_str("<p>Nothing here yet.</p>\n</section>\n")
+            continue
+        }
+        out.push_str("<ul class=\"tiles\">\n")
+        for idx in items { push_tile_cached(mut out, state, mut cache, idx, terms) }
         out.push_str("</ul>\n</section>\n")
     }
     out.push_str("</div>\n")
@@ -1047,52 +1258,205 @@ fn push_site_mark_text(mut out: std.bytes.Bytes, text: str, stems: Vec<str>) {
     }
 }
 
-fn site_add_tokens(mut bag: Map<str, f64>, text: str, weight: f64) -> f64 {
+priv fn site_push_lower(mut keybuf: str, text: str, start: u64, end: u64) {
+    let bytes: [u8] = text
+    let run = start
+    let i = start
+    while i < end {
+        let b = bytes[i]
+        if b >= 'A' && b <= 'Z' {
+            if i > run { std.text.push(mut keybuf, text[run..i]) }
+            std.text.push_ascii(mut keybuf, b + 32)
+            run = i + 1
+        }
+        i += 1
+    }
+    if end > run { std.text.push(mut keybuf, text[run..end]) }
+}
+
+priv fn site_stem_view_len(w: str) -> u64 {
+    let n = w.len()
+    for ending in ["ing", "ies", "ers", "er", "es", "s", "e", "y"] {
+        let el = ending.len()
+        if n >= el + 4 && std.text.ends_with(w, ending) { return n - el }
+    }
+    n
+}
+
+priv struct IndexBuilder {
+    term_ids: Map<str, u64>,
+    df: Vec<u64>,
+    last_doc: Vec<u64>,
+    doc_slot: Vec<u64>,
+    raw_ids: Vec<u64>,
+    raw_docs: Vec<u64>,
+    raw_tfs: Vec<f64>,
+    keybuf: str,
+}
+
+priv fn site_add_text(mut b: IndexBuilder, doc_idx: u64, text: str, weight: f64) -> f64 {
+    let bytes: [u8] = text
+    let n = bytes.len()
     let count = 0u64
-    for w in site_words(text) {
-        let s = site_stem(w)
-        let prev = bag.get_cloned(s) ?? 0.0
-        bag.insert(s.clone(), prev + weight)
+    let mark = doc_idx + 1
+    let i = 0u64
+    while i < n {
+        if !site_word_byte(bytes[i]) {
+            i += 1
+            continue
+        }
+        let start = i
+        while i < n && site_word_byte(bytes[i]) { i += 1 }
+        std.text.clear(mut b.keybuf)
+        site_push_lower(mut b.keybuf, text, start, i)
+        let slen = b.keybuf.len()
+        let stem_len = site_stem_view_len(b.keybuf[0..slen])
+        let stem = b.keybuf[0..stem_len]
+        let id = match b.term_ids.index_of_str_opt(stem) {
+            .Some(x) => x,
+            .None => {
+                let next = b.df.len()
+                b.term_ids.insert_str_view(stem, next)
+                b.df.push(0)
+                b.last_doc.push(0)
+                b.doc_slot.push(0)
+                next
+            },
+        }
+        if b.last_doc[id] == mark {
+            let slot = b.doc_slot[id]
+            b.raw_tfs[slot] = b.raw_tfs[slot] + weight
+        } else {
+            b.last_doc[id] = mark
+            b.df[id] = b.df[id] + 1
+            let slot = b.raw_tfs.len()
+            b.doc_slot[id] = slot
+            b.raw_ids.push(id)
+            b.raw_docs.push(doc_idx)
+            b.raw_tfs.push(weight)
+        }
         count += 1
     }
     count.to_f64()
 }
 
-fn site_bag(p: Project, scope: str) -> (Map<str, f64>, f64) {
-    let bag: Map<str, f64> = Map.new()
+priv fn site_add_bag(mut b: IndexBuilder, doc_idx: u64, p: Project, scope: str) -> f64 {
     let len = 0.0
     if scope == "name" {
-        len += site_add_tokens(mut bag, p.name, 4.0)
-        len += site_add_tokens(mut bag, p.owner, 2.0)
+        len += site_add_text(mut b, doc_idx, p.name, 4.0)
+        len += site_add_text(mut b, doc_idx, p.owner, 2.0)
     } else if scope == "about" {
-        len += site_add_tokens(mut bag, p.description, 2.0)
+        len += site_add_text(mut b, doc_idx, p.description, 2.0)
     } else {
-        len += site_add_tokens(mut bag, p.name, 4.0)
-        len += site_add_tokens(mut bag, p.owner, 1.0)
-        len += site_add_tokens(mut bag, p.description, 2.0)
-        len += site_add_tokens(mut bag, std.text.join(p.topics, " "), 1.5)
-        let skills_text = ""
-        for s in p.agent_skills { skills_text.push(" ${s.name}") }
-        len += site_add_tokens(mut bag, skills_text, 1.0)
-        len += site_add_tokens(mut bag, "${p.category.slug()} ${p.category.title()}", 0.5)
+        len += site_add_text(mut b, doc_idx, p.name, 4.0)
+        len += site_add_text(mut b, doc_idx, p.owner, 1.0)
+        len += site_add_text(mut b, doc_idx, p.description, 2.0)
+        for topic in p.topics {
+            len += site_add_text(mut b, doc_idx, topic, 1.5)
+        }
+        for s in p.agent_skills {
+            len += site_add_text(mut b, doc_idx, s.name, 1.0)
+        }
+        len += site_add_text(mut b, doc_idx, p.category.slug(), 0.5)
+        len += site_add_text(mut b, doc_idx, p.category.title(), 0.5)
     }
-    (bag, len)
+    len
 }
 
-fn site_bm25_score(bag: Map<str, f64>, len: f64, df: Map<str, u64>, n_docs: f64, avg: f64, stems: Vec<str>) -> f64 {
-    let k1: f64 = 1.2
-    let b: f64 = 0.75
-    let total = 0.0
-    for i in 0..stems.len() {
-        let w = stems[i].clone()
-        let tf = bag.get_cloned(w.clone()) ?? 0.0
-        if tf <= 0.0 { continue }
-        let d = (df.get_cloned(w) ?? 0).to_f64()
-        let idf = std.f64.log1p((n_docs - d + 0.5) / (d + 0.5))
-        let denom = tf + k1 * (1.0 - b + b * len / avg)
-        if denom > 0.0 { total += idf * (tf * (k1 + 1.0) / denom) }
+/// Every project's words for one scope, stored as a flat CSR inverted postings index.
+pub struct SiteIndex {
+    term_ids: Map<str, u64>,
+    starts: Vec<u64>,
+    docs: Vec<u64>,
+    tfs: Vec<f64>,
+    norms: Vec<f64>,
+    n_docs: f64,
+}
+
+priv fn empty_site_index() -> SiteIndex {
+    SiteIndex { term_ids: Map.new(), starts: [0], docs: [], tfs: [], norms: [], n_docs: 0.0 }
+}
+
+/// Builds a flat CSR inverted postings index for one search scope (`"all"`, `"name"`, or `"about"`).
+pub fn build_site_index(state: GrimoireState, scope: str) -> SiteIndex {
+    let n = state.projects.len()
+    let b = IndexBuilder {
+        term_ids: Map.new(),
+        df: Vec.with_capacity<u64>(8192),
+        last_doc: Vec.with_capacity<u64>(8192),
+        doc_slot: Vec.with_capacity<u64>(8192),
+        raw_ids: Vec.with_capacity<u64>(n * 32),
+        raw_docs: Vec.with_capacity<u64>(n * 32),
+        raw_tfs: Vec.with_capacity<f64>(n * 32),
+        keybuf: std.text.with_capacity(64u64),
     }
-    total
+    let lens = Vec.with_capacity<f64>(n)
+    let total_len = 0.0
+    let live_docs = 0u64
+    for i in 0..n {
+        let p = state.projects[i]
+        if p.is_gone() {
+            lens.push(0.0)
+            continue
+        }
+        let len = site_add_bag(mut b, i, p, scope)
+        total_len += len
+        live_docs += 1
+        lens.push(len)
+    }
+    let n_terms = b.df.len()
+    let starts = Vec.with_capacity<u64>(n_terms + 1)
+    let total = 0u64
+    for c in b.df {
+        starts.push(total)
+        total += c
+    }
+    starts.push(total)
+    let docs = Vec.with_capacity<u64>(total)
+    let tfs = Vec.with_capacity<f64>(total)
+    for _ in 0..total {
+        docs.push(0)
+        tfs.push(0.0)
+    }
+    let cursor = Vec.with_capacity<u64>(n_terms)
+    for _ in 0..n_terms { cursor.push(0) }
+    for j in 0..b.raw_ids.len() {
+        let id = b.raw_ids[j]
+        let at = starts[id] + cursor[id]
+        docs[at] = b.raw_docs[j]
+        tfs[at] = b.raw_tfs[j]
+        cursor[id] += 1
+    }
+    let n_docs = live_docs.to_f64()
+    let avg = if live_docs == 0 || total_len <= 0.0 { 1.0 } else { total_len / n_docs }
+    let k1: f64 = 1.2
+    let bm_b: f64 = 0.75
+    let norms = Vec.with_capacity<f64>(n)
+    for len in lens { norms.push(k1 * (1.0 - bm_b + bm_b * len / avg)) }
+    SiteIndex { term_ids: b.term_ids, starts, docs, tfs, norms, n_docs }
+}
+
+/// BM25 term weights for one query, accumulated in query-stem order over inverted postings so
+/// non-matching documents cost nothing while keeping floating-point accumulation order bit-identical.
+priv fn site_query_scores(index: SiteIndex, n: u64, stems: Vec<str>) -> Vec<f64> {
+    let k1: f64 = 1.2
+    let scores = Vec.with_capacity<f64>(n)
+    for _ in 0..n { scores.push(0.0) }
+    for si in 0..stems.len() {
+        let w = stems[si]
+        let .Some(id) = index.term_ids.index_of_str_opt(w) else { continue }
+        let start = index.starts[id]
+        let end = index.starts[id + 1]
+        let d = (end - start).to_f64()
+        let idf = std.f64.log1p((index.n_docs - d + 0.5) / (d + 0.5))
+        for k in start..end {
+            let doc = index.docs[k]
+            let tf = index.tfs[k]
+            let denom = tf + index.norms[doc]
+            if denom > 0.0 { scores[doc] += idf * (tf * (k1 + 1.0) / denom) }
+        }
+    }
+    scores
 }
 
 struct SiteRow {
@@ -1126,44 +1490,17 @@ fn site_cmp_new(a: SiteRow, b: SiteRow) -> Ordering {
     site_cmp_best_query(a, b)
 }
 
-/// Filters, ranks and sorts the projects for a query, returning indices into `state.projects` and the
-/// query stems used to mark matches.
-fn site_select(state: GrimoireState, sq: SiteQuery) -> (Vec<u64>, Vec<str>) {
+/// Filters, ranks and sorts the projects for a query, returning all query matches, the request's
+/// selected matches in ranked order, and the query stems used to mark matches.
+priv fn site_select(state: GrimoireState, index: SiteIndex, sq: SiteQuery) -> (Vec<u64>, Vec<u64>, Vec<str>) {
     let stems = site_query_stems(sq.query)
     let has_query = !std.text.trim(sq.query).is_empty()
-    let scope = if sq.scope == "name" || sq.scope == "about" { sq.scope.clone() } else { "all" }
+    let live_query = sq.live && has_query
     let n = state.projects.len()
-    let scores: Vec<f64> = []
-    if has_query && !stems.is_empty() && n > 0 {
-        for _ in 0..n { scores.push(0.0) }
-        let bags: Vec<Map<str, f64>> = []
-        let lens: Vec<f64> = []
-        let df: Map<str, u64> = Map.new()
-        let total_len = 0.0
-        let live_docs = 0u64
-        for i in 0..n {
-            let p = state.projects[i]
-            if p.is_gone() {
-                bags.push(Map.new())
-                lens.push(0.0)
-                continue
-            }
-            let (bag, len) = site_bag(p, scope)
-            for (w, _) in bag.entries() {
-                df.insert(w.clone(), (df.get_cloned(w) ?? 0) + 1)
-            }
-            total_len += len
-            live_docs += 1
-            bags.push(bag)
-            lens.push(len)
-        }
-        let n_docs = live_docs.to_f64()
-        let avg = if live_docs == 0 { 1.0 } else { total_len / n_docs }
-        let avg_safe = if avg <= 0.0 { 1.0 } else { avg }
-        for i in 0..n {
-            if state.projects[i].is_gone() { continue }
-            scores[i] = site_bm25_score(bags[i], lens[i], df, n_docs, avg_safe, stems)
-        }
+    let scores: Vec<f64> = if has_query && !stems.is_empty() && n > 0 {
+        site_query_scores(index, n, stems)
+    } else {
+        []
     }
     let want_chapter: Option<Category> = if sq.chapter == "all" { .None } else { Category.parse(sq.chapter) }
     let need_pushed = sq.sort == "new"
@@ -1171,11 +1508,13 @@ fn site_select(state: GrimoireState, sq: SiteQuery) -> (Vec<u64>, Vec<str>) {
     for i in 0..n {
         let p = state.projects[i]
         if p.is_gone() { continue }
-        if want_chapter is .Some(c) && p.category != c { continue }
-        if sq.mostly_blood && !site_mostly(p) { continue }
-        if sq.has_skill && !site_has_skill(p) { continue }
         let score = if scores.is_empty() { 0.0 } else { scores[i] }
         if has_query && score <= 0.0 { continue }
+        if !live_query {
+            if want_chapter is .Some(c) && p.category != c { continue }
+            if sq.mostly_blood && !site_mostly(p) { continue }
+            if sq.has_skill && !site_has_skill(p) { continue }
+        }
         rows.push(SiteRow { idx: i, score, love: p.love(), pushed: if need_pushed { p.pushed_at.clone() } else { "" } })
     }
     if sq.sort == "love" {
@@ -1185,9 +1524,138 @@ fn site_select(state: GrimoireState, sq: SiteQuery) -> (Vec<u64>, Vec<str>) {
     } else if has_query {
         rows.sort_by(site_cmp_best_query)
     }
-    let order: Vec<u64> = []
-    for r in rows { order.push(r.idx) }
-    (order, stems)
+    let all_order: Vec<u64> = []
+    let selected: Vec<u64> = []
+    if live_query {
+        for r in rows {
+            all_order.push(r.idx)
+            let p = state.projects[r.idx]
+            if want_chapter is .Some(c) && p.category != c { continue }
+            if sq.mostly_blood && !site_mostly(p) { continue }
+            if sq.has_skill && !site_has_skill(p) { continue }
+            selected.push(r.idx)
+        }
+    } else {
+        for r in rows {
+            all_order.push(r.idx)
+            selected.push(r.idx)
+        }
+    }
+    (all_order, selected, stems)
+}
+
+/// Immutable HTML fragments derived from the loaded index, filled once on startup or first render.
+pub struct RenderCache {
+    ready: bool,
+    page_open: str,
+    door_full: Vec<str>,
+    door_empty: Vec<str>,
+    beloved_search: str,
+    beloved_search_ready: bool,
+    beloved_browse: str,
+    beloved_browse_ready: bool,
+    share: str,
+    footer: str,
+    placards: Vec<str>,
+    chapter_heads: Vec<str>,
+    spines: Vec<str>,
+    tiles: Vec<TileParts>,
+}
+
+pub fn RenderCache.new() -> RenderCache {
+    RenderCache {
+        ready: false,
+        page_open: "",
+        door_full: [],
+        door_empty: [],
+        beloved_search: "",
+        beloved_search_ready: false,
+        beloved_browse: "",
+        beloved_browse_ready: false,
+        share: "",
+        footer: "",
+        placards: [],
+        chapter_heads: [],
+        spines: [],
+        tiles: [],
+    }
+}
+
+/// Builds a pre-warmed `RenderCache` so the first request pays zero template, spine or SVG setup.
+pub fn RenderCache.build(state: GrimoireState, live: bool) -> RenderCache {
+    let cache = RenderCache.new()
+    cache.warm(state, live)
+    cache
+}
+
+/// Fills all state-derived static fragments and the requested `beloved` section eagerly.
+pub fn RenderCache.warm(mut cache: RenderCache, state: GrimoireState, live: bool) {
+    ensure_cache(state, mut cache)
+    if live {
+        if !cache.beloved_search_ready {
+            let b = std.bytes.Bytes.with_capacity(32_768)
+            push_beloved(mut b, state, true)
+            cache.beloved_search = b.into_str_lossy()
+            cache.beloved_search_ready = true
+        }
+    } else if !cache.beloved_browse_ready {
+        let b = std.bytes.Bytes.with_capacity(32_768)
+        push_beloved(mut b, state, false)
+        cache.beloved_browse = b.into_str_lossy()
+        cache.beloved_browse_ready = true
+    }
+}
+
+/// Builds the state-derived static parts once, on startup or first render.
+priv fn ensure_cache(state: GrimoireState, mut cache: RenderCache) {
+    if cache.ready { return }
+    cache.ready = true
+    let cats = Category.all()
+    let full_buckets = bucket_by_category(state.projects)
+    let head = std.bytes.Bytes.with_capacity(2_048)
+    push_head(mut head)
+    head.push_str("<body>\n<a class=\"skip\" href=\"#beloved\">Skip to the projects</a>\n")
+    push_hero_intro(mut head, state)
+    cache.page_open = head.into_str_lossy()
+    let door_full: Vec<str> = []
+    let door_empty: Vec<str> = []
+    let placards: Vec<str> = []
+    let chapter_heads: Vec<str> = []
+    for ci in 0..cats.len() {
+        let c = cats[ci]
+        let count = full_buckets[ci].len()
+        let df = std.bytes.Bytes.with_capacity(512)
+        push_door_chunk(mut df, c, count, true)
+        door_full.push(df.into_str_lossy())
+        let de = std.bytes.Bytes.with_capacity(256)
+        push_door_chunk(mut de, c, count, false)
+        door_empty.push(de.into_str_lossy())
+        let pl = std.bytes.Bytes.with_capacity(768)
+        push_placard(mut pl, c)
+        placards.push(pl.into_str_lossy())
+        let ch = std.bytes.Bytes.with_capacity(768)
+        push_chapter_head(mut ch, c)
+        chapter_heads.push(ch.into_str_lossy())
+    }
+    cache.door_full = door_full
+    cache.door_empty = door_empty
+    cache.placards = placards
+    cache.chapter_heads = chapter_heads
+    let share = std.bytes.Bytes.with_capacity(4_096)
+    push_share(mut share, state)
+    cache.share = share.into_str_lossy()
+    let footer = std.bytes.Bytes.with_capacity(2_048)
+    push_footer(mut footer)
+    cache.footer = footer.into_str_lossy()
+    let n = state.projects.len()
+    let spines = Vec.with_capacity<str>(n)
+    let tiles = Vec.with_capacity<TileParts>(n)
+    for p in state.projects {
+        spines.push(build_spine(p))
+        tiles.push(build_tile_parts(p))
+    }
+    cache.spines = spines
+    cache.tiles = tiles
 }
 
 /// Renders the complete `index.html` for the public website.
@@ -1197,32 +1665,90 @@ pub fn render_site_html(state: GrimoireState) -> str {
 
 /// Renders the complete `index.html` for a query, filters and view chosen by the caller.
 pub fn render_site_html_with(state: GrimoireState, sq: SiteQuery) -> str {
-    let full_buckets = bucket_by_category(state.projects)
     let active = site_filter_active(sq)
     let fast_default = !active && sq.sort != "love" && sq.sort != "new"
-    let view = site_effective_view(sq)
-    let out = std.bytes.Bytes.with_capacity(16_384 + state.projects.len() * 1_600)
-    push_head(mut out)
-    out.push_str("<body>\n<a class=\"skip\" href=\"#beloved\">Skip to the projects</a>\n")
     if fast_default {
+        let full_buckets = bucket_by_category(state.projects)
+        let tallies = compute_tallies(state, full_buckets)
+        let view = site_effective_view(sq)
+        let out = std.bytes.Bytes.with_capacity(16_384 + state.projects.len() * 1_600)
+        push_head(mut out)
+        out.push_str("<body>\n<a class=\"skip\" href=\"#beloved\">Skip to the projects</a>\n")
         push_hero(mut out, state, full_buckets, full_buckets)
         out.push_str("<main>\n")
         push_beloved(mut out, state, sq.live)
         let empty_terms: Vec<str> = []
-        push_library(mut out, state, full_buckets, sq, view, false, site_any_active(sq), empty_terms, false)
-    } else {
-        let (order, terms) = site_select(state, sq)
-        let buckets = buckets_for(state, order)
-        let no_match = sq.live && active && order.is_empty()
-        let skip_empty = active || !terms.is_empty()
-        push_hero(mut out, state, full_buckets, buckets)
-        out.push_str("<main>\n")
-        push_beloved(mut out, state, sq.live)
-        push_library(mut out, state, buckets, sq, view, no_match, site_any_active(sq), terms, skip_empty)
+        push_library(mut out, state, full_buckets, tallies, tallies, sq, view, false, site_any_active(sq), empty_terms, false)
+        push_share(mut out, state)
+        out.push_str("</main>\n")
+        push_footer(mut out)
+        out.push_str("</body>\n</html>\n")
+        return out.into_str_lossy()
     }
+    let has_query = !std.text.trim(sq.query).is_empty()
+    let scope = if sq.scope == "name" || sq.scope == "about" { sq.scope.clone() } else { "all" }
+    let index = if has_query { build_site_index(state, scope) } else { empty_site_index() }
+    render_site_html_indexed(state, index, sq)
+}
+
+/// Renders the complete `index.html` using a prebuilt `SiteIndex` without allocating a render cache.
+pub fn render_site_html_indexed(state: GrimoireState, index: SiteIndex, sq: SiteQuery) -> str {
+    let full_buckets = bucket_by_category(state.projects)
+    let live_query = sq.live && !std.text.trim(sq.query).is_empty()
+    let (all_matches, selected, terms) = site_select(state, index, sq)
+    let order = if live_query && sq.max_results > 0 && selected.len() > sq.max_results { selected.slice(0, sq.max_results) } else { selected.clone() }
+    let buckets = buckets_for(state, order)
+    let all_buckets = buckets_for(state, all_matches)
+    let tallies = compute_tallies(state, all_buckets)
+    let shown_tallies = compute_tallies(state, buckets)
+    let view = site_effective_view(sq)
+    let active = site_filter_active(sq)
+    let no_match = if live_query { all_matches.is_empty() } else { sq.live && active && selected.is_empty() }
+    let skip_empty = active || !terms.is_empty()
+    let out = std.bytes.Bytes.with_capacity(if order.is_empty() { 80_000u64 } else { 16_384 + order.len() * 1_600 })
+    push_head(mut out)
+    out.push_str("<body>\n<a class=\"skip\" href=\"#beloved\">Skip to the projects</a>\n")
+    push_hero(mut out, state, full_buckets, buckets)
+    out.push_str("<main>\n")
+    push_beloved(mut out, state, sq.live)
+    push_library(mut out, state, buckets, tallies, shown_tallies, sq, view, no_match, site_any_active(sq), terms, skip_empty)
     push_share(mut out, state)
     out.push_str("</main>\n")
     push_footer(mut out)
+    out.push_str("</body>\n</html>\n")
+    out.into_str_lossy()
+}
+
+/// Renders with a persistent render cache, so immutable sections and per-project HTML are built once.
+pub fn render_site_html_cached(state: GrimoireState, index: SiteIndex, sq: SiteQuery, mut cache: RenderCache) -> str {
+    cache.warm(state, sq.live)
+    let live_query = sq.live && !std.text.trim(sq.query).is_empty()
+    let (all_matches, selected, terms) = site_select(state, index, sq)
+    let order = if live_query && sq.max_results > 0 && selected.len() > sq.max_results { selected.slice(0, sq.max_results) } else { selected.clone() }
+    let buckets = buckets_for(state, order)
+    let all_buckets = buckets_for(state, all_matches)
+    let tallies = compute_tallies(state, all_buckets)
+    let shown_tallies = compute_tallies(state, buckets)
+    let view = site_effective_view(sq)
+    let active = site_filter_active(sq)
+    let no_match = if live_query { all_matches.is_empty() } else { sq.live && active && selected.is_empty() }
+    let skip_empty = active || !terms.is_empty()
+    let out = std.bytes.Bytes.with_capacity(if order.is_empty() { 80_000u64 } else { 384_000u64 })
+    out.push_str(cache.page_open)
+    let cats = Category.all()
+    for ci in 0..cats.len() {
+        if buckets[ci].is_empty() { out.push_str(cache.door_empty[ci]) } else { out.push_str(cache.door_full[ci]) }
+    }
+    out.push_str("</nav>\n</header>\n<main>\n")
+    if sq.live {
+        out.push_str(cache.beloved_search)
+    } else {
+        out.push_str(cache.beloved_browse)
+    }
+    push_library_cached(mut out, state, mut cache, buckets, tallies, shown_tallies, sq, view, no_match, site_any_active(sq), terms, skip_empty)
+    out.push_str(cache.share)
+    out.push_str("</main>\n")
+    out.push_str(cache.footer)
     out.push_str("</body>\n</html>\n")
     out.into_str_lossy()
 }
