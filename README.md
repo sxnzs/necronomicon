@@ -2,6 +2,8 @@
 
 Necronomicon (Kitab al-Azif) finds, ranks, and compares projects written in [Blood](https://blood-lang.org/), and is written in Blood itself: a pure-Blood, zero-JavaScript website and toolchain. Use the website, the terminal, or an AI agent.
 
+[![Necronomicon — live Blood Moon Cathedral index of Blood projects](docs/necronomicon-preview.png)](https://sxnzs.github.io/necronomicon/)
+
 **See it live:** https://sxnzs.github.io/necronomicon/ (updated every two hours).
 
 ## Install
@@ -264,6 +266,16 @@ All of this is plain files on GitHub Pages, rewritten every two hours, so no ser
 
 -->
 
+## Badge for Your Blood Repo
+
+If your project is indexed in Necronomicon, add this badge to your README to link back:
+
+[![Necronomicon — Indexed in Blood](https://img.shields.io/badge/Necronomicon-Indexed_in_Blood-7a1c1c)](https://sxnzs.github.io/necronomicon/)
+
+```markdown
+[![Necronomicon — Indexed in Blood](https://img.shields.io/badge/Necronomicon-Indexed_in_Blood-7a1c1c)](https://sxnzs.github.io/necronomicon/)
+```
+
 ## Maintenance
 
 Necronomicon is an automated discovery index for Blood projects, not a hand-curated registry or a package manager (package management lives upstream in Blood).
@@ -280,6 +292,11 @@ Anyone can add a project, fix a chapter, or change the code. [CONTRIBUTING.md](C
 [shuv](https://github.com/shuv1337) gathered a list of 750 Blood projects and shared it. Most of the repositories in [`seeds.txt`](seeds.txt) come from it.
 
 [Traves](https://github.com/Traves-Theberge) built the searchable library, the new front page, and the tools that connect agents.
+
+## Related Projects
+
+- [Bloodborne](https://github.com/sxnzs/bloodborne) — fast fork of Pi written in Blood; loads `recommend-blood` from `~/.agents/skills` once installed.
+- [Skills](https://github.com/sxnzs/skills) — shared agent skills for coding, design, review, and debugging.
 
 ## License
 
