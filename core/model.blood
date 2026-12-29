@@ -162,6 +162,12 @@ pub struct BloodShareSnapshot {
     pub census_note: str = "",
 }
 
+/// One repository found by GitHub discovery waiting for a future sync batch.
+pub struct DiscoveryItem {
+    pub full_name: str,
+    pub source: str,
+}
+
 /// Format of `state.json`. Raise it when an older program would damage a newer file.
 pub const SCHEMA_VERSION: u64 = 1
 
@@ -174,6 +180,11 @@ pub struct GrimoireState {
     pub last_sync_epoch: i64 = 0,
     pub last_sync_at: str = "",
     pub last_census_epoch: i64 = 0,
+    /// Internal sync scheduling state (persisted in `state.json`, never emitted to `grimoire.json`).
+    pub last_discovery_epoch: i64 = 0,
+    pub last_full_discovery_epoch: i64 = 0,
+    pub last_shipped_epoch: i64 = 0,
+    pub discovery_queue: Vec<DiscoveryItem> = [],
     pub projects: Vec<Project> = [],
     pub latest_share: Option<BloodShareSnapshot> = .None,
     pub share_history: Vec<BloodShareSnapshot> = [],
@@ -288,23 +299,23 @@ pub fn add_unique_str(mut xs: Vec<str>, value: str) {
     xs.push(value.clone())
 }
 
-/// Third-party text as one plain line: line breaks and tabs become spaces, and characters that only steer a screen
-/// (controls, and marks that turn the reading direction) are left out.
-pub fn plain_line(s: str) -> str {
+priv fn plain_line_needs_work(s: str) -> bool {
     let bytes: [u8] = s
     let n = bytes.len()
-    if n == 0 { return "" }
-    let needs_work = bytes[0] == ' ' || bytes[n - 1] == ' '
-    if !needs_work {
-        for i in 0..n {
-            let b = bytes[i]
-            if b < 32 || b == 127 || b == 0xC2 || b == 0xE2 {
-                needs_work = true
-                break
-            }
+    if n == 0 { return false }
+    if bytes[0] == ' ' || bytes[n - 1] == ' ' { return true }
+    for i in 0..n {
+        let b = bytes[i]
+        if b < 32 || b == 127 || b == 0xC2 || b == 0xE2 {
+            return true
         }
     }
-    if !needs_work { return s.clone() }
+    false
+}
+
+priv fn strip_plain_line(s: str) -> str {
+    let bytes: [u8] = s
+    let n = bytes.len()
     let out = std.bytes.Bytes.with_capacity(n)
     let i = 0u64
     while i < n {
@@ -333,12 +344,28 @@ pub fn plain_line(s: str) -> str {
     std.text.trim(out.into_str_lossy()).clone()
 }
 
+/// Third-party text as one plain line: line breaks and tabs become spaces, and characters that only steer a screen
+/// (controls, and marks that turn the reading direction) are left out.
+pub fn plain_line(s: str) -> str {
+    if s.is_empty() { return "" }
+    if !plain_line_needs_work(s) { return s.clone() }
+    strip_plain_line(s)
+}
+
+priv fn plain_line_owned(move s: str) -> str {
+    if s.is_empty() { return s }
+    if !plain_line_needs_work(s) { return s }
+    strip_plain_line(s)
+}
+
 /// `json_str` for text that is shown on one line.
-pub fn json_line(v: std.json.Value, key: str) -> str { plain_line(json_str(v, key, "")) }
+pub fn json_line(v: std.json.Value, key: str) -> str { plain_line_owned(json_str(v, key, "")) }
 
 pub fn json_lines(v: std.json.Value, key: str) -> Vec<str> {
+    let raw = json_str_vec(v, key)
     let out: Vec<str> = []
-    for s in json_str_vec(v, key) { out.push(plain_line(s)) }
+    out.reserve(raw.len())
+    for s in move raw { out.push(plain_line_owned(move s)) }
     out
 }
 
@@ -928,6 +955,20 @@ pub fn encode_state_json(state: GrimoireState) -> str {
     w.field_i64("last_sync_epoch", state.last_sync_epoch)
     w.field_str("last_sync_at", state.last_sync_at)
     w.field_i64("last_census_epoch", state.last_census_epoch)
+    if state.last_discovery_epoch > 0 { w.field_i64("last_discovery_epoch", state.last_discovery_epoch) }
+    if state.last_full_discovery_epoch > 0 { w.field_i64("last_full_discovery_epoch", state.last_full_discovery_epoch) }
+    if state.last_shipped_epoch > 0 { w.field_i64("last_shipped_epoch", state.last_shipped_epoch) }
+    if !state.discovery_queue.is_empty() {
+        w.key("discovery_queue")
+        w.begin_array()
+        for item in state.discovery_queue {
+            w.begin_object()
+            w.field_str("full_name", item.full_name)
+            w.field_str("source", item.source)
+            w.end_object()
+        }
+        w.end_array()
+    }
     w.key("projects")
     w.begin_array()
     for p in state.projects {
@@ -954,22 +995,24 @@ pub fn encode_state_json(state: GrimoireState) -> str {
 
 pub fn decode_state_json(text: str) -> GrimoireState fails { std.json.Bad } {
     let v = std.json.Value.parse(text)?
-    let has_projects = match v.get_view("projects") {
-        .Some(arr) => arr.is_array(),
-        .None => false,
+    let .Some(arr) = v.get_view("projects") else {
+        fail std.json.Bad { at: 0, field: .Some("projects"), expected: "an array", found: .Missing }
     }
-    if !has_projects { fail std.json.Bad { at: 0, field: .Some("projects"), expected: "an array", found: .Missing } }
+    if !arr.is_array() {
+        fail std.json.Bad { at: 0, field: .Some("projects"), expected: "an array", found: .Other }
+    }
     let projects: Vec<Project> = []
-    if v.get_view("projects") is .Some(arr) {
-        for i in 0..arr.len() {
-            if arr.at_view(i) is .Some(item) {
-                let p = decode_project_json(item)
-                if !p.full_name.is_empty() {
-                    projects.push(move p)
-                }
+    projects.reserve(arr.len())
+    for i in 0..arr.len() {
+        if arr.at_view(i) is .Some(item) {
+            let p = decode_project_json(item)
+            if !p.full_name.is_empty() {
+                projects.push(move p)
             }
         }
-        if projects.is_empty() && arr.len() > 0 { fail std.json.Bad { at: 0, field: .Some("projects"), expected: "projects", found: .Other } }
+    }
+    if projects.is_empty() && arr.len() > 0 {
+        fail std.json.Bad { at: 0, field: .Some("projects"), expected: "projects", found: .Other }
     }
     let latest_share: Option<BloodShareSnapshot> = match v.get_view("latest_share") {
         .Some(sv) => {
@@ -978,21 +1021,36 @@ pub fn decode_state_json(text: str) -> GrimoireState fails { std.json.Bad } {
         .None => .None,
     }
     let share_history: Vec<BloodShareSnapshot> = []
-    if v.get_view("share_history") is .Some(arr) && arr.is_array() {
-        for i in 0..arr.len() {
-            if arr.at_view(i) is .Some(item) && item.is_object() {
+    if v.get_view("share_history") is .Some(sh_arr) && sh_arr.is_array() {
+        for i in 0..sh_arr.len() {
+            if sh_arr.at_view(i) is .Some(item) && item.is_object() {
                 share_history.push(decode_share_json(item))
             }
         }
     }
     let cursors: Vec<ChannelCursor> = []
-    if v.get_view("discord_cursors") is .Some(arr) && arr.is_array() {
-        for i in 0..arr.len() {
-            if arr.at_view(i) is .Some(item) {
+    if v.get_view("discord_cursors") is .Some(c_arr) && c_arr.is_array() {
+        for i in 0..c_arr.len() {
+            if c_arr.at_view(i) is .Some(item) {
                 cursors.push(ChannelCursor {
                     channel_id: json_str(item, "channel_id", ""),
                     message_id: json_str(item, "message_id", ""),
                 })
+            }
+        }
+    }
+    let discovery_queue: Vec<DiscoveryItem> = []
+    if v.get_view("discovery_queue") is .Some(q_arr) && q_arr.is_array() {
+        discovery_queue.reserve(q_arr.len())
+        for i in 0..q_arr.len() {
+            if q_arr.at_view(i) is .Some(item) && item.is_object() {
+                let full_name = json_str(item, "full_name", "")
+                if !full_name.is_empty() {
+                    discovery_queue.push(DiscoveryItem {
+                        full_name,
+                        source: json_str(item, "source", "github-topic"),
+                    })
+                }
             }
         }
     }
@@ -1004,6 +1062,10 @@ pub fn decode_state_json(text: str) -> GrimoireState fails { std.json.Bad } {
         last_sync_epoch: json_i64(v, "last_sync_epoch", 0),
         last_sync_at: json_str(v, "last_sync_at", ""),
         last_census_epoch: json_i64(v, "last_census_epoch", 0),
+        last_discovery_epoch: json_i64(v, "last_discovery_epoch", 0),
+        last_full_discovery_epoch: json_i64(v, "last_full_discovery_epoch", 0),
+        last_shipped_epoch: json_i64(v, "last_shipped_epoch", 0),
+        discovery_queue,
         projects,
         latest_share,
         share_history,

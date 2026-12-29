@@ -6,6 +6,8 @@ pub struct Discovery {
     /// `(full_name, source_tag)` pairs.
     pub repos: Vec<(str, str)> = [],
     pub notes: Vec<str> = [],
+    /// True when at least one search stopped early due to an error or rate limit.
+    pub partial: bool = false,
 }
 
 /// One search. Words such as "blood" mean other things too, so a result needs a Blood manifest
@@ -14,6 +16,13 @@ struct Hunt {
     query: str,
     source: str,
     trusted: bool,
+}
+
+struct SearchWindow {
+    hunt: Hunt,
+    since: i64,
+    until: i64,
+    slot: u64,
 }
 
 struct Found {
@@ -35,6 +44,7 @@ const SECS_PER_HOUR: i64 = 3600
 const SECS_PER_DAY: i64 = 86_400
 /// 2008-01-01, before GitHub's first repository.
 const GITHUB_BEGAN: i64 = 1_199_145_600
+const DISCOVER_CONCURRENCY: u64 = 3
 
 priv fn hunts() -> Vec<Hunt> {
     [
@@ -51,10 +61,27 @@ priv fn hunts() -> Vec<Hunt> {
 
 priv fn iso(epoch: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: epoch * 1_000_000_000 }) }
 
-priv fn search_payload(query: str, after: str) -> str {
+priv fn count_payload(query: str) -> str {
     let w = std.json.Writer.new()
     w.begin_object()
-    w.field_str("query", "query($$q:String!,$$after:String){search(type:REPOSITORY,query:$$q,first:100,after:$$after){repositoryCount pageInfo{hasNextPage endCursor} nodes{... on Repository{nameWithOwner stargazerCount package:object(expression:\"HEAD:package.blood\"){oid} workspace:object(expression:\"HEAD:workspace.blood\"){oid}}}}}")
+    w.field_str("query", "query($$q:String!){search(type:REPOSITORY,query:$$q,first:1){repositoryCount}}")
+    w.key("variables")
+    w.begin_object()
+    w.field_str("q", query)
+    w.end_object()
+    w.end_object()
+    w.finish()
+}
+
+priv fn search_payload_for(query: str, after: str, include_blobs: bool) -> str {
+    let gql = if include_blobs {
+        "query($$q:String!,$$after:String){search(type:REPOSITORY,query:$$q,first:100,after:$$after){repositoryCount pageInfo{hasNextPage endCursor} nodes{... on Repository{nameWithOwner stargazerCount package:object(expression:\"HEAD:package.blood\"){oid} workspace:object(expression:\"HEAD:workspace.blood\"){oid}}}}}"
+    } else {
+        "query($$q:String!,$$after:String){search(type:REPOSITORY,query:$$q,first:100,after:$$after){repositoryCount pageInfo{hasNextPage endCursor} nodes{... on Repository{nameWithOwner stargazerCount}}}}"
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("query", gql)
     w.key("variables")
     w.begin_object()
     w.field_str("q", query)
@@ -64,14 +91,47 @@ priv fn search_payload(query: str, after: str) -> str {
     w.finish()
 }
 
+priv fn search_payload(query: str, after: str) -> str {
+    search_payload_for(query, after, true)
+}
+
+/// Fails immediately with `NetError.RateLimited` when a GraphQL payload reports rate limiting.
+fn check_graphql_errors(root: std.json.Value) fails { NetError } {
+    let .Some(errs) = root.get_view("errors") else { return }
+    if !errs.is_array() { return }
+    for i in 0..errs.len() {
+        let .Some(err) = errs.at_view(i) else { continue }
+        let etype = core.json_str(err, "type", "")
+        let emsg = core.json_str(err, "message", "")
+        if etype == "RATE_LIMITED" || core.ascii_lower(emsg).contains("rate limit") {
+            fail .RateLimited {
+                reset_epoch: 0,
+                message: if emsg.is_empty() { "GitHub GraphQL rate limit exceeded" } else { emsg },
+            }
+        }
+    }
+}
+
 priv fn has_object(node: std.json.Value, field: str) -> bool {
     node.get_view(field) is .Some(v) && v.is_object()
+}
+
+priv fn read_count(body: str) -> u64 fails { NetError } {
+    let root = try { std.json.Value.parse(body)? } catch {
+        _ => fail .Parse { message: "Malformed JSON from GitHub search" }
+    }
+    check_graphql_errors(root)?
+    let .Some(data) = root.get_view("data") else { fail .Parse { message: "GitHub search gave no data" } }
+    let .Some(found) = data.get_view("search") else { fail .Parse { message: "GitHub search gave no results" } }
+    if !found.is_object() { fail .Parse { message: "GitHub search gave no results" } }
+    core.json_u64(found, "repositoryCount", 0)
 }
 
 priv fn read_page(body: str, hunt: Hunt) -> SearchPage fails { NetError } {
     let root = try { std.json.Value.parse(body)? } catch {
         _ => fail .Parse { message: "Malformed JSON from GitHub search" }
     }
+    check_graphql_errors(root)?
     let .Some(data) = root.get_view("data") else { fail .Parse { message: "GitHub search gave no data" } }
     let .Some(found) = data.get_view("search") else { fail .Parse { message: "GitHub search gave no results" } }
     if !found.is_object() { fail .Parse { message: "GitHub search gave no results" } }
@@ -92,18 +152,37 @@ priv fn read_page(body: str, hunt: Hunt) -> SearchPage fails { NetError } {
     page
 }
 
-priv fn search_once(cfg: GitHubConfig, token: str, hunt: Hunt, query: str, after: str) -> SearchPage
-    needs { http.Client } fails { NetError } {
-    let req = try {
+priv fn graphql_req(cfg: GitHubConfig, token: str, payload: str) -> http.ClientRequest fails { NetError } {
+    try {
         http.ClientRequest.post("${cfg.api_base}/graphql")
             .with_header("Accept", "application/json")?
             .with_header("Content-Type", "application/json")?
             .with_header("Accept-Encoding", "identity")?
             .with_bearer(token)?
-            .with_json_body(search_payload(query, after))
+            .with_json_body(payload)
     } catch {
         _ => fail .Http { message: "Invalid header building GitHub search request" }
     }
+}
+
+priv fn window_query(w: SearchWindow) -> str {
+    "${w.hunt.query} created:${iso(w.since)}..${iso(w.until)}"
+}
+
+priv fn count_once(cfg: GitHubConfig, token: str, query: str) -> u64
+    needs { http.Client } fails { NetError } {
+    let req = graphql_req(cfg, token, count_payload(query))?
+    let resp = try { http.Client.execute(req)? } catch {
+        err => fail .Http { message: "GitHub search failed: ${err.describe()}" }
+    }
+    let (status, body, _, _) = gh_reply("/graphql", resp)?
+    if status != 200 { fail .Http { message: "GitHub search returned status $status" } }
+    read_count(body)?
+}
+
+priv fn search_once(cfg: GitHubConfig, token: str, hunt: Hunt, query: str, after: str) -> SearchPage
+    needs { http.Client } fails { NetError } {
+    let req = graphql_req(cfg, token, search_payload_for(query, after, !hunt.trusted))?
     let resp = try { http.Client.execute(req)? } catch {
         err => fail .Http { message: "GitHub search failed: ${err.describe()}" }
     }
@@ -124,44 +203,55 @@ priv fn search_page(cfg: GitHubConfig, token: str, hunt: Hunt, query: str, after
     }
 }
 
-/// Collects every result created from `since` to `until`, halving the time while it holds more than GitHub gives.
-priv fn sweep(cfg: GitHubConfig, token: str, hunt: Hunt, since: i64, until: i64, mut out: Vec<Found>, mut notes: Vec<str>)
+priv fn finish_page_loop(cfg: GitHubConfig, token: str, hunt: Hunt, query: str, move first: SearchPage, slot: u64, mut out: Vec<Found>)
     needs { http.Client } fails { NetError } {
-    let query = "${hunt.query} created:${iso(since)}..${iso(until)}"
-    let page = search_page(cfg, token, hunt, query, "")?
-    if page.total > SEARCH_LIMIT {
-        if until - since > SECS_PER_HOUR {
-            let middle = since + (until - since) / 2
-            sweep(cfg, token, hunt, middle + 1, until, mut out, mut notes)?
-            sweep(cfg, token, hunt, since, middle, mut out, mut notes)?
-            return
-        }
-        notes.push("search \"${hunt.query}\" has ${page.total} results from ${iso(since)}, and GitHub gives $SEARCH_LIMIT")
-    }
+    let page = first
     loop {
-        for hit in page.hits { out.push(hit.clone()) }
+        for hit in page.hits {
+            let owned = hit.clone()
+            owned.order = slot
+            out.push(move owned)
+        }
         if page.next.is_empty() { break }
         let after = page.next.clone()
         page = search_page(cfg, token, hunt, query, after)?
     }
 }
 
-/// Runs every search in full. One that fails keeps what it found and leaves a note.
-pub fn discover_all(cfg: GitHubConfig, token: str, now_epoch: i64) -> Discovery needs { http.Client } {
-    let out = Discovery {}
-    let found: Vec<Found> = []
-    // Most Blood repositories are new, so the recent past gets its own searches.
-    let month_ago = now_epoch - 30 * SECS_PER_DAY
-    let year_ago = now_epoch - 365 * SECS_PER_DAY
-    for hunt in hunts() {
-        for (since, until) in [(month_ago + 1, now_epoch), (year_ago + 1, month_ago), (GITHUB_BEGAN, year_ago)] {
-            match (try sweep(cfg, token, hunt, since, until, mut found, mut out.notes)) {
-                .Ok(_) => {}
-                .Err(e) => out.notes.push("search \"${hunt.query}\" stopped early: ${e.describe()}"),
+/// Collects every result created from `since` to `until`, halving the time while it holds more than GitHub gives.
+priv fn sweep(cfg: GitHubConfig, token: str, hunt: Hunt, since: i64, until: i64, slot: u64, mut out: Vec<Found>, mut notes: Vec<str>)
+    needs { http.Client } fails { NetError } {
+    let query = "${hunt.query} created:${iso(since)}..${iso(until)}"
+    if until - since > SECS_PER_HOUR {
+        let total = match (try count_once(cfg, token, query)) {
+            .Ok(n) => n,
+            .Err(e) => {
+                if e is .RateLimited { .. } { fail e }
+                count_once(cfg, token, query)?
             }
         }
+        if total == 0 { return }
+        if total > SEARCH_LIMIT {
+            let middle = since + (until - since) / 2
+            sweep(cfg, token, hunt, middle + 1, until, slot, mut out, mut notes)?
+            sweep(cfg, token, hunt, since, middle, slot, mut out, mut notes)?
+            return
+        }
     }
-    for i in 0..found.len() { found[i].order = i }
+    let page = search_page(cfg, token, hunt, query, "")?
+    if page.total > SEARCH_LIMIT {
+        if until - since > SECS_PER_HOUR {
+            let middle = since + (until - since) / 2
+            sweep(cfg, token, hunt, middle + 1, until, slot, mut out, mut notes)?
+            sweep(cfg, token, hunt, since, middle, slot, mut out, mut notes)?
+            return
+        }
+        notes.push("search \"${hunt.query}\" has ${page.total} results from ${iso(since)}, and GitHub gives $SEARCH_LIMIT")
+    }
+    finish_page_loop(cfg, token, hunt, query, move page, slot, mut out)?
+}
+
+priv fn finalize_discovery(mut found: Vec<Found>, move out: Discovery) -> Discovery {
     found.sort_by(|a: Found, b: Found| {
         if a.stars > b.stars { return .Less }
         if a.stars < b.stars { return .Greater }
@@ -182,4 +272,182 @@ pub fn discover_all(cfg: GitHubConfig, token: str, now_epoch: i64) -> Discovery 
         }
     }
     out
+}
+
+priv fn discover_windows(cfg: GitHubConfig, token: str, move windows: Vec<SearchWindow>) -> Discovery needs { http.Client } {
+    let out = Discovery {}
+    let found: Vec<Found> = []
+    let to_probe: Vec<SearchWindow> = []
+    let to_fetch: Vec<SearchWindow> = []
+    for w in move windows {
+        if w.until - w.since > SECS_PER_HOUR { to_probe.push(move w) } else { to_fetch.push(move w) }
+    }
+
+    let rate_limited = false
+    while !to_probe.is_empty() && !rate_limited {
+        let batch = std.mem.take(mut to_probe)
+        let reqs: Vec<http.ClientRequest> = []
+        let queries: Vec<str> = []
+        for w in batch {
+            let q = window_query(w)
+            match (try graphql_req(cfg, token, count_payload(q))) {
+                .Ok(r) => {
+                    reqs.push(move r)
+                    queries.push(q)
+                }
+                .Err(e) => {
+                    out.partial = true
+                    out.notes.push("search \"${w.hunt.query}\" stopped early: ${e.describe()}")
+                    return finalize_discovery(mut found, move out)
+                }
+            }
+        }
+        let replies = http.Client.execute_all(reqs.view_of(), DISCOVER_CONCURRENCY)
+        for i in 0..replies.len() {
+            let w = batch[i].clone()
+            let q = queries[i].clone()
+            let res: Result<u64, NetError> = match replies[i] {
+                .Ok(resp) => try {
+                    let (status, body, _, _) = gh_reply("/graphql", resp)?
+                    if status != 200 { fail NetError.Http { message: "GitHub search returned status $status" } }
+                    read_count(body)?
+                },
+                .Err(err) => .Err(.Http { message: "GitHub search failed: ${err.describe()}" }),
+            }
+            let final_res: Result<u64, NetError> = match res {
+                .Ok(n) => .Ok(n),
+                .Err(e) => {
+                    if e is .RateLimited { .. } { .Err(e) } else { try count_once(cfg, token, q) }
+                }
+            }
+            match final_res {
+                .Ok(total) => {
+                    if total == 0 { continue }
+                    if total > SEARCH_LIMIT {
+                        if w.until - w.since > SECS_PER_HOUR {
+                            let middle = w.since + (w.until - w.since) / 2
+                            to_probe.push(SearchWindow { hunt: w.hunt.clone(), since: middle + 1, until: w.until, slot: w.slot })
+                            to_probe.push(SearchWindow { hunt: w.hunt, since: w.since, until: middle, slot: w.slot })
+                        } else {
+                            out.notes.push("search \"${w.hunt.query}\" has $total results from ${iso(w.since)}, and GitHub gives $SEARCH_LIMIT")
+                            to_fetch.push(move w)
+                        }
+                    } else {
+                        to_fetch.push(move w)
+                    }
+                }
+                .Err(e) => {
+                    out.partial = true
+                    out.notes.push("search \"${w.hunt.query}\" stopped early: ${e.describe()}")
+                    if e is .RateLimited { .. } {
+                        rate_limited = true
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    if !to_fetch.is_empty() && !rate_limited {
+        let reqs: Vec<http.ClientRequest> = []
+        let queries: Vec<str> = []
+        for w in to_fetch {
+            let q = window_query(w)
+            match (try graphql_req(cfg, token, search_payload_for(q, "", !w.hunt.trusted))) {
+                .Ok(r) => {
+                    reqs.push(move r)
+                    queries.push(q)
+                }
+                .Err(e) => {
+                    out.partial = true
+                    out.notes.push("search \"${w.hunt.query}\" stopped early: ${e.describe()}")
+                    return finalize_discovery(mut found, move out)
+                }
+            }
+        }
+        let replies = http.Client.execute_all(reqs.view_of(), DISCOVER_CONCURRENCY)
+        for i in 0..replies.len() {
+            let w = to_fetch[i].clone()
+            let q = queries[i].clone()
+            let res: Result<SearchPage, NetError> = match replies[i] {
+                .Ok(resp) => try {
+                    let (status, body, _, _) = gh_reply("/graphql", resp)?
+                    if status != 200 { fail NetError.Http { message: "GitHub search returned status $status" } }
+                    read_page(body, w.hunt)?
+                },
+                .Err(err) => .Err(.Http { message: "GitHub search failed: ${err.describe()}" }),
+            }
+            let final_res: Result<SearchPage, NetError> = match res {
+                .Ok(p) => .Ok(p),
+                .Err(e) => {
+                    if e is .RateLimited { .. } { .Err(e) } else { try search_once(cfg, token, w.hunt, q, "") }
+                }
+            }
+            match final_res {
+                .Ok(page) => {
+                    if page.total > SEARCH_LIMIT && w.until - w.since > SECS_PER_HOUR {
+                        let middle = w.since + (w.until - w.since) / 2
+                        match (try {
+                            sweep(cfg, token, w.hunt, middle + 1, w.until, w.slot, mut found, mut out.notes)?
+                            sweep(cfg, token, w.hunt, w.since, middle, w.slot, mut found, mut out.notes)?
+                        }) {
+                            .Ok(_) => {}
+                            .Err(e) => {
+                                out.partial = true
+                                out.notes.push("search \"${w.hunt.query}\" stopped early: ${e.describe()}")
+                                if e is .RateLimited { .. } { break }
+                            }
+                        }
+                        continue
+                    }
+                    if page.total > SEARCH_LIMIT {
+                        out.notes.push("search \"${w.hunt.query}\" has ${page.total} results from ${iso(w.since)}, and GitHub gives $SEARCH_LIMIT")
+                    }
+                    match (try finish_page_loop(cfg, token, w.hunt, q, move page, w.slot, mut found)) {
+                        .Ok(_) => {}
+                        .Err(e) => {
+                            out.partial = true
+                            out.notes.push("search \"${w.hunt.query}\" stopped early: ${e.describe()}")
+                            if e is .RateLimited { .. } { break }
+                        }
+                    }
+                }
+                .Err(e) => {
+                    out.partial = true
+                    out.notes.push("search \"${w.hunt.query}\" stopped early: ${e.describe()}")
+                    if e is .RateLimited { .. } { break }
+                }
+            }
+        }
+    }
+
+    finalize_discovery(mut found, move out)
+}
+
+/// Runs every search for repositories created from `since_epoch` to `now_epoch`.
+pub fn discover_since(cfg: GitHubConfig, token: str, since_epoch: i64, now_epoch: i64) -> Discovery needs { http.Client } {
+    let start = if since_epoch > now_epoch { now_epoch } else { since_epoch }
+    let windows: Vec<SearchWindow> = []
+    let slot = 0u64
+    for hunt in hunts() {
+        windows.push(SearchWindow { hunt: hunt.clone(), since: start, until: now_epoch, slot })
+        slot += 1
+    }
+    discover_windows(cfg, token, move windows)
+}
+
+/// Runs every search in full. One that fails keeps what it found and leaves a note.
+pub fn discover_all(cfg: GitHubConfig, token: str, now_epoch: i64) -> Discovery needs { http.Client } {
+    // Most Blood repositories are new, so the recent past gets its own searches.
+    let month_ago = now_epoch - 30 * SECS_PER_DAY
+    let year_ago = now_epoch - 365 * SECS_PER_DAY
+    let windows: Vec<SearchWindow> = []
+    let slot = 0u64
+    for hunt in hunts() {
+        for (since, until) in [(month_ago + 1, now_epoch), (year_ago + 1, month_ago), (GITHUB_BEGAN, year_ago)] {
+            windows.push(SearchWindow { hunt: hunt.clone(), since, until, slot })
+            slot += 1
+        }
+    }
+    discover_windows(cfg, token, move windows)
 }

@@ -503,8 +503,17 @@ test "a sync lists the packages of Blood's latest release, and keeps the old lis
     let changed = http.ClientStubConfig.empty().with_route(move search)
         .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/anomalyco/blood/releases/latest" }, 200, r#"{"tag_name":"v0.0.23"}"#))
         .with_route(http.StubRoute.text(.Get, .Exact { path: "/anomalyco/blood/v0.0.23/pkg/README.md" }, 200, "# Moved"))
+    // Within shipped_ttl_secs, fetch_shipped is skipped.
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let skipped = sync_grimoire(mut state, GitHubConfig {}, DiscordConfig {}, SyncOptions { run_discord: false, run_github_discovery: true, run_updates: false, run_census: false }, 200, "2026-12-23T00:00:00Z")
+        assert state.shipped.len() == 45
+        let saw_v23 = false
+        for e in skipped.skipped_errors { if e.contains("v0.0.23") { saw_v23 = true } }
+        assert !saw_v23
+    }
+    let expired_opts = SyncOptions { run_discord: false, run_census: false, shipped_ttl_secs: 0 }
     provide { http.Client.Stub(move changed) } {
-        let report = sync_grimoire(mut state, GitHubConfig {}, DiscordConfig {}, opts, 200, "2026-12-23T00:00:00Z")
+        let report = sync_grimoire(mut state, GitHubConfig {}, DiscordConfig {}, expired_opts, 200, "2026-12-23T00:00:00Z")
         assert state.shipped.len() == 45
         assert report.skipped_errors[0].contains("v0.0.23 lists no packages")
     }
@@ -601,4 +610,199 @@ test "a repository with several subfolder libraries or an unsafe folder name get
     let unsafe_got = provide { http.Client.Stub(move unsafe_cfg) } { enrich_repo_from_snapshot(gh, batatui_snapshot("sub333"), .None, 200)? }
     assert unsafe_got.package_path.is_empty()
     assert core.add_command(unsafe_got).is_empty()
+}
+
+test "add_manifest_hits rotates through all 10 pages on consecutive 2-hour runs" {
+    let base = "/search/code?q=filename:package.blood+path:/+NOT+repo:anomalyco/blood&per_page=100&page="
+    let cfg = http.ClientStubConfig.empty()
+    for p in 1..11u64 {
+        cfg = cfg.with_route(http.StubRoute.text(
+            .Get,
+            .Target { target: "$base$p" },
+            200,
+            "{\"total_count\":10,\"items\":[{\"repository\":{\"full_name\":\"rot/p$p\"}}]}",
+        ))
+    }
+    let out = Discovery {}
+    provide { http.Client.Stub(move cfg) } {
+        let start = 1_798_358_400i64
+        for k in 0..10i64 {
+            add_manifest_hits(GitHubConfig { token: .Some("fake-token") }, start + k * 7200, mut out)
+        }
+    }
+    assert out.repos.len() == 10
+}
+
+test "gh_reply detects secondary rate limits, abuse detection, and Retry-After" {
+    let secondary = http.ClientResponse {
+        status: 403,
+        headers: http.ClientHeaders.new(),
+        body: std.bytes.of_str("{\"message\":\"You have exceeded a secondary rate limit\"}"),
+    }
+    assert (try gh_reply("/graphql", secondary)) is .Err(NetError.RateLimited { .. })
+
+    let abuse = http.ClientResponse {
+        status: 403,
+        headers: http.ClientHeaders.new(),
+        body: std.bytes.of_str("{\"message\":\"You have triggered an abuse detection mechanism\"}"),
+    }
+    assert (try gh_reply("/repos/a/b", abuse)) is .Err(NetError.RateLimited { .. })
+
+    let hdrs = http.ClientHeaders.new()
+    hdrs.set("Retry-After", "45")?
+    let retry_resp = http.ClientResponse {
+        status: 403,
+        headers: move hdrs,
+        body: std.bytes.of_str("{}"),
+    }
+    let got = try gh_reply("/repos/a/b", retry_resp)
+    assert got is .Err(NetError.RateLimited { reset_epoch: 45, .. })
+}
+
+test "fetch_manifest falls back to GitHub contents API on raw host 503" {
+    let gh = GitHubConfig { token: .Some("fake-token") }
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(batatui_tree("aaa111", 400))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/Orhun/Batatui/main/package.blood" }, 503, "Backend.max_conn reached"))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/Orhun/Batatui/contents/package.blood" }, 200, "Package {\n    name: \"fallback\"\n}"))
+    provide { http.Client.Stub(move cfg) } {
+        let got = enrich_repo_from_snapshot(gh, batatui_snapshot("aaa111"), .None, 100)?
+        assert got.package_name == "fallback"
+        assert got.package_ref == "branch=main"
+    }
+}
+
+test "can_reuse_scan skips tree fetch on description-only change and preserves preview" {
+    let gh = GitHubConfig { token: .Some("fake-token") }
+    let old = core.Project.candidate("Orhun", "Batatui", "manual", 100)
+    old.last_synced_epoch = 100
+    old.tree_sha = "aaa111"
+    old.scan_rules = SCAN_RULES
+    old.default_branch = "main"
+    old.description = "plain library"
+    old.blood_files = 3
+    old.blood_bytes = 5000
+    old.visuals = core.Visuals {
+        preview_url: "https://raw.githubusercontent.com/Orhun/Batatui/HEAD/demo.webp",
+        preview_alt: "Demo",
+        preview_moves: true,
+        image_count: 2,
+        animation_count: 1,
+        look: [],
+        motion: ["animated demo"],
+    }
+    let snap = batatui_snapshot("aaa111")
+    snap.description = "pixel art terminal UI with shaders"
+    // Empty stub: any /git/trees or WebP Range GET would fail!
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let updated = enrich_repo_from_snapshot(gh, move snap, .Some(old), 200)?
+        assert updated.blood_files == 3
+        assert updated.blood_bytes == 5000
+        assert updated.description == "pixel art terminal UI with shaders"
+        assert updated.visuals.preview_url == "https://raw.githubusercontent.com/Orhun/Batatui/HEAD/demo.webp"
+        assert updated.visuals.preview_moves
+        assert updated.visuals.image_count == 2
+        assert updated.visuals.animation_count == 1
+        assert updated.visuals.look.contains("pixel art")
+        assert updated.visuals.look.contains("terminal")
+        assert updated.visuals.motion.contains("animated demo")
+        assert updated.visuals.motion.contains("shaders")
+    }
+}
+
+test "incremental discovery persists discovery_queue and keeps internal fields out of grimoire.json" {
+    let t0 = 1_798_360_000i64
+    let full_body = r#"{"data":{"search":{"repositoryCount":3,"pageInfo":{"hasNextPage":false},"nodes":[{"nameWithOwner":"a/one","stargazerCount":30,"package":{"oid":"1"}},{"nameWithOwner":"b/two","stargazerCount":20,"package":{"oid":"2"}},{"nameWithOwner":"c/three","stargazerCount":10,"package":{"oid":"3"}}]}}}"#
+    let cfg1 = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200, full_body))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/search/code" }, 200, "{\"total_count\":0,\"items\":[]}"))
+    let gh = GitHubConfig { token: .Some("fake-token") }
+    let state = core.GrimoireState {}
+    let opts = SyncOptions { run_discord: false, run_updates: false, run_census: false, max_repos: 2 }
+
+    provide { http.Client.Stub(move cfg1) } {
+        let r1 = sync_grimoire(mut state, gh, DiscordConfig {}, opts, t0, "2026-12-27T00:00:00Z")
+        assert r1.discovered_repos == 2
+        assert r1.waiting_repos == 1
+        assert state.projects.len() == 2
+        assert state.discovery_queue.len() == 1
+        assert state.discovery_queue[0].full_name == "c/three"
+        assert state.last_discovery_epoch == t0
+        assert state.last_full_discovery_epoch == t0
+    }
+
+    // Internal scheduling fields survive state.json round-trip, never appear in grimoire.json.
+    let saved = core.decode_state_json(core.encode_state_json(state))?
+    assert saved.discovery_queue.len() == 1 && saved.discovery_queue[0].full_name == "c/three"
+    assert saved.last_discovery_epoch == t0
+    assert saved.last_full_discovery_epoch == t0
+    let exported = core.render_grimoire_json(saved)
+    assert !exported.contains("discovery_queue")
+    assert !exported.contains("last_discovery_epoch")
+    assert !exported.contains("last_full_discovery_epoch")
+    assert !exported.contains("last_shipped_epoch")
+
+    // Next sync 2h later runs incremental discovery (returns 0 new), drains c/three from queue.
+    let empty_body = r#"{"data":{"search":{"repositoryCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#
+    let cfg2 = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200, empty_body))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/search/code" }, 200, "{\"total_count\":0,\"items\":[]}"))
+    provide { http.Client.Stub(move cfg2) } {
+        let r2 = sync_grimoire(mut saved, gh, DiscordConfig {}, opts, t0 + 7200, "2026-12-27T02:00:00Z")
+        assert r2.discovered_repos == 1
+        assert r2.waiting_repos == 0
+        assert saved.projects.len() == 3
+        assert saved.discovery_queue.is_empty()
+        assert saved.last_full_discovery_epoch == t0
+        assert saved.last_discovery_epoch == t0 + 7200
+    }
+}
+
+test "GraphQL prefetch failure avoids REST stampede" {
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 502, "Bad Gateway"))
+        // Even though REST route exists, sync must NOT fall back to serial REST calls on batch failure.
+        .with_route(repo_route("a/one", "a/one"))
+    let state = core.GrimoireState {
+        projects: [core.Project.candidate("a", "one", "manual", 1), core.Project.candidate("b", "two", "manual", 1)],
+    }
+    let opts = SyncOptions { run_discord: false, run_github_discovery: false, run_census: false, max_repos: 2 }
+    provide { http.Client.Stub(move cfg) } {
+        let r = sync_grimoire(mut state, GitHubConfig { token: .Some("fake-token") }, DiscordConfig {}, opts, 200, "2026-12-27T00:00:00Z")
+        assert r.enriched_repos == 0
+        assert state.projects[0].last_synced_epoch == 0
+        assert !r.skipped_errors.is_empty() && r.skipped_errors[0].contains("graphql prefetch")
+    }
+}
+
+test "fetch_skills batches multiple raw reads and falls back to API on 503" {
+    let tree = r#"{"sha":"bat111","truncated":false,"tree":[{"path":"skills/a/SKILL.md","type":"blob","size":40},{"path":"skills/b/SKILL.md","type":"blob","size":40}]}"#
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/Orhun/Batatui/git/trees/bat111" }, 200, tree))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/Orhun/Batatui/$KIT_SHA/skills/a/SKILL.md" }, 200, "---\nname: alpha\ndescription: Alpha skill\n---\n"))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/Orhun/Batatui/$KIT_SHA/skills/b/SKILL.md" }, 503, "Backend.max_conn reached"))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/Orhun/Batatui/contents/skills/b/SKILL.md" }, 200, "---\nname: beta\ndescription: Beta skill\n---\n"))
+    let snap = batatui_snapshot("bat111")
+    snap.commit_sha = KIT_SHA
+    provide { http.Client.Stub(move cfg) } {
+        let got = enrich_repo_from_snapshot(GitHubConfig { token: .Some("fake-token") }, move snap, .None, 200)?
+        assert got.agent_skills.len() == 2
+        assert got.agent_skills[0].name == "alpha"
+        assert got.agent_skills[1].name == "beta"
+    }
+}
+
+test "fetch_blood_census batches repo search counts" {
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/search/repositories" }, 200, "{\"total_count\":123}"))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/search/code" }, 200, "{\"total_count\":45}"))
+    provide { http.Client.Stub(move cfg) } {
+        let snap = fetch_blood_census(GitHubConfig { token: .Some("fake-token") }, [], 200, "2026-12-27T00:00:00Z")
+        assert !snap.census_partial
+        assert snap.blood_topic_repos == 123
+        assert snap.blood_package_manifests == 45
+        assert snap.blood_source_files == 45
+        assert snap.regular_languages.len() == 8
+        assert snap.regular_languages[0].repo_count == 123
+    }
 }

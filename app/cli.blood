@@ -153,13 +153,29 @@ priv fn run_one_sync(
     let state = try { load_state(data_dir)? } catch {
         e => { eprint_line(e.message); return 1 }
     }
+    let state_exists = (try std.sys.Fs.exists(std.path.join(data_dir, "state.json"))).ok() ?? false
+    let prev_disc = state.last_discovery_epoch
+    let prev_full = state.last_full_discovery_epoch
+    let prev_ship = state.last_shipped_epoch
+    let prev_queue_len = state.discovery_queue.len()
     let (now_epoch, now_iso) = now_epoch_and_iso()
     let gh_cfg = github_config_from_env()
     let dc_cfg = discord_config_from_env(channel_override)
     let report = net.sync_grimoire(mut state, gh_cfg, dc_cfg, opts, now_epoch, now_iso)
+    let content_changed = !state_exists
+        || report.enriched_repos > 0
+        || report.discovered_repos > 0
+        || report.discord_repos > 0
+        || report.census_updated
+    let state_dirty = content_changed
+        || report.discord_messages > 0
+        || state.last_discovery_epoch != prev_disc
+        || state.last_full_discovery_epoch != prev_full
+        || state.last_shipped_epoch != prev_ship
+        || state.discovery_queue.len() != prev_queue_len
     try {
-        save_state(data_dir, state)?
-        append_history(data_dir, history_from_state(state, now_epoch, now_iso))?
+        if state_dirty { save_state(data_dir, state)? }
+        if content_changed { append_history(data_dir, history_from_state(state, now_epoch, now_iso))? }
         if !export_dir.is_empty() {
             export_agent_bundle(export_dir, state)?
         }
@@ -400,11 +416,35 @@ pub fn run_cli(args: Vec<str>) -> u8
             }
             if enrich {
                 let gh_cfg = github_config_from_env()
+                let pending_idxs: Vec<u64> = []
+                let pending_names: Vec<str> = []
                 for idx in 0..state.projects.len() {
                     if state.projects[idx].last_synced_epoch == 0 {
+                        pending_idxs.push(idx)
+                        pending_names.push(state.projects[idx].full_name.clone())
+                    }
+                }
+                let snapshots: Map<str, net.RepoSnapshot> = Map.new()
+                let use_graphql = gh_cfg.token is .Some(tok) && !tok.is_empty() && !pending_names.is_empty()
+                let graphql_failed = false
+                if use_graphql {
+                    match try net.fetch_repos_graphql(gh_cfg, pending_names) {
+                        .Ok(found) => snapshots = found,
+                        .Err(e) => {
+                            eprint_line("warning: graphql prefetch failed: ${e.describe()}")
+                            graphql_failed = true
+                        }
+                    }
+                }
+                if !graphql_failed {
+                    for idx in pending_idxs {
                         let full = state.projects[idx].full_name.clone()
                         let old = state.projects.get_cloned(idx)
-                        if (try net.enrich_repo(gh_cfg, full, old, now_epoch)) is .Ok(updated) {
+                        let enrich_res = match snapshots.get_cloned(core.ascii_lower(full)) {
+                            .Some(snap) => try net.enrich_repo_from_snapshot(gh_cfg, move snap, old, now_epoch),
+                            .None => try net.enrich_repo(gh_cfg, full, old, now_epoch),
+                        }
+                        if enrich_res is .Ok(updated) {
                             try {
                                 let _old = std.Vec.replace(mut state.projects, idx, move updated)?
                             } catch {
