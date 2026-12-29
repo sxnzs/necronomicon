@@ -411,3 +411,17 @@ test "answer_get_cached warms SitePack once and invalidates on index reload" {
         assert cfg.site_pack_version == 1
     }
 }
+
+test "api_not_found_reply handles trailing slash under categories without panicking" {
+    provide { std.sys.MemFs } {
+        let cfg = sample_config()
+        let empty_cat = answer_get(cfg, "/api/v1/categories/", "")
+        assert empty_cat.status == 404
+        assert empty_cat.content_type == "application/problem+json"
+        assert body_of(empty_cat).contains("Unknown category")
+
+        let charms_dir = answer_get(cfg, "/api/v1/categories/charms/", "")
+        assert charms_dir.status == 404
+        assert body_of(charms_dir).contains("/api/v1/categories/charms.json")
+    }
+}

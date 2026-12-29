@@ -632,14 +632,67 @@ priv fn only_letters(w: str) -> bool {
     true
 }
 
-/// True when `a` and `b` differ by one letter added, dropped or changed, or by two neighbours swapped.
-priv fn is_one_slip(a: str, b: str) -> bool {
-    let slips = typing_distance(a, b)
-    if slips == 1 { return true }
-    if slips != 2 || a.len() != b.len() { return false }
-    let at = 0u64
-    while a.byte(at) == b.byte(at) { at += 1 }
-    at + 1 < a.len() && a.byte(at) == b.byte(at + 1) && a.byte(at + 1) == b.byte(at) && a[at + 2..a.len()] == b[at + 2..b.len()]
+/// True when `ab` and `bb` (both lowercase ASCII letters) differ by one added, dropped, changed, or swapped pair.
+priv fn is_one_slip_bytes(ab: [u8], bb: [u8]) -> bool {
+    let alen = ab.len()
+    let blen = bb.len()
+    if alen == blen {
+        let i = 0u64
+        while i < alen && ab[i] == bb[i] { i += 1 }
+        if i == alen { return false }
+        if std.bytes.eq(ab[i + 1..alen], bb[i + 1..blen]) { return true }
+        return i + 1 < alen
+            && ab[i] == bb[i + 1]
+            && ab[i + 1] == bb[i]
+            && std.bytes.eq(ab[i + 2..alen], bb[i + 2..blen])
+    }
+    if alen == blen + 1 {
+        let i = 0u64
+        while i < blen && ab[i] == bb[i] { i += 1 }
+        return std.bytes.eq(ab[i + 1..alen], bb[i..blen])
+    }
+    if blen == alen + 1 {
+        let i = 0u64
+        while i < alen && ab[i] == bb[i] { i += 1 }
+        return std.bytes.eq(ab[i..alen], bb[i + 1..blen])
+    }
+    false
+}
+
+/// Scans `text` for lowercase-letter tokens one typing slip from `wb` without allocating non-matching words.
+priv fn scan_meant_text(text: str, wb: [u8], mut near: Vec<(str, u64)>, mut scratch: std.bytes.Bytes) {
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let wlen = wb.len()
+    let w0 = wb[0]
+    let i = 0u64
+    while i < n {
+        while i < n && !is_search_word_byte(bytes[i]) { i += 1 }
+        if i >= n { break }
+        let from = i
+        let letters_only = true
+        while i < n && is_search_word_byte(bytes[i]) {
+            let b = bytes[i]
+            if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) { letters_only = false }
+            i += 1
+        }
+        if !letters_only { continue }
+        let tlen = i - from
+        if tlen + 1 < wlen || tlen > wlen + 1 || lower_byte(bytes[from]) != w0 { continue }
+        scratch.clear()
+        for j in from..i { scratch.push_byte(lower_byte(bytes[j])) }
+        let tok = scratch.view_of()
+        let seen = for k in 0..near.len() {
+            let nb: [u8] = near[k].0
+            if std.bytes.eq(nb, tok) {
+                near[k].1 += 1
+                break true
+            }
+        } else { false }
+        if !seen && is_one_slip_bytes(wb, tok) {
+            if (try scratch.to_str_ascii()) is .Ok(w) { near.push((w, 1)) }
+        }
+    }
 }
 
 /// What a word that no project has was probably meant to be.
@@ -654,15 +707,19 @@ priv enum Meant {
 /// and those with digits are left alone: `sha3` is not a slip for `sha2`.
 priv fn meant_word(projects: Vec<Project>, known: Vec<str>, word: str) -> Option<Meant> {
     if word.len() < 5 || !only_letters(word) || known.contains(word) || known.contains("${word}s") { return .None }
+    let wb: [u8] = word
     let near: Vec<(str, u64)> = []
-    for w in known { if may_be_slip(word, w) && is_one_slip(word, w) { near.push((w.clone(), 1)) } }
+    for w in known {
+        let kb: [u8] = w
+        if may_be_slip(word, w) && is_one_slip_bytes(wb, kb) { near.push((w.clone(), 1)) }
+    }
+    let scratch = std.bytes.Bytes.with_capacity(word.len() + 2)
     for p in projects {
         if p.is_gone() { continue }
-        for w in words_of("${p.name} ${p.description} ${std.text.join(p.topics, " ")}") {
-            if !may_be_slip(word, w) { continue }
-            let seen = false
-            for i in 0..near.len() { if near[i].0 == w { near[i].1 += 1; seen = true } }
-            if !seen && is_one_slip(word, w) { near.push((w.clone(), 1)) }
+        scan_meant_text(p.name, wb, mut near, mut scratch)
+        scan_meant_text(p.description, wb, mut near, mut scratch)
+        for t in p.topics {
+            scan_meant_text(t, wb, mut near, mut scratch)
         }
     }
     let best = ""

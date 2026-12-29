@@ -192,7 +192,9 @@ pub fn api_not_found_reply(state: GrimoireState, base_url: str, rel: str) -> Api
         return api_problem(404, "Not Found", "No project has this word. Use one plain word in lowercase, such as $base_url/api/v1/words/json.json, or $base_url/api/v1/search?q=json+parser for several.")
     }
     if rel.starts_with("api/v1/categories/") {
-        let slug = std.text.replace(bare["api/v1/categories/".len()..bare.len()].clone(), ".json", "")
+        let prefix_len = "api/v1/categories/".len()
+        let tail = if bare.len() > prefix_len { bare[prefix_len..bare.len()].clone() } else { "" }
+        let slug = std.text.replace(tail, ".json", "")
         if Category.parse(slug) is .Some(c) {
             return api_problem(404, "Not Found", "Nothing is here. Did you mean $base_url/api/v1/categories/${c.slug()}.json?")
         }
