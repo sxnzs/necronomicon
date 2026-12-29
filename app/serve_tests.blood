@@ -382,3 +382,110 @@ test "the routing table compiles and reaches each handler" {
         }
     }
 }
+
+test "index generation bumps on apply_fresh and tracks is_due and note_failure" {
+    let good_state = sample_index().state
+    let raw_state = core.GrimoireState { last_sync_epoch: 1_700_000_000, last_sync_at: "2026-12-23T18:00:00Z" }
+    let p = core.Project.candidate("Orhun", "Codec", "manual", 1_700_000_000)
+    p.description = "Parser library"
+    p.last_synced_epoch = 1_700_000_000
+    p.blood_bytes = 900
+    p.license = "MIT"
+    p.discord_mentions.push(core.DiscordMention { message_id: "1", channel_id: "2", author: "secret-author", timestamp: "", excerpt: "secret-words", url: "" })
+    raw_state.projects.push(p)
+    core.rank_projects(mut raw_state.projects, 1_700_000_000)
+    let raw_json = core.render_grimoire_json(raw_state)
+
+    let ix = Index { remote_url: .Some("https://x.test/grimoire.json"), public_only: true }
+    assert ix.generation == 0
+    assert ix.is_due(1000)
+    let up = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, .Exact { path: "/grimoire.json" }, 200, raw_json))
+    provide { std.sys.MemFs, http.Client.Stub(move up) } {
+        let fresh = ix.source().load_fresh()?
+        assert fresh.projects.len() == 1
+        for m in fresh.projects[0].discord_mentions {
+            assert m.author.is_empty() && m.excerpt.is_empty()
+        }
+        ix.apply_fresh(move fresh, 1000)
+    }
+    assert ix.loaded && ix.generation == 1 && ix.error.is_empty()
+    assert !ix.is_due(1100) && ix.is_due(1600)
+    ix.note_failure("timeout", 1600)
+    assert ix.generation == 1 && ix.error.is_empty()
+    assert !ix.is_due(1659) && ix.is_due(1660)
+    ix.apply_fresh(move good_state, 1700)
+    assert ix.generation == 2 && ix.error.is_empty()
+}
+
+test "serve cache serves prebuilt pages, swarm SVGs, static assets, and invalidates on refresh" {
+    provide { std.sys.MemFs } {
+        let cfg = sample_config()
+        cfg.rebuild_cache()
+        assert cfg.cache.ready && cfg.cache.generation == cfg.index.generation
+        assert cfg.cache.swarm.len() == 12
+
+        // Prebuilt documents match uncached rendering.
+        assert body_of(answer_get(cfg, "/", "")) == core.render_site_html_with(cfg.index.state, core.SiteQuery { live: true })
+        assert body_of(answer_get(cfg, "/", "q=parser")) == core.render_site_html_with(cfg.index.state, core.SiteQuery { query: "parser", live: true })
+        assert body_of(answer_get(cfg, "/GRIMOIRE.md", "")) == core.render_grimoire_md(cfg.index.state)
+        assert body_of(answer_get(cfg, "/SKILL.md", "")) == core.render_agent_skill_md()
+        assert body_of(answer_get(cfg, "/llms.txt", "")) == core.render_llms_txt(cfg.index.state, cfg.base_url, true)
+        assert body_of(answer_get(cfg, "/openapi.json", "")) == core.render_openapi_json(cfg.base_url, true)
+        assert body_of(answer_get(cfg, "/api/", "")) == core.render_docs_page(cfg.index.state, cfg.base_url, true)
+        assert body_of(answer_get(cfg, "/404.html", "")) == core.render_not_found_html(cfg.base_url)
+        let art = answer_get(cfg, "/swarm/charms.svg", "")
+        assert art.status == 200 && art.content_type == "image/svg+xml" && body_of(art).starts_with("<svg ")
+
+        // Bounded static asset cache retains file bytes after the first read.
+        std.sys.Fs.make_dir_all("site")?
+        std.sys.Fs.write_atomic("site/style.css", std.bytes.of_str("body{color:red}").view_of())?
+        let first = asset_reply_cached(mut cfg, "/style.css")
+        assert first is .Some(r) && body_of(r) == "body{color:red}"
+        assert cfg.assets.len() == 1 && cfg.assets_bytes == 15
+        std.sys.Fs.remove("site/style.css")?
+        let second = asset_reply_cached(mut cfg, "/style.css")
+        assert second is .Some(r) && body_of(r) == "body{color:red}"
+
+        // Bumping index generation invalidates the stale ServeCache immediately.
+        let updated = cfg.index.state.clone()
+        let extra = core.Project.candidate("nina", "toml", "manual", 1_700_000_000)
+        extra.description = "TOML parser"
+        updated.projects.push(extra)
+        cfg.index.apply_fresh(move updated, 2000)
+        assert cfg.cache.generation != cfg.index.generation
+        assert body_of(answer_get(cfg, "/", "")).contains("toml")
+        cfg.rebuild_cache()
+        assert cfg.cache.generation == cfg.index.generation
+        assert body_of(answer_get(cfg, "/", "")).contains("toml")
+    }
+}
+
+test "PublicApp loads due remote index outside lock and serves cached routes" {
+    let remote_json = core.render_grimoire_json(sample_index().state)
+    let up = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Get, .Exact { path: "/grimoire.json" }, 200, remote_json))
+    let cfg = ServeConfig {
+        index: Index { remote_url: .Some("https://x.test/grimoire.json"), public_only: true },
+        base_url: "http://127.0.0.1:8787",
+    }
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, http.Client.Stub(move up) } {
+        std.sys.Fs.make_dir_all("site")?
+        std.sys.Fs.write_atomic("site/style.css", std.bytes.of_str("body{}").view_of())?
+        provide { PublicApp(move cfg) } {
+            let home = http.call(.Get, "/")
+            let home_s = std.text.from_utf8_lossy(home.body.as_bytes())
+            assert home.status == 200 && home_s.contains("Orhun/Codec")
+            let search = http.call(.Get, "/?q=parser")
+            let search_s = std.text.from_utf8_lossy(search.body.as_bytes())
+            assert search.status == 200 && search_s.contains("<mark>Parser</mark>")
+            let swarm = http.call(.Get, "/swarm/charms.svg")
+            let swarm_s = std.text.from_utf8_lossy(swarm.body.as_bytes())
+            assert swarm.status == 200 && swarm_s.starts_with("<svg ")
+            let css = http.call(.Get, "/style.css")
+            assert css.status == 200 && std.text.from_utf8_lossy(css.body.as_bytes()) == "body{}"
+            let llms = http.call(.Get, "/llms.txt")
+            assert llms.status == 200 && std.text.from_utf8_lossy(llms.body.as_bytes()).contains("openapi.json")
+            let nf = http.call(.Get, "/404.html")
+            assert nf.status == 200 && std.text.from_utf8_lossy(nf.body.as_bytes()).contains("Necronomicon")
+        }
+    }
+}

@@ -6,6 +6,13 @@ const REMOTE_TTL_SECS: i64 = 600
 /// How long to wait after a failed load while an older copy can still answer.
 const RETRY_SECS: i64 = 60
 
+/// Lightweight, read-only source configuration cloned briefly before running `load_fresh` outside locks.
+pub struct IndexSource {
+    pub data_dir: str = "",
+    pub remote_url: Option<str> = .None,
+    pub public_only: bool = false,
+}
+
 pub struct Index {
     pub data_dir: str = "",
     /// Set to read a published index instead of `data_dir`.
@@ -18,31 +25,58 @@ pub struct Index {
     pub loaded: bool = false,
     pub error: str = "",
     pub next_load_epoch: i64 = 0,
+    /// Incremented every time fresh state is installed, so derived caches know when to rebuild.
+    pub generation: u64 = 0,
 }
 
-priv fn Index.load(ix: Index) -> core.GrimoireState needs { std.sys.Fs, http.Client } fails { StoreError } {
-    let .Some(url) = ix.remote_url else { return load_state(ix.data_dir)? }
-    try { net.fetch_index(url)? } catch {
-        e => fail StoreError { message: e.describe() }
+/// Returns whether the index needs to be loaded or refreshed at `now_epoch`.
+pub fn Index.is_due(ix: Index, now_epoch: i64) -> bool {
+    !ix.loaded || now_epoch >= ix.next_load_epoch
+}
+
+/// Copies only the small read-only source settings, never the loaded `GrimoireState`.
+pub fn Index.source(ix: Index) -> IndexSource {
+    IndexSource {
+        data_dir: ix.data_dir.clone(),
+        remote_url: ix.remote_url.clone(),
+        public_only: ix.public_only,
     }
+}
+
+/// Loads fresh state from `src` and applies `core.public_state` when `src.public_only` is set.
+pub fn IndexSource.load_fresh(src: IndexSource) -> core.GrimoireState needs { std.sys.Fs, http.Client } fails { StoreError } {
+    let raw = match src.remote_url {
+        .Some(url) => try { net.fetch_index(url)? } catch {
+            e => fail StoreError { message: e.describe() }
+        },
+        .None => load_state(src.data_dir)?,
+    }
+    if src.public_only { core.public_state(raw) } else { raw }
+}
+
+/// Installs fresh state (already filtered to match `ix.public_only`) and bumps `ix.generation`.
+pub fn Index.apply_fresh(mut ix: Index, move fresh: core.GrimoireState, now_epoch: i64) {
+    ix.state = move fresh
+    ix.loaded = true
+    ix.error = ""
+    ix.generation += 1
+    ix.next_load_epoch = now_epoch + (if ix.remote_url.is_some() { REMOTE_TTL_SECS } else { ix.local_ttl })
 }
 
 /// Reloads the index when it is due. A failed reload keeps the older copy; with none, `error` says why.
 pub fn Index.refresh(mut ix: Index, now_epoch: i64) needs { std.sys.Fs, http.Client } {
-    if ix.loaded && now_epoch < ix.next_load_epoch { return }
-    let fresh = try { ix.load()? } catch {
+    if !ix.is_due(now_epoch) { return }
+    let fresh = try { ix.source().load_fresh()? } catch {
         e => {
             ix.note_failure(e.message, now_epoch)
             return
         }
     }
-    ix.state = if ix.public_only { core.public_state(fresh) } else { fresh }
-    ix.loaded = true
-    ix.error = ""
-    ix.next_load_epoch = now_epoch + (if ix.remote_url.is_some() { REMOTE_TTL_SECS } else { ix.local_ttl })
+    ix.apply_fresh(move fresh, now_epoch)
 }
 
-priv fn Index.note_failure(mut ix: Index, message: str, now_epoch: i64) {
+/// Records a failed load, keeping any older copy alive while scheduling a retry.
+pub fn Index.note_failure(mut ix: Index, message: str, now_epoch: i64) {
     ix.next_load_epoch = now_epoch + RETRY_SECS
     // A local index that cannot be read is reported at once; a published one may be briefly unreachable.
     if !ix.loaded || ix.remote_url.is_none() { ix.error = message.clone() }

@@ -143,3 +143,65 @@ test "live homepage honors sort order and highlights escaped third-party text" {
     assert escaped.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
     assert !escaped.contains("<script>alert")
 }
+
+test "pre-indexed and warmed RenderCache match direct site rendering byte for byte" {
+    let state = site_test_state()
+    let idx_all = build_site_index(state, "all")
+    let idx_name = build_site_index(state, "name")
+    let idx_about = build_site_index(state, "about")
+    let cache_live = RenderCache.build(state, true)
+    let cache_static = RenderCache.build(state, false)
+
+    let cases: Vec<SiteQuery> = [
+        SiteQuery {},
+        SiteQuery { live: true },
+        SiteQuery { query: "parser", live: true },
+        SiteQuery { query: "library", scope: "about", live: true },
+        SiteQuery { query: "library", scope: "name", live: true },
+        SiteQuery { query: "parserkit", scope: "name", live: true },
+        SiteQuery { query: "runner", live: true },
+        SiteQuery { query: "zebra", live: true },
+        SiteQuery { query: "library", live: true, has_skill: true },
+        SiteQuery { query: "library", live: true, chapter: "daemons" },
+        SiteQuery { query: "library", live: true, mostly_blood: true, view: "list" },
+        SiteQuery { sort: "love", live: true, view: "list" },
+        SiteQuery { sort: "new", live: true, view: "list" },
+        SiteQuery { query: "parser", sort: "new", live: true },
+        SiteQuery { query: "parser", sort: "love", live: true, view: "chapters" },
+    ]
+    for sq in cases {
+        let index = if sq.scope == "name" {
+            idx_name
+        } else if sq.scope == "about" {
+            idx_about
+        } else {
+            idx_all
+        }
+        let want = render_site_html_with(state, sq)
+        let got = if sq.live {
+            render_site_html_cached(state, index, sq, mut cache_live)
+        } else {
+            render_site_html_cached(state, index, sq, mut cache_static)
+        }
+        assert got == want
+    }
+}
+
+test "max_results caps live search output and shows truncation notice" {
+    let state = GrimoireState { last_sync_at: "2026-12-25T18:00:00Z" }
+    for i in 0..5 {
+        state.projects.push(site_test_project("dev$i", "parser$i", .Charms, 10 - i, "Parser library number $i"))
+    }
+    let idx = build_site_index(state, "all")
+    let cache = RenderCache.build(state, true)
+    let capped = render_site_html_cached(state, idx, SiteQuery { query: "parser", live: true, max_results: 2 }, mut cache)
+    assert capped.contains("<span class=\"pick all m0 s0\">5 projects</span>")
+    assert capped.contains("Showing the first 2 of 5. Add a word to narrow it down.")
+    assert std.text.split(capped, "<li class=\"tile ").len() == 3
+    assert capped.contains("<span class=\"m0 s0\">2 of 5 projects</span>")
+
+    // Empty query ignores max_results and renders the full catalog.
+    let full = render_site_html_cached(state, idx, SiteQuery { live: true, max_results: 2 }, mut cache)
+    assert !full.contains("Showing the first")
+    assert std.text.split(full, "<li class=\"tile ").len() == 6
+}
