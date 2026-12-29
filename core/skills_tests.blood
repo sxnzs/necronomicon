@@ -84,4 +84,9 @@ test "skills are kept, found, shown and said to be unreviewed" {
     let site = render_site_html(GrimoireState { projects: all })
     assert site.contains("<a class=\"skill-link\" href=\"https://github.com/ann/kit/blob/$SHA/skills/kit/SKILL.md\"")
     assert std.text.split(site, "<p class=\"skill-note\"").len() == 2
+
+    let mixed = kit()
+    mixed.agent_skills = [AgentSkill { name: "bad name", path: "../evil" }, AgentSkill { name: "kit-video", path: "skills/kit/SKILL.md" }]
+    let table = render_comparison([mixed, Project.candidate("bob", "video", "manual", 1)])
+    assert table.contains("unreviewed (kit-video)") && !table.contains("bad name")
 }

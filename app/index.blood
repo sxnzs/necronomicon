@@ -18,6 +18,7 @@ pub struct Index {
     pub loaded: bool = false,
     pub error: str = "",
     pub next_load_epoch: i64 = 0,
+    pub version: u64 = 0,
 }
 
 priv fn Index.load(ix: Index) -> core.GrimoireState needs { std.sys.Fs, http.Client } fails { StoreError } {
@@ -39,6 +40,7 @@ pub fn Index.refresh(mut ix: Index, now_epoch: i64) needs { std.sys.Fs, http.Cli
     ix.state = if ix.public_only { core.public_state(fresh) } else { fresh }
     ix.loaded = true
     ix.error = ""
+    ix.version += 1
     ix.next_load_epoch = now_epoch + (if ix.remote_url.is_some() { REMOTE_TTL_SECS } else { ix.local_ttl })
 }
 

@@ -115,6 +115,21 @@ test "SitePack.open handles empty catalog and rejects malformed or truncated pac
     let bad_cat = valid.clone()
     bad_cat[160 + 8] = 9
     assert SitePack.open(bad_cat).is_none()
+
+    // Scope 0 n_docs sits at header offset 32 (8-byte little-endian f64).
+    let nan_docs = valid.clone()
+    for k in 0..8 { nan_docs[32 + k] = 0xFFu8 }
+    assert SitePack.open(nan_docs).is_none()
+
+    let neg_docs = valid.clone()
+    let neg_bits = std.f64.to_bits(-1.0)
+    for k in 0..8 { neg_docs[32 + k] = ((neg_bits >> (k * 8)) & 0xFFu64).to_u8() }
+    assert SitePack.open(neg_docs).is_none()
+
+    let huge_docs = valid.clone()
+    let huge_bits = std.f64.to_bits(999.0)
+    for k in 0..8 { huge_docs[32 + k] = ((huge_bits >> (k * 8)) & 0xFFu64).to_u8() }
+    assert SitePack.open(huge_docs).is_none()
 }
 
 test "NKA1 api pack round-trips GrimoireState identically for API and MCP" {

@@ -131,7 +131,10 @@ pub fn render_comparison(items: Vec<Project>) -> str {
                 7 => blood_text(p),
                 8 => if p.archived { "yes" } else { "no" },
                 9 => if p.has_package_blood { "yes" } else { "no" },
-                10 => if p.has_agent_skill() { "unreviewed (${md_escape(clean_summary(p.agent_skills[0].name, 200))})" } else { "none" },
+                10 => {
+                    let skills = listed_skills(p)
+                    if !skills.is_empty() { "unreviewed (${md_escape(clean_summary(skills[0].0, 200))})" } else { "none" }
+                },
                 11 => md_escape(clean_summary("https://github.com/${p.full_name}.git", 200)),
                 _ => md_escape(clean_summary(or_none(add_command(p)), 200)),
             }

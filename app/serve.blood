@@ -12,6 +12,9 @@ pub struct ServeConfig {
     pub base_url: str,
     /// Folder with the website's styles, fonts and SVG art.
     pub site_dir: str = "site",
+    /// Cached binary site pack for `site_pack_version` to avoid rebuilding search indexes and HTML per request.
+    site_pack: Option<core.SitePack> = .None,
+    site_pack_version: u64 = 0,
 }
 
 /// An answer before it becomes an `http.Response`.
@@ -85,6 +88,28 @@ priv fn site_query(query: str) -> core.SiteQuery {
     sq
 }
 
+/// Builds or refreshes the cached `SitePack` when the index version changed.
+priv fn ServeConfig.warm_site_pack(mut cfg: ServeConfig) {
+    if !cfg.index.error.is_empty() { return }
+    if cfg.site_pack.is_some() && cfg.site_pack_version == cfg.index.version { return }
+    cfg.site_pack = core.SitePack.open(core.encode_site_pack(cfg.index.state))
+    cfg.site_pack_version = cfg.index.version
+}
+
+priv fn render_home(cfg: ServeConfig, query: str) -> str {
+    let sq = site_query(query)
+    if cfg.site_pack is .Some(pack) && cfg.site_pack_version == cfg.index.version {
+        return core.render_pack_html(pack, sq)
+    }
+    core.render_site_html_with(cfg.index.state, sq)
+}
+
+/// Answers a GET for `path`, which starts with `/`, warming the cached `SitePack` on homepage hits.
+pub fn answer_get_cached(mut cfg: ServeConfig, path: str, query: str) -> Reply needs { std.sys.Fs } {
+    if path == "/" && cfg.index.error.is_empty() { cfg.warm_site_pack() }
+    answer_get(cfg, path, query)
+}
+
 /// Answers a GET for `path`, which starts with `/`.
 pub fn answer_get(cfg: ServeConfig, path: str, query: str) -> Reply needs { std.sys.Fs } {
     let rel = path[1..path.len()]
@@ -101,7 +126,7 @@ pub fn answer_get(cfg: ServeConfig, path: str, query: str) -> Reply needs { std.
     if !cfg.index.error.is_empty() { return problem(503, "Service Unavailable", "The index could not be loaded. Try again in a minute.") }
     let state = cfg.index.state
     if rel == "" {
-        return text_reply(200, "text/html; charset=utf-8", core.render_site_html_with(state, site_query(query)))
+        return text_reply(200, "text/html; charset=utf-8", render_home(cfg, query))
     }
     if core.render_swarm_path(state, rel) is .Some(art) { return text_reply(200, "image/svg+xml", art) }
     from_api_reply(core.answer_api_get(state, api_req))
@@ -157,7 +182,7 @@ priv layer PublicApp(move start: ServeConfig): http.App needs { std.sys.Fs, std.
                 }
                 answer_mcp_post(cfg, req.header("Origin"), headers, std.text.from_utf8_lossy(req.body_bytes()))
             } else {
-                answer_get(cfg, path, query)
+                answer_get_cached(mut cfg, path, query)
             }
         })
         let res = http.Response.bytes(reply.status, reply.body.clone())
@@ -177,6 +202,7 @@ pub fn run_serve(move cfg: ServeConfig, port: u16, bind_all: bool) -> u8
     cfg.index.local_ttl = LOCAL_TTL_SECS
     let (now_epoch, _) = now_epoch_and_iso()
     cfg.index.refresh(now_epoch)
+    cfg.warm_site_pack()
     if !cfg.index.error.is_empty() { std.sys.Stdio.eprintln("warn: ${cfg.index.error}") }
     std.sys.Stdio.eprintln("Serving ${cfg.index.state.projects.len()} projects at ${cfg.base_url} (MCP: /mcp, setup: /api/)")
     let options = http.ServeOptions {

@@ -385,3 +385,29 @@ test "the routing table compiles and reaches each handler" {
         }
     }
 }
+
+test "answer_get_cached warms SitePack once and invalidates on index reload" {
+    provide { std.sys.MemFs, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let cfg = sample_config()
+        assert cfg.site_pack.is_none()
+        let first = answer_get_cached(mut cfg, "/", "q=parser")
+        assert cfg.site_pack.is_some()
+        assert first.status == 200 && body_of(first) == body_of(answer_get(cfg, "/", "q=parser"))
+
+        let fresh = core.GrimoireState { last_sync_epoch: 1_700_001_000, last_sync_at: "2026-12-24T00:00:00Z" }
+        let p = core.Project.candidate("Orhun", "NewLib", "manual", 1_700_001_000)
+        p.description = "Streaming codec"
+        p.last_synced_epoch = 1_700_001_000
+        p.blood_bytes = 900
+        fresh.projects.push(p)
+        core.rank_projects(mut fresh.projects, 1_700_001_000)
+        save_state("/reloaded", fresh)?
+        cfg.index = Index { data_dir: "/reloaded", public_only: true }
+        cfg.index.refresh(2_000_000_000)
+        assert cfg.index.version == 1
+
+        let updated = answer_get_cached(mut cfg, "/", "q=streaming")
+        assert updated.status == 200 && body_of(updated).contains("NewLib")
+        assert cfg.site_pack_version == 1
+    }
+}

@@ -286,6 +286,7 @@ pub fn SitePack.open(move data: Vec<u8>) -> Option<SitePack> {
     for si in 0..PACK_SCOPE_COUNT {
         let base = 32 + si * 40
         let n_docs = std.f64.from_bits(std.bytes.load_u64_le(bytes, base))
+        if std.f64.is_nan(n_docs) || n_docs < 0.0 || n_docs > n.to_f64() { return .None }
         let n_terms = std.bytes.load_u32_le(bytes, base + 8).to_u64()
         let n_postings = std.bytes.load_u32_le(bytes, base + 12).to_u64()
         if n_terms > PACK_MAX_TERMS || n_postings > PACK_MAX_POSTINGS { return .None }
@@ -432,7 +433,7 @@ priv fn pack_select(pack: SitePack, sq: SiteQuery) -> (Vec<u64>, Vec<u64>, Vec<s
         let flags = bytes[meta + 9]
         if (flags & DOC_FLAG_GONE) != 0 { continue }
         let score = if scores.is_empty() { 0.0 } else { scores[i] }
-        if has_query && score <= 0.0 { continue }
+        if has_query && !(score > 0.0) { continue }
         if !live_query {
             let cat = bytes[meta + 8]
             if want_cat != 255u8 && cat != want_cat { continue }
