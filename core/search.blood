@@ -303,33 +303,6 @@ priv fn relevance_into(p: Project, words: Vec<(str, str)>, mut name_b: Vec<u64>,
     points
 }
 
-/// Counts matches without sorting or cloning matched projects.
-priv fn count_matches(projects: Vec<Project>, s: Search) -> u64 {
-    let words = stemmed_words(s.query)
-    let exact = ascii_lower(std.text.trim(s.query))
-    if words.is_empty() && !exact.is_empty() { return 0 }
-    let nw = words.len()
-    let name_b: Vec<u64> = Vec.with_capacity(nw)
-    let topics_b: Vec<u64> = Vec.with_capacity(nw)
-    let about_b: Vec<u64> = Vec.with_capacity(nw)
-    let kind_b: Vec<u64> = Vec.with_capacity(nw)
-    for _ in 0..nw {
-        name_b.push(0)
-        topics_b.push(0)
-        about_b.push(0)
-        kind_b.push(0)
-    }
-    let count = 0u64
-    for i in 0..projects.len() {
-        let p = projects[i]
-        if !passes(p, s) { continue }
-        if nw == 0 || relevance_into(p, words, mut name_b, mut topics_b, mut about_b, mut kind_b) > 0 {
-            count += 1
-        }
-    }
-    count
-}
-
 /// Counts unfiltered matches for each query word in a single pass over `projects`.
 priv fn count_words_unfiltered(projects: Vec<Project>, words: Vec<(str, str)>) -> Vec<u64> {
     let nw = words.len()
@@ -356,8 +329,7 @@ priv fn stemmed_words(query: str) -> Vec<(str, str)> {
 
 /// Projects that hold some words of the query but not all, best first. A rare word says more than a common one,
 /// so for "kafka consumer" a Kafka client comes before everything that consumes something.
-priv fn partial_matches(projects: Vec<Project>, s: Search, most: u64) -> Vec<Project> {
-    let words = stemmed_words(s.query)
+priv fn partial_matches(projects: Vec<Project>, s: Search, words: Vec<(str, str)>, most: u64) -> Vec<Project> {
     let out: Vec<Project> = []
     if words.len() < 2 || most == 0 { return out }
     let nw = words.len()
@@ -369,26 +341,36 @@ priv fn partial_matches(projects: Vec<Project>, s: Search, most: u64) -> Vec<Pro
     let kind_b: Vec<u64> = Vec.with_capacity(nw)
     let fit_buf: Vec<u64> = Vec.with_capacity(nw)
     for _ in 0..nw { holders.push(0) }
+    let scanned = 0u64
     for i in 0..projects.len() {
         let p = projects[i]
         if !passes(p, s) { continue }
+        scanned += 1
         word_fits_into(p, words, mut fit_buf, mut name_b, mut topics_b, mut about_b, mut kind_b)
+        let held = 0u64
         for k in 0..nw {
-            if fit_buf[k] > 0 { holders[k] += 1 }
+            if fit_buf[k] > 0 {
+                holders[k] += 1
+                held += 1
+            }
         }
-        fits.push((i, fit_buf.clone()))
+        if held > 0 && held < nw {
+            fits.push((i, fit_buf.clone()))
+        }
     }
-    let ranked: Vec<(f64, u64)> = []
+    if fits.is_empty() { return out }
+    let rarities: Vec<f64> = Vec.with_capacity(nw)
+    let scanned_f = scanned.to_f64()
+    for k in 0..nw {
+        rarities.push(std.f64.log1p(scanned_f / (1 + holders[k]).to_f64()))
+    }
+    let ranked: Vec<(f64, u64)> = Vec.with_capacity(fits.len())
     for (i, fit) in fits {
         let points = 0.0
-        let held = 0u64
-        for k in 0..fit.len() {
+        for k in 0..nw {
             if fit[k] == 0 { continue }
-            held += 1
-            let rarity = std.f64.log1p(fits.len().to_f64() / (1 + holders[k]).to_f64())
-            points += rarity * (1.0 + fit[k].to_f64() / 12.0)
+            points += rarities[k] * (1.0 + fit[k].to_f64() / 12.0)
         }
-        if held == 0 || held == fit.len() { continue }
         ranked.push((if projects[i].archived { 0.0 } else { points }, i))
     }
     ranked.sort_by(|a: (f64, u64), b: (f64, u64)| {
@@ -632,78 +614,312 @@ priv fn only_letters(w: str) -> bool {
     true
 }
 
-/// True when `a` and `b` differ by one letter added, dropped or changed, or by two neighbours swapped.
-priv fn is_one_slip(a: str, b: str) -> bool {
-    let slips = typing_distance(a, b)
-    if slips == 1 { return true }
-    if slips != 2 || a.len() != b.len() { return false }
-    let at = 0u64
-    while a.byte(at) == b.byte(at) { at += 1 }
-    at + 1 < a.len() && a.byte(at) == b.byte(at + 1) && a.byte(at + 1) == b.byte(at) && a[at + 2..a.len()] == b[at + 2..b.len()]
+/// True when `a` and `b` (already lowercase ASCII) differ by one byte added, dropped or changed, or two neighbours swapped.
+priv fn is_one_slip_bytes(ab: [u8], bb: [u8]) -> bool {
+    let alen = ab.len()
+    let blen = bb.len()
+    if alen == blen {
+        let at = 0u64
+        while at < alen && ab[at] == bb[at] { at += 1 }
+        if at == alen { return false }
+        let sub = for i in at + 1..alen {
+            if ab[i] != bb[i] { break false }
+        } else { true }
+        if sub { return true }
+        if at + 1 < alen && ab[at] == bb[at + 1] && ab[at + 1] == bb[at] {
+            for i in at + 2..alen {
+                if ab[i] != bb[i] { return false }
+            }
+            return true
+        }
+        return false
+    }
+    if alen + 1 == blen {
+        let at = 0u64
+        while at < alen && ab[at] == bb[at] { at += 1 }
+        for i in at..alen {
+            if ab[i] != bb[i + 1] { return false }
+        }
+        return true
+    }
+    if alen == blen + 1 {
+        let at = 0u64
+        while at < blen && ab[at] == bb[at] { at += 1 }
+        for i in at..blen {
+            if ab[i + 1] != bb[i] { return false }
+        }
+        return true
+    }
+    false
 }
 
-/// What a word that no project has was probably meant to be.
-priv enum Meant {
-    /// Close enough to search for.
-    Sure(str),
-    /// Close, but as likely a word of its own: "flask" is not "flash".
-    Maybe(str),
-}
-
-/// The word most projects use, or Blood's own packages in `known`, that is one typing slip from `word`. Short words
-/// and those with digits are left alone: `sha3` is not a slip for `sha2`.
-priv fn meant_word(projects: Vec<Project>, known: Vec<str>, word: str) -> Option<Meant> {
-    if word.len() < 5 || !only_letters(word) || known.contains(word) || known.contains("${word}s") { return .None }
-    let near: Vec<(str, u64)> = []
-    for w in known { if may_be_slip(word, w) && is_one_slip(word, w) { near.push((w.clone(), 1)) } }
-    for p in projects {
-        if p.is_gone() { continue }
-        for w in words_of("${p.name} ${p.description} ${std.text.join(p.topics, " ")}") {
-            if !may_be_slip(word, w) { continue }
-            let seen = false
-            for i in 0..near.len() { if near[i].0 == w { near[i].1 += 1; seen = true } }
-            if !seen && is_one_slip(word, w) { near.push((w.clone(), 1)) }
+/// Adds all-letter lowercase words (len >= 4) from `text` into `seen` and `order`, without allocating per-field strings.
+fn scan_known_words(text: str, mut seen: Set<str>, mut order: Vec<str>, mut scratch: std.bytes.Bytes) {
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let i = 0u64
+    while i < n {
+        while i < n && !is_search_word_byte(bytes[i]) { i += 1 }
+        if i >= n { break }
+        let from = i
+        let all_letters = true
+        let has_upper = false
+        while i < n && is_search_word_byte(bytes[i]) {
+            let b = bytes[i]
+            if b >= 'a' && b <= 'z' {
+                i += 1
+            } else if b >= 'A' && b <= 'Z' {
+                has_upper = true
+                i += 1
+            } else {
+                all_letters = false
+                i += 1
+            }
+        }
+        let wlen = i - from
+        if !all_letters || wlen < 4 { continue }
+        if !has_upper {
+            let wbytes = bytes[from..i]
+            if !seen.contains_bytes(wbytes) {
+                let s = text[from..i].clone()
+                seen.insert(s.clone())
+                order.push(s)
+            }
+        } else {
+            scratch.clear()
+            for j in from..i { scratch.push_byte(lower_byte(bytes[j])) }
+            if !seen.contains_bytes(scratch.view_of()) {
+                let s_opt: Option<str> = try scratch.to_str_ascii()
+                let s = s_opt ?? ascii_lower(text[from..i].clone())
+                seen.insert(s.clone())
+                order.push(s)
+            }
         }
     }
-    let best = ""
-    let most = 0u64
-    for (w, n) in near { if n > most { most = n; best = w.clone() } }
-    if best.is_empty() { return .None }
-    // Two letters swapped make no other word, and a long word has few neighbours. A short one has many.
-    let swapped = best.len() == word.len() && typing_distance(word, best) == 2
-    let changed = best.len() == word.len() && !swapped
-    if swapped || (changed && word.len() >= 8) || (!changed && word.len() >= 6) { .Some(.Sure(best)) } else { .Some(.Maybe(best)) }
 }
 
-/// A quick look before the slow one.
-priv fn may_be_slip(word: str, w: str) -> bool {
-    w.len() + 1 >= word.len() && w.len() <= word.len() + 1 && w.byte(0) == word.byte(0) && only_letters(w)
+/// Which source holds words known to be valid spellings even if no project has them.
+@derive(Copy)
+enum KnownKind {
+    Words,
+    Shipped,
+}
+
+priv struct MissWord {
+    query_idx: u64,
+    word: str,
+    near: Vec<(str, u64)>,
+    near_at: Map<str, u64>,
+}
+
+priv struct MeantResult {
+    meant: str = "",
+    ask: str = "",
+    words: Vec<(str, str)> = [],
+    counts: Vec<u64> = [],
+}
+
+@derive(Copy)
+priv enum NamedHint {
+    Unknown,
+    Named,
+    NotNamed,
+}
+
+priv fn build_known_words(kind: KnownKind, known_words: Vec<str>, shipped: Vec<ShippedPackage>) -> (Set<str>, Vec<str>) {
+    let seen: Set<str> = Set.with_capacity(256)
+    let order: Vec<str> = Vec.with_capacity(256)
+    let scratch = std.bytes.Bytes.with_capacity(48)
+    match kind {
+        .Words => {
+            for w in known_words {
+                if w.len() >= 4 && only_letters(w) && !seen.contains_str(w) {
+                    seen.insert(w.clone())
+                    order.push(w.clone())
+                }
+            }
+        }
+        .Shipped => {
+            let stds = std_parts()
+            for p in stds {
+                scan_known_words(p.name, mut seen, mut order, mut scratch)
+                scan_known_words(p.about, mut seen, mut order, mut scratch)
+            }
+            for p in shipped {
+                scan_known_words(p.name, mut seen, mut order, mut scratch)
+                scan_known_words(p.about, mut seen, mut order, mut scratch)
+            }
+        }
+    }
+    (seen, order)
+}
+
+/// Scans `text` token-by-token, updating candidate typo counts for all active `misses` in one pass.
+priv fn scan_meant_field(text: str, mut misses: Vec<MissWord>, min_len: u64, max_len: u64, mut scratch: std.bytes.Bytes) {
+    if text.is_empty() { return }
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let nm = misses.len()
+    let i = 0u64
+    while i < n {
+        while i < n && !is_search_word_byte(bytes[i]) { i += 1 }
+        if i >= n { break }
+        let start = i
+        let all_letters = true
+        let has_upper = false
+        while i < n && is_search_word_byte(bytes[i]) {
+            let b = bytes[i]
+            if b >= 'a' && b <= 'z' {
+                i += 1
+            } else if b >= 'A' && b <= 'Z' {
+                has_upper = true
+                i += 1
+            } else {
+                all_letters = false
+                i += 1
+            }
+        }
+        if !all_letters { continue }
+        let tlen = i - start
+        if tlen + 1 < min_len || tlen > max_len + 1 { continue }
+        let f0 = lower_byte(bytes[start])
+        let any_cand = for m in 0..nm {
+            let mw = misses[m].word
+            if tlen + 1 >= mw.len() && tlen <= mw.len() + 1 && f0 == mw.byte(0) { break true }
+        } else { false }
+        if !any_cand { continue }
+        let tok_str = ""
+        let have_str = false
+        let tbytes: [u8] = if has_upper {
+            scratch.clear()
+            for j in start..i { scratch.push_byte(lower_byte(bytes[j])) }
+            scratch.view_of()
+        } else {
+            bytes[start..i]
+        }
+        for m in 0..nm {
+            let mw = misses[m].word
+            if !(tlen + 1 >= mw.len() && tlen <= mw.len() + 1 && f0 == mw.byte(0)) { continue }
+            if !have_str {
+                tok_str = if has_upper {
+                    let s_opt: Option<str> = try scratch.to_str_ascii()
+                    s_opt ?? ascii_lower(text[start..i].clone())
+                } else {
+                    text[start..i].clone()
+                }
+                have_str = true
+            }
+            match misses[m].near_at.lookup_str(tok_str) {
+                .Some(idx) => { misses[m].near[idx].1 += 1 }
+                .None => {
+                    if is_one_slip_bytes(mw, tbytes) {
+                        let idx = misses[m].near.len()
+                        misses[m].near.push((tok_str.clone(), 1))
+                        misses[m].near_at.insert(tok_str.clone(), idx)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// True when `a` and `b` differ by two adjacent letters swapped (same length, exactly one transposition).
+priv fn is_swapped_pair(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let at = 0u64
+    while at < ab.len() && ab[at] == bb[at] { at += 1 }
+    if at + 1 >= ab.len() || ab[at] != bb[at + 1] || ab[at + 1] != bb[at] { return false }
+    for i in at + 2..ab.len() {
+        if ab[i] != bb[i] { return false }
+    }
+    true
 }
 
 /// The query with its mistyped words put right, or empty when no word needs it, and a question about the others.
-priv fn meant_query(projects: Vec<Project>, known: Vec<str>, query: str) -> (str, str) {
+/// Also returns the stemmed query words and their unfiltered counts so callers do not rescan `projects`.
+priv fn meant_query(projects: Vec<Project>, kind: KnownKind, known_words: Vec<str>, shipped: Vec<ShippedPackage>, query: str) -> MeantResult {
     let words = stemmed_words(query)
-    if words.is_empty() { return ("", "") }
+    if words.is_empty() { return MeantResult {} }
     let counts = count_words_unfiltered(projects, words)
+    let cand_idxs: Vec<u64> = []
+    for k in 0..words.len() {
+        let w = words[k].0
+        if counts[k] == 0 && w.len() >= 5 && only_letters(w) {
+            cand_idxs.push(k)
+        }
+    }
+    if cand_idxs.is_empty() {
+        return MeantResult { words, counts }
+    }
+    let (known_set, known_list) = build_known_words(kind, known_words, shipped)
+    let misses: Vec<MissWord> = []
+    let min_len = 1_000_000u64
+    let max_len = 0u64
+    for k in cand_idxs {
+        let w = words[k].0
+        if known_set.contains_str(w) || known_set.contains_str("${w}s") { continue }
+        let near: Vec<(str, u64)> = []
+        let near_at: Map<str, u64> = Map.new()
+        for kw in known_list {
+            if kw.len() + 1 >= w.len() && kw.len() <= w.len() + 1 && kw.byte(0) == w.byte(0) && is_one_slip_bytes(w, kw) {
+                let idx = near.len()
+                near.push((kw.clone(), 1))
+                near_at.insert(kw.clone(), idx)
+            }
+        }
+        if w.len() < min_len { min_len = w.len() }
+        if w.len() > max_len { max_len = w.len() }
+        misses.push(MissWord { query_idx: k, word: w.clone(), near, near_at })
+    }
+    if misses.is_empty() {
+        return MeantResult { words, counts }
+    }
+    let scratch = std.bytes.Bytes.with_capacity(max_len + 2)
+    for i in 0..projects.len() {
+        let p = projects[i]
+        if p.is_gone() { continue }
+        scan_meant_field(p.name, mut misses, min_len, max_len, mut scratch)
+        scan_meant_field(p.description, mut misses, min_len, max_len, mut scratch)
+        for t in p.topics {
+            scan_meant_field(t, mut misses, min_len, max_len, mut scratch)
+        }
+    }
     let out: Vec<str> = []
     let changed = false
     let ask = ""
+    let m_pos = 0u64
     for k in 0..words.len() {
         let w = words[k].0.clone()
-        if counts[k] == 0 {
-            match meant_word(projects, known, w) {
-                .Some(.Sure(m)) => {
-                    out.push(m)
+        if m_pos < misses.len() && misses[m_pos].query_idx == k {
+            let best = ""
+            let most = 0u64
+            for (cand, n) in misses[m_pos].near {
+                if n > most { most = n; best = cand.clone() }
+            }
+            m_pos += 1
+            if !best.is_empty() {
+                // Two letters swapped make no other word, and a long word has few neighbours. A short one has many.
+                let swapped = is_swapped_pair(w, best)
+                let changed_len = best.len() == w.len() && !swapped
+                if swapped || (changed_len && w.len() >= 8) || (!changed_len && w.len() >= 6) {
+                    out.push(best)
                     changed = true
                     continue
+                } else {
+                    ask.push(" Did you mean ${quoted(best)}?")
                 }
-                .Some(.Maybe(m)) => ask.push(" Did you mean ${quoted(m)}?"),
-                .None => {}
             }
         }
         out.push(w)
     }
-    (if changed { std.text.join(out, " ") } else { "" }, ask)
+    MeantResult {
+        meant: if changed { std.text.join(out, " ") } else { "" },
+        ask,
+        words,
+        counts,
+    }
 }
 
 /// Like `find_page`, but never leaves a searcher with nothing over one word too many: when few projects hold every
@@ -712,7 +928,13 @@ pub fn find_explained(projects: Vec<Project>, s: Search) -> Found { find_knowing
 
 /// `find_explained`, with words in `known` that are right though no project has them.
 fn find_knowing(projects: Vec<Project>, s: Search, known: Vec<str>) -> Found {
-    if names_a_project(projects, s.query) {
+    find_knowing_from(projects, s, .Words, known, [])
+}
+
+/// Shared implementation for `find_knowing` and `core.find_for` (building `known` lazily only on typo candidates).
+fn find_knowing_from(projects: Vec<Project>, s: Search, kind: KnownKind, known_words: Vec<str>, shipped: Vec<ShippedPackage>) -> Found {
+    let is_named = names_a_project(projects, s.query)
+    if is_named {
         // A pasted address finds its project too.
         let named = s.clone()
         named.query = repo_id(s.query)
@@ -720,40 +942,57 @@ fn find_knowing(projects: Vec<Project>, s: Search, known: Vec<str>) -> Found {
         if !found.items.is_empty() { return found }
     }
     let is_address = s.query.contains("/")
-    let (meant, ask) = if is_address { ("", "") } else { meant_query(projects, known, s.query) }
-    if !meant.is_empty() {
+    let mr = if is_address { MeantResult {} } else { meant_query(projects, kind, known_words, shipped, s.query) }
+    if !mr.meant.is_empty() {
         let right = s.clone()
-        right.query = meant.clone()
+        right.query = mr.meant.clone()
         // Every word put right is one that a project or Blood has, so nothing is left to put right again.
-        let found = with_partial(projects, right)
-        found.hint = "No project says ${quoted(s.query)}, so this is for ${quoted(meant)}.${if found.hint.is_empty() { "" } else { " ${found.hint}" }}"
-        found.meant = meant
+        let found = with_partial_ctx(projects, right, .Unknown, [], [])
+        found.hint = "No project says ${quoted(s.query)}, so this is for ${quoted(mr.meant)}.${if found.hint.is_empty() { "" } else { " ${found.hint}" }}"
+        found.meant = mr.meant
         return found
     }
-    let found = with_partial(projects, s)
-    if !ask.is_empty() { found.hint.push(ask) }
+    let named_hint = if is_named { NamedHint.Named } else { NamedHint.NotNamed }
+    let found = with_partial_ctx(projects, s, named_hint, mr.words, mr.counts)
+    if !mr.ask.is_empty() { found.hint.push(mr.ask) }
     found
 }
 
 /// The projects with every word, then those with some, and a hint on what they are.
-priv fn with_partial(projects: Vec<Project>, s: Search) -> Found {
+priv fn with_partial_ctx(projects: Vec<Project>, s: Search, named_hint: NamedHint, known_words: Vec<(str, str)>, known_counts: Vec<u64>) -> Found {
     let found = find_page(projects, s)
-    if found.total < ENOUGH && !names_a_project(projects, s.query) {
-        let full = found.total
-        let partial = partial_matches(projects, s, FILL_TO - full)
-        if !partial.is_empty() {
-            found.total = full + partial.len()
-            let at = if s.offset > full { s.offset - full } else { 0 }
-            while at < partial.len() && (s.limit == 0 || found.items.len() < s.limit) {
-                found.items.push(partial[at].clone())
-                at += 1
-            }
-            if !found.items.is_empty() {
-                found.hint = if full == 0 {
-                    let unfiltered = count_matches(projects, Search { query: s.query.clone(), limit: 1 })
-                    if unfiltered > 0 { "${why_nothing(projects, s)} These have only some of the words." } else { "No project has every word, so these have only some of them, closest first.${word_counts(projects, s.query)}" }
-                } else {
-                    "Only ${if full == 1 { "the first match has" } else { "matches 1 to $full have" }} every word. The rest have some of them."
+    if found.total < ENOUGH {
+        let is_named = match named_hint {
+            .Named => true,
+            .NotNamed => false,
+            .Unknown => names_a_project(projects, s.query),
+        }
+        if !is_named {
+            let full = found.total
+            let words = if known_words.is_empty() { stemmed_words(s.query) } else { known_words }
+            let partial = partial_matches(projects, s, words, FILL_TO - full)
+            if !partial.is_empty() {
+                found.total = full + partial.len()
+                let at = if s.offset > full { s.offset - full } else { 0 }
+                while at < partial.len() && (s.limit == 0 || found.items.len() < s.limit) {
+                    found.items.push(partial[at].clone())
+                    at += 1
+                }
+                if !found.items.is_empty() {
+                    found.hint = if full == 0 {
+                        if active_filter_count(s) == 0 {
+                            "No project has every word, so these have only some of them, closest first.${format_or_count_words(projects, words, known_counts)}"
+                        } else {
+                            let info = analyze_empty(projects, s, words)
+                            if info.unfiltered_hits > 0 {
+                                "${format_empty_info(projects, s, info, words, known_counts)} These have only some of the words."
+                            } else {
+                                "No project has every word, so these have only some of them, closest first.${format_or_count_words(projects, words, known_counts)}"
+                            }
+                        }
+                    } else {
+                        "Only ${if full == 1 { "the first match has" } else { "matches 1 to $full have" }} every word. The rest have some of them."
+                    }
                 }
             }
         }
@@ -762,7 +1001,7 @@ priv fn with_partial(projects: Vec<Project>, s: Search) -> Found {
     found.hint = if found.total > 0 {
         "There ${if found.total == 1 { "is 1 match" } else { "are ${found.total} matches" }}, and offset ${s.offset} is past the last one. Start again at offset 0."
     } else {
-        why_nothing(projects, s)
+        why_nothing_ctx(projects, s, known_words, known_counts)
     }
     found
 }
@@ -775,63 +1014,127 @@ priv fn names_a_project(projects: Vec<Project>, query: str) -> bool {
 }
 
 /// " Matches for each word alone, without filters: json: 3. ...", or nothing for a single word.
-priv fn word_counts(projects: Vec<Project>, query: str) -> str {
-    let words = stemmed_words(query)
+priv fn format_or_count_words(projects: Vec<Project>, words: Vec<(str, str)>, counts: Vec<u64>) -> str {
     if words.len() < 2 { return "" }
-    let counts = count_words_unfiltered(projects, words)
+    let used = if counts.len() == words.len() { counts } else { count_words_unfiltered(projects, words) }
     let out = " Matches for each word alone, without filters:"
-    for k in 0..words.len() { out.push(" ${words[k].0}: ${counts[k]}.") }
+    for k in 0..words.len() { out.push(" ${words[k].0}: ${used[k]}.") }
     out
+}
+
+@derive(Copy)
+priv struct EmptyInfo {
+    active_count: u64 = 0,
+    unfiltered_hits: u64 = 0,
+    drop_cat: u64 = 0,
+    drop_lic: u64 = 0,
+    drop_stars: u64 = 0,
+    drop_rel: u64 = 0,
+    drop_skill: u64 = 0,
+    drop_pure: u64 = 0,
+}
+
+priv fn active_filter_count(s: Search) -> u64 {
+    let n = 0u64
+    if s.category is .Some(_) { n += 1 }
+    if !s.license.is_empty() { n += 1 }
+    if s.min_stars > 0 { n += 1 }
+    if s.has_release { n += 1 }
+    if s.has_agent_skill { n += 1 }
+    if s.pure_only { n += 1 }
+    n
+}
+
+/// Computes all single-filter-dropped match counts and unfiltered match count in one pass over `projects`.
+priv fn analyze_empty(projects: Vec<Project>, s: Search, words: Vec<(str, str)>) -> EmptyInfo {
+    let info = EmptyInfo { active_count: active_filter_count(s) }
+    let has_cat = s.category is .Some(_)
+    let want_cat = match s.category {
+        .Some(c) => c,
+        .None => Category.Spells,
+    }
+    let has_lic = !s.license.is_empty()
+    let has_stars = s.min_stars > 0
+    let nw = words.len()
+    let name_b: Vec<u64> = Vec.with_capacity(nw)
+    let topics_b: Vec<u64> = Vec.with_capacity(nw)
+    let about_b: Vec<u64> = Vec.with_capacity(nw)
+    let kind_b: Vec<u64> = Vec.with_capacity(nw)
+    for _ in 0..nw {
+        name_b.push(0)
+        topics_b.push(0)
+        about_b.push(0)
+        kind_b.push(0)
+    }
+    let need_multi_fail = info.active_count > 1 && nw > 1
+    for i in 0..projects.len() {
+        let p = projects[i]
+        if p.is_gone() { continue }
+        let fails = 0u64
+        let fail_id = 0u8
+        if has_cat && p.category != want_cat { fails += 1; fail_id = 1 }
+        if has_lic && !ascii_eq_ignore_case(p.license, s.license) { fails += 1; fail_id = 2 }
+        if has_stars && p.stars < s.min_stars { fails += 1; fail_id = 3 }
+        if s.has_release && p.latest_release.is_empty() { fails += 1; fail_id = 4 }
+        if s.has_agent_skill && !p.has_agent_skill() { fails += 1; fail_id = 5 }
+        if s.pure_only && p.purity != .PureBlood { fails += 1; fail_id = 6 }
+        if fails >= 2 && !need_multi_fail { continue }
+        if nw > 0 && relevance_into(p, words, mut name_b, mut topics_b, mut about_b, mut kind_b) == 0 { continue }
+        info.unfiltered_hits += 1
+        if fails == 0 {
+            if has_cat { info.drop_cat += 1 }
+            if has_lic { info.drop_lic += 1 }
+            if has_stars { info.drop_stars += 1 }
+            if s.has_release { info.drop_rel += 1 }
+            if s.has_agent_skill { info.drop_skill += 1 }
+            if s.pure_only { info.drop_pure += 1 }
+        } else if fails == 1 {
+            match fail_id {
+                1 => info.drop_cat += 1,
+                2 => info.drop_lic += 1,
+                3 => info.drop_stars += 1,
+                4 => info.drop_rel += 1,
+                5 => info.drop_skill += 1,
+                _ => info.drop_pure += 1,
+            }
+        }
+    }
+    info
+}
+
+priv fn format_empty_info(projects: Vec<Project>, s: Search, info: EmptyInfo, words: Vec<(str, str)>, counts: Vec<u64>) -> str {
+    let notes = ""
+    if s.category is .Some(c) && info.drop_cat > 0 { notes.push(" Without category ${c.slug()}: ${info.drop_cat}.") }
+    if !s.license.is_empty() && info.drop_lic > 0 { notes.push(" Without license ${s.license}: ${info.drop_lic}.") }
+    if s.min_stars > 0 && info.drop_stars > 0 { notes.push(" Without min_stars ${s.min_stars}: ${info.drop_stars}.") }
+    if s.has_release && info.drop_rel > 0 { notes.push(" Without has_release: ${info.drop_rel}.") }
+    if s.has_agent_skill && info.drop_skill > 0 { notes.push(" Without has_agent_skill: ${info.drop_skill}.") }
+    if s.pure_only && info.drop_pure > 0 { notes.push(" Without pure_only: ${info.drop_pure}.") }
+    if !notes.is_empty() { return "Nothing matches with every filter on. Matches with one filter dropped:$notes" }
+    if info.active_count > 1 && words.len() > 1 && info.unfiltered_hits > 0 {
+        return "Nothing matches with every filter on, and dropping any one is not enough. Without filters: ${info.unfiltered_hits}."
+    }
+    if words.len() > 1 { return "No project has every word.${format_or_count_words(projects, words, counts)}" }
+    if info.active_count > 1 { return "Dropping any one filter is not enough. Drop several, or try another word." }
+    "No project matches. Try another word for the same thing, or browse a category instead."
+}
+
+priv fn why_nothing_ctx(projects: Vec<Project>, s: Search, known_words: Vec<(str, str)>, known_counts: Vec<u64>) -> str {
+    let words = if known_words.is_empty() { stemmed_words(s.query) } else { known_words }
+    if words.is_empty() && !std.text.trim(s.query).is_empty() {
+        return "The search holds no letters or digits. Use one to three words for what you need."
+    }
+    if active_filter_count(s) == 0 {
+        if words.len() > 1 { return "No project has every word.${format_or_count_words(projects, words, known_counts)}" }
+        return "No project matches. Try another word for the same thing, or browse a category instead."
+    }
+    let info = analyze_empty(projects, s, words)
+    format_empty_info(projects, s, info, words, known_counts)
 }
 
 /// Says why a search came back empty: how much each filter hides, or how often each word matches alone.
 pub fn why_nothing(projects: Vec<Project>, s: Search) -> str {
-    if query_words(s.query).is_empty() && !std.text.trim(s.query).is_empty() { return "The search holds no letters or digits. Use one to three words for what you need." }
-    let tries: Vec<(str, Search)> = []
-    if s.category is .Some(c) {
-        let t = s.clone()
-        t.category = .None
-        tries.push(("category ${c.slug()}", t))
-    }
-    if !s.license.is_empty() {
-        let t = s.clone()
-        t.license = ""
-        tries.push(("license ${s.license}", t))
-    }
-    if s.min_stars > 0 {
-        let t = s.clone()
-        t.min_stars = 0
-        tries.push(("min_stars ${s.min_stars}", t))
-    }
-    if s.has_release {
-        let t = s.clone()
-        t.has_release = false
-        tries.push(("has_release", t))
-    }
-    if s.has_agent_skill {
-        let t = s.clone()
-        t.has_agent_skill = false
-        tries.push(("has_agent_skill", t))
-    }
-    if s.pure_only {
-        let t = s.clone()
-        t.pure_only = false
-        tries.push(("pure_only", t))
-    }
-    let notes = ""
-    for (name, without) in tries {
-        let n = count_matches(projects, without)
-        if n > 0 { notes.push(" Without $name: $n.") }
-    }
-    if !notes.is_empty() { return "Nothing matches with every filter on. Matches with one filter dropped:$notes" }
-    let words = query_words(s.query)
-    if tries.len() > 1 && words.len() > 1 {
-        let n = count_matches(projects, Search { query: s.query.clone(), limit: 1 })
-        if n > 0 { return "Nothing matches with every filter on, and dropping any one is not enough. Without filters: $n." }
-    }
-    if words.len() > 1 { return "No project has every word.${word_counts(projects, s.query)}" }
-    if tries.len() > 1 { return "Dropping any one filter is not enough. Drop several, or try another word." }
-    "No project matches. Try another word for the same thing, or browse a category instead."
+    why_nothing_ctx(projects, s, [], [])
 }
 
 /// `owner/repo` from what people paste: a GitHub address, a clone address or the plain name.

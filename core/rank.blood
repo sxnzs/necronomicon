@@ -76,22 +76,27 @@ pub fn rank_projects(mut projects: Vec<Project>, now_epoch: i64) {
 /// Returns newly unearthed or fast-rising projects up to `limit`.
 pub fn rising_projects(projects: Vec<Project>, now_epoch: i64, limit: u64) -> Vec<Project> {
     let window = 14 * SECS_PER_DAY
-    let candidates: Vec<Project> = []
-    for p in projects {
+    let idxs: Vec<u64> = []
+    for i in 0..projects.len() {
+        let p = projects[i]
+        if p.is_gone() { continue }
         let recently_seen = now_epoch > 0 && p.first_seen_epoch > 0 && (now_epoch - p.first_seen_epoch) <= window
         let rising = p.stars_delta > 0 || p.forks_delta > 0
-        let recent_push = recency_points(p.pushed_at, now_epoch) >= 14.0
-        if (recently_seen || rising || recent_push) && !p.is_gone() {
-            candidates.push(p.clone())
+        if recently_seen || rising || recency_points(p.pushed_at, now_epoch) >= 14.0 {
+            idxs.push(i)
         }
     }
-    candidates.sort_by(|a: Project, b: Project| {
+    idxs.sort_by(|ai: u64, bi: u64| {
+        let a = projects[ai]
+        let b = projects[bi]
         if a.stars_delta > b.stars_delta { return .Less }
         if a.stars_delta < b.stars_delta { return .Greater }
         cmp_project_desc(a, b)
     })
-    if limit == 0 || candidates.len() <= limit { return candidates }
-    candidates.slice(0, limit)
+    let take = if limit == 0 || idxs.len() <= limit { idxs.len() } else { limit }
+    let out: Vec<Project> = Vec.with_capacity(take)
+    for k in 0..take { out.push(projects[idxs[k]].clone()) }
+    out
 }
 
 /// Filters ranked projects by query, optional category, purity, and limit.

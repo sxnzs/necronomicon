@@ -35,3 +35,35 @@ test "computes share snapshot metrics and delta" {
     assert snap.catalog_blood_pct > 89.9
     assert snap.blood_vs_rust_pct > 1.9
 }
+
+test "rising_projects sorts by delta then score then name and respects limit and gone" {
+    let a = Project.candidate("a", "beta", "manual", 1_700_000_000)
+    a.stars_delta = 5
+    a.score = 10.0
+    let b = Project.candidate("b", "Alpha", "manual", 1_700_000_000)
+    b.stars_delta = 5
+    b.score = 10.0
+    let c = Project.candidate("c", "high-score", "manual", 1_700_000_000)
+    c.stars_delta = 5
+    c.score = 20.0
+    let d = Project.candidate("d", "top-delta", "manual", 1_700_000_000)
+    d.stars_delta = 9
+    let gone = Project.candidate("e", "gone", "manual", 1_700_000_000)
+    gone.stars_delta = 100
+    gone.times_missing = 3
+    let old = Project.candidate("f", "old", "manual", 1_600_000_000)
+    old.pushed_at = "2020-01-01T00:00:00Z"
+
+    let list: Vec<Project> = [a, b, c, d, gone, old]
+    let all_rising = rising_projects(list, 1_700_000_000, 0)
+    assert all_rising.len() == 4
+    assert all_rising[0].full_name == "d/top-delta"
+    assert all_rising[1].full_name == "c/high-score"
+    assert all_rising[2].full_name == "a/beta"
+    assert all_rising[3].full_name == "b/Alpha"
+
+    let top2 = rising_projects(list, 1_700_000_000, 2)
+    assert top2.len() == 2
+    assert top2[0].full_name == "d/top-delta"
+    assert top2[1].full_name == "c/high-score"
+}

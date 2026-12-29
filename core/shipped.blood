@@ -72,22 +72,69 @@ priv fn is_shape_word(w: str) -> bool {
     }
 }
 
-/// True when `long` is `word` as a plural or with "ing". Very short words are too alike: "ios" is not many "io".
-priv fn is_ending_of(long: str, word: str) -> bool {
-    (word.len() >= 3 && long == "${word}s") || (word.len() >= 4 && long == "${word}ing")
+priv fn bytes_prefix_eq(a: [u8], b: [u8], len: u64) -> bool {
+    for i in 0..len {
+        if a[i] != b[i] { return false }
+    }
+    true
 }
 
-/// 3 when a word of `field` is `word` or its plural, 2 when a word starts the way a long `word` does. Stricter than
-/// the search of projects, because the answer says to look there first: "docker" is not about "dock badges".
-priv fn shipped_fit(field: Vec<str>, word: str, stem: str) -> u64 {
+/// 3 when lowercase token `tok` is `word` or its plural/"ing", 2 when it starts the way a long `word` does.
+priv fn shipped_token_fit(tok: [u8], word: [u8], stem: [u8]) -> u64 {
+    let tlen = tok.len()
+    let wlen = word.len()
+    if tlen == wlen && bytes_prefix_eq(tok, word, wlen) { return 3 }
+    if wlen >= 3 && tlen == wlen + 1 && tok[wlen] == 's' && bytes_prefix_eq(tok, word, wlen) { return 3 }
+    if wlen >= 4 && tlen == wlen + 3 && tok[wlen] == 'i' && tok[wlen + 1] == 'n' && tok[wlen + 2] == 'g' && bytes_prefix_eq(tok, word, wlen) { return 3 }
+    if tlen >= 3 && wlen == tlen + 1 && word[tlen] == 's' && bytes_prefix_eq(tok, word, tlen) { return 3 }
+    if tlen >= 4 && wlen == tlen + 3 && word[tlen] == 'i' && word[tlen + 1] == 'n' && word[tlen + 2] == 'g' && bytes_prefix_eq(tok, word, tlen) { return 3 }
+    // A user interface by any name: `tui`, `gui`.
+    if wlen == 2 && word[0] == 'u' && word[1] == 'i' && tlen == 3 && tok[1] == 'u' && tok[2] == 'i' { return 3 }
+    if stem.len() >= 5 && wlen >= 6 && tlen >= stem.len() && bytes_prefix_eq(tok, stem, stem.len()) { return 2 }
+    0
+}
+
+/// Stricter than project search, because the answer says to look here first: "docker" is not about "dock badges".
+priv fn shipped_field_fit(text: str, word: str, stem: str, mut scratch: std.bytes.Bytes) -> u64 {
+    if text.is_empty() { return 0 }
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let wb: [u8] = word
+    let sb: [u8] = stem
     let best = 0u64
-    for f in field {
-        if f == word || is_ending_of(f, word) || is_ending_of(word, f) { return 3 }
-        // A user interface by any name: `tui`, `gui`.
-        if word == "ui" && f.len() == 3 && f.ends_with("ui") { return 3 }
-        if stem.len() >= 5 && word.len() >= 6 && f.starts_with(stem) { best = 2 }
+    let i = 0u64
+    while i < n {
+        while i < n && !is_search_word_byte(bytes[i]) { i += 1 }
+        if i >= n { break }
+        let start = i
+        let has_upper = false
+        while i < n && is_search_word_byte(bytes[i]) {
+            let b = bytes[i]
+            if b >= 'A' && b <= 'Z' { has_upper = true }
+            i += 1
+        }
+        let got = if has_upper {
+            scratch.clear()
+            for j in start..i { scratch.push_byte(lower_byte(bytes[j])) }
+            shipped_token_fit(scratch.view_of(), wb, sb)
+        } else {
+            shipped_token_fit(bytes[start..i], wb, sb)
+        }
+        if got == 3 { return 3 }
+        if got > best { best = got }
     }
     best
+}
+
+priv fn score_shipped_pkg(pkg: ShippedPackage, words: Vec<(str, str)>, mut scratch: std.bytes.Bytes) -> u64 {
+    let total = 0u64
+    for (word, stem) in words {
+        // A whole word or its start, never a part from the middle: "ui" is not in "build".
+        let got = 4 * shipped_field_fit(pkg.name, word, stem, mut scratch) + shipped_field_fit(pkg.about, word, stem, mut scratch)
+        if got == 0 { return 0 }
+        total += got
+    }
+    total
 }
 
 /// What Blood ships that fits every telling word of the query, best first.
@@ -96,35 +143,35 @@ pub fn find_shipped(shipped: Vec<ShippedPackage>, query: str) -> Vec<ShippedPack
     for (w, stem) in stemmed_words(query) { if !is_shape_word(w) { words.push((w.clone(), stem.clone())) } }
     let out: Vec<ShippedPackage> = []
     if words.is_empty() { return out }
-    let hits: Vec<(u64, ShippedPackage)> = []
-    let all = std_parts()
-    for s in shipped { all.push(s.clone()) }
-    for s in all {
-        let name = words_of(s.name)
-        let about = words_of(s.about)
-        let total = 0u64
-        for (word, stem) in words {
-            // A whole word or its start, never a part from the middle: "ui" is not in "build".
-            let got = 4 * shipped_fit(name, word, stem) + shipped_fit(about, word, stem)
-            if got == 0 { total = 0; break }
-            total += got
-        }
-        if total > 0 { hits.push((total, s.clone())) }
+    let stds = std_parts()
+    let std_len = stds.len()
+    let scratch = std.bytes.Bytes.with_capacity(48)
+    let hits: Vec<(u64, u64)> = []
+    for i in 0..std_len {
+        let total = score_shipped_pkg(stds[i], words, mut scratch)
+        if total > 0 { hits.push((total, i)) }
     }
-    hits.sort_by(|a: (u64, ShippedPackage), b: (u64, ShippedPackage)| {
+    for i in 0..shipped.len() {
+        let total = score_shipped_pkg(shipped[i], words, mut scratch)
+        if total > 0 { hits.push((total, std_len + i)) }
+    }
+    hits.sort_by(|a: (u64, u64), b: (u64, u64)| {
         if a.0 > b.0 { return .Less }
         if a.0 < b.0 { return .Greater }
+        let an = if a.1 < std_len { stds[a.1].name } else { shipped[a.1 - std_len].name }
+        let bn = if b.1 < std_len { stds[b.1].name } else { shipped[b.1 - std_len].name }
         // `sql` before `sql.pg`.
-        if a.1.name.len() != b.1.name.len() { return if a.1.name.len() < b.1.name.len() { .Less } else { .Greater } }
-        std.text.cmp(a.1.name, b.1.name)
+        if an.len() != bn.len() { return if an.len() < bn.len() { .Less } else { .Greater } }
+        std.text.cmp(an, bn)
     })
-    for (points, s) in hits {
+    for (points, idx) in hits {
         // Far behind the best one means that it only mentions the word.
         if out.len() >= SHIPPED_SHOWN || points * 2 < hits[0].0 { break }
+        let pkg = if idx < std_len { stds[idx] } else { shipped[idx - std_len] }
         // `sql`, `sql.pg` and `sql.sqlite` share one description, so one of them is enough.
         let told = false
-        for have in out { if have.about == s.about { told = true } }
-        if !told { out.push(s.clone()) }
+        for have in out { if have.about == pkg.about { told = true } }
+        if !told { out.push(pkg.clone()) }
     }
     out
 }
@@ -143,11 +190,7 @@ pub fn shipped_hint(shipped: Vec<ShippedPackage>, query: str) -> str {
 
 /// `find_explained` over the whole index, with what Blood ships itself named first.
 pub fn find_for(state: GrimoireState, s: Search) -> Found {
-    let known: Vec<str> = []
-    let all = std_parts()
-    for p in state.shipped { all.push(p.clone()) }
-    for p in all { for w in words_of("${p.name} ${p.about}") { add_unique_str(mut known, w) } }
-    let found = find_knowing(state.projects, s, known)
+    let found = find_knowing_from(state.projects, s, .Shipped, [], state.shipped)
     let own = shipped_hint(state.shipped, if found.meant.is_empty() { s.query } else { found.meant })
     if !own.is_empty() { found.hint = if found.hint.is_empty() { own } else { "$own ${found.hint}" } }
     found

@@ -87,3 +87,16 @@ test "a very long description is cut between two characters" {
     assert long.len() == 205 && long.ends_with("\u{e9}...")
     assert cut_to("short", ABOUT_LONGEST) == "short"
 }
+
+test "shipped matching handles uppercase tokens, endings, and ui aliases without allocating" {
+    let list: Vec<ShippedPackage> = [
+        ShippedPackage { name: "tui", about: "Full-screen TERMINAL interfaces" },
+        ShippedPackage { name: "http", about: "WEBSOCKETS and SSE servers" },
+        ShippedPackage { name: "serial", about: "Streaming serializer" },
+    ]
+    assert find_shipped(list, "ui")[0].name == "tui"
+    assert find_shipped(list, "websocket")[0].name == "http"
+    assert find_shipped(list, "terminal")[0].name == "tui"
+    assert find_shipped(list, "streaming")[0].name == "serial"
+    assert find_shipped(list, "serialize")[0].name == "serial"
+}

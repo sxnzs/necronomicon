@@ -120,3 +120,32 @@ test "vials are filled to scale, and Blood's fills with the index" {
     state.latest_share = .Some(compute_share_snapshot([], 198, 0, 0, [LanguageCensusEntry { language: "Small", repo_count: 4 }], 1_700_000_000, "", false, ""))
     assert render_site_html(state).contains("cy=\"121.5\"")
 }
+
+test "beloved_projects sorts by love then score then case-sensitive full_name and respects limit" {
+    let p_a = Project.candidate("A", "one", "manual", 1)
+    p_a.stars = 5
+    p_a.score = 10.0
+    let p_b = Project.candidate("b", "two", "manual", 1)
+    p_b.stars = 5
+    p_b.score = 10.0
+    let p_c = Project.candidate("c", "high", "manual", 1)
+    p_c.stars = 3
+    p_c.discord_mentions.push(DiscordMention { message_id: "1", channel_id: "2", author: "", timestamp: "", excerpt: "", url: "", reactions: 2 })
+    p_c.score = 20.0
+    let p_d = Project.candidate("d", "most", "manual", 1)
+    p_d.stars = 8
+    let p_zero = Project.candidate("e", "zero", "manual", 1)
+
+    let all: Vec<Project> = [p_b, p_a, p_c, p_d, p_zero]
+    let ranked = beloved_projects(all, 0)
+    assert ranked.len() == 4
+    assert ranked[0].full_name == "d/most"
+    assert ranked[1].full_name == "c/high"
+    assert ranked[2].full_name == "A/one"
+    assert ranked[3].full_name == "b/two"
+
+    let top2 = beloved_projects(all, 2)
+    assert top2.len() == 2
+    assert top2[0].full_name == "d/most"
+    assert top2[1].full_name == "c/high"
+}

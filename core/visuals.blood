@@ -257,19 +257,26 @@ pub fn Project.belongs(p: Project) -> bool {
 
 /// Projects people love most, best first. Projects nobody has starred or reacted to are left out.
 pub fn beloved_projects(projects: Vec<Project>, limit: u64) -> Vec<Project> {
-    let out: Vec<Project> = []
-    for p in projects {
-        if p.love() > 0 && p.belongs() && !p.is_gone() { out.push(p.clone()) }
+    let rows: Vec<(u64, u64)> = []
+    for i in 0..projects.len() {
+        let p = projects[i]
+        if p.is_gone() || !p.belongs() { continue }
+        let love = p.love()
+        if love > 0 { rows.push((i, love)) }
     }
-    out.sort_by(|a: Project, b: Project| {
-        if a.love() > b.love() { return .Less }
-        if a.love() < b.love() { return .Greater }
-        if a.score > b.score { return .Less }
-        if a.score < b.score { return .Greater }
-        std.text.cmp(a.full_name, b.full_name)
+    rows.sort_by(|a: (u64, u64), b: (u64, u64)| {
+        if a.1 > b.1 { return .Less }
+        if a.1 < b.1 { return .Greater }
+        let pa = projects[a.0]
+        let pb = projects[b.0]
+        if pa.score > pb.score { return .Less }
+        if pa.score < pb.score { return .Greater }
+        std.text.cmp(pa.full_name, pb.full_name)
     })
-    if limit == 0 || out.len() <= limit { return out }
-    out.slice(0, limit)
+    let take = if limit == 0 || rows.len() <= limit { rows.len() } else { limit }
+    let out: Vec<Project> = Vec.with_capacity(take)
+    for k in 0..take { out.push(projects[rows[k].0].clone()) }
+    out
 }
 
 pub fn join_tags(tags: Vec<str>) -> str {
