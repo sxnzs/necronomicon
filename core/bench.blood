@@ -103,3 +103,77 @@ pub fn bench_encode_decode_state(mut b: std.perf.Bencher) -> u64 {
     }
     acc
 }
+
+priv fn bench_shipped_list(count: u64) -> Vec<ShippedPackage> {
+    let out: Vec<ShippedPackage> = Vec.with_capacity(count)
+    for i in 0..count {
+        out.push(ShippedPackage {
+            name: "pkg_$i",
+            about: "Shipped package #$i for networking, serialization, databases, and terminal widgets",
+            early: i % 5 == 0,
+        })
+    }
+    out
+}
+
+pub fn bench_find_for_partial(mut b: std.perf.Bencher) -> u64 {
+    let state = bench_catalog(400)
+    state.shipped = bench_shipped_list(50)
+    let q = Search { query: "json parser spaceship", limit: 25 }
+    let acc = 0u64
+    while b.step() {
+        let found = find_for(state, q)
+        acc = acc.wrapping_add(found.total)
+    }
+    acc
+}
+
+pub fn bench_find_for_typo(mut b: std.perf.Bencher) -> u64 {
+    let state = bench_catalog(400)
+    state.shipped = bench_shipped_list(50)
+    let q = Search { query: "termnal", limit: 25 }
+    let acc = 0u64
+    while b.step() {
+        let found = find_for(state, q)
+        acc = acc.wrapping_add(found.total)
+    }
+    acc
+}
+
+pub fn bench_why_nothing_filtered(mut b: std.perf.Bencher) -> u64 {
+    let state = bench_catalog(400)
+    let q = Search {
+        query: "json parser",
+        category: .Some(.Relics),
+        license: "BSD-3-Clause",
+        min_stars: 500,
+        pure_only: true,
+    }
+    let acc = 0u64
+    while b.step() {
+        acc = acc.wrapping_add(why_nothing(state.projects, q).len())
+    }
+    acc
+}
+
+pub fn bench_rising_and_beloved(mut b: std.perf.Bencher) -> u64 {
+    let state = bench_catalog(400)
+    for i in 0..state.projects.len() {
+        state.projects[i].stars_delta = (i % 7).to_i64()
+        state.projects[i].discord_mentions.push(DiscordMention {
+            message_id: "$i",
+            channel_id: DEFAULT_DISCORD_CHANNEL_ID,
+            author: "",
+            timestamp: "",
+            excerpt: "",
+            url: "",
+            reactions: i % 5,
+        })
+    }
+    let acc = 0u64
+    while b.step() {
+        acc = acc.wrapping_add(rising_projects(state.projects, 1_700_000_000, 8).len())
+        acc = acc.wrapping_add(beloved_projects(state.projects, 12).len())
+    }
+    acc
+}

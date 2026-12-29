@@ -244,3 +244,97 @@ test "the name of a deleted project still finds others like it" {
     gone.times_missing = 3
     assert !find_explained([gone, told("jsonlib", "json library")], Search { query: "json-client" }).items.is_empty()
 }
+
+test "single-pass why_nothing reports every single-filter drop in order" {
+    let base = told("match-cat", "json codec")
+    base.category = .Relics
+    base.license = "MIT"
+    base.stars = 50
+    base.latest_release = "v1.0.0"
+    base.agent_skills = [AgentSkill { name: "json", path: "SKILL.md" }]
+    base.skills_commit = "a".repeat(40)
+    base.purity = .PureBlood
+
+    let miss_cat = base.clone()
+    miss_cat.full_name = "o/miss-cat"
+    miss_cat.category = .Charms
+    let miss_lic = base.clone()
+    miss_lic.full_name = "o/miss-lic"
+    miss_lic.license = "Apache-2.0"
+    let miss_stars = base.clone()
+    miss_stars.full_name = "o/miss-stars"
+    miss_stars.stars = 1
+    let miss_rel = base.clone()
+    miss_rel.full_name = "o/miss-rel"
+    miss_rel.latest_release = ""
+    let miss_skill = base.clone()
+    miss_skill.full_name = "o/miss-skill"
+    miss_skill.agent_skills = []
+    let miss_pure = base.clone()
+    miss_pure.full_name = "o/miss-pure"
+    miss_pure.purity = .Hybrid
+    let miss_two = base.clone()
+    miss_two.full_name = "o/miss-two"
+    miss_two.license = "BSD-3-Clause"
+    miss_two.stars = 0
+
+    let all: Vec<Project> = [miss_cat, miss_lic, miss_stars, miss_rel, miss_skill, miss_pure, miss_two.clone()]
+    let msg = why_nothing(all, Search {
+        query: "json",
+        category: .Some(.Relics),
+        license: "MIT",
+        min_stars: 10,
+        has_release: true,
+        has_agent_skill: true,
+        pure_only: true,
+    })
+    let expected = "Nothing matches with every filter on. Matches with one filter dropped: Without category relics: 1. Without license MIT: 1. Without min_stars 10: 1. Without has_release: 1. Without has_agent_skill: 1. Without pure_only: 1."
+    assert msg == expected
+    // Dropping any one filter fails when only miss_two exists.
+    let multi = why_nothing([miss_two], Search { query: "json codec", license: "MIT", min_stars: 10 })
+    assert multi == "Nothing matches with every filter on, and dropping any one is not enough. Without filters: 1."
+    let multi_one_word = why_nothing([told("z", "json")], Search { query: "json", license: "MIT", min_stars: 10 })
+    assert multi_one_word == "Dropping any one filter is not enough. Drop several, or try another word."
+}
+
+test "partial_matches keeps IDF rarity ordering when full matches exist and skips archived first" {
+    let all: Vec<Project> = [
+        told("both", "common rareword"),
+        told("c1", "common stuff"),
+        told("c2", "common things"),
+        told("c3", "common alpha"),
+        told("c4", "common beta"),
+        told("c5", "common gamma"),
+        told("arch", "rareword"),
+        told("only-rare", "rareword"),
+    ]
+    all[6].archived = true
+    let found = find_explained(all, Search { query: "common rareword", limit: 15 })
+    assert found.items[0].name == "both"
+    assert found.items[1].name == "only-rare"
+    assert found.items[found.items.len() - 1].name == "arch"
+    assert found.hint.contains("first match has every word")
+}
+
+test "multi-word typo correction scans uppercase fields and topics in one pass" {
+    let a = told("batatui", "TERMINAL user interfaces")
+    let b = told("painter", "Paint canvas")
+    b.topics = ["PIXEL", "RENDERER"]
+    let c = told("cards", "flash cards")
+    let all: Vec<Project> = [a, b, c]
+    let found = find_explained(all, Search { query: "termnal renderre", limit: 15 })
+    assert found.meant == "terminal renderer"
+    assert found.hint.contains("\"terminal renderer\"")
+    let maybe = find_explained(all, Search { query: "flask", limit: 15 })
+    assert maybe.meant.is_empty() && maybe.hint.contains("Did you mean \"flash\"?")
+}
+
+test "named project filtered out does not pull in lookalikes" {
+    let named = told("json-client", "json client tool")
+    named.license = "Apache-2.0"
+    let other = told("other", "json library")
+    other.license = "MIT"
+    let found = find_explained([named, other], Search { query: "json-client", license: "MIT" })
+    assert found.items.is_empty()
+    assert found.hint.contains("Without license MIT: 1.")
+}
