@@ -3,9 +3,82 @@ namespace app
 
 const MAX_REQUEST_BYTES: u64 = 65_536
 const MAX_ASSET_BYTES: u64 = 8_388_608
+const MAX_CACHED_ASSETS: u64 = 128
+const MAX_ASSET_CACHE_BYTES: u64 = 16_777_216
+const LIVE_SEARCH_MAX_RESULTS: u64 = 120
+const MAX_CONNS: u64 = 256
+const IDLE_TIMEOUT_MS: u64 = 15_000
+const WRITE_TIMEOUT_MS: u64 = 10_000
+const READ_PROGRESS_MS: u64 = 5_000
 const LOCAL_TTL_SECS: i64 = 30
 const ANY_ADDRESS: u32 = 0
 const JSON: str = "application/json"
+
+pub struct CachedAsset {
+    pub content_type: str,
+    pub body: Vec<u8>,
+}
+
+/// Precomputed indexes, HTML templates, and rendered documents for one `Index` generation.
+pub struct ServeCache {
+    pub ready: bool = false,
+    pub generation: u64 = 0,
+    pub base_url: str = "",
+    pub index_all: core.SiteIndex = core.empty_site_index(),
+    pub index_name: core.SiteIndex = core.empty_site_index(),
+    pub index_about: core.SiteIndex = core.empty_site_index(),
+    pub render: core.RenderCache = core.RenderCache.new(),
+    pub index_html: Vec<u8> = [],
+    pub grimoire_md: Vec<u8> = [],
+    pub skill_md: Vec<u8> = [],
+    pub llms_txt: Vec<u8> = [],
+    pub openapi_json: Vec<u8> = [],
+    pub api_docs_html: Vec<u8> = [],
+    pub not_found_html: Vec<u8> = [],
+    pub swarm: Map<str, Vec<u8>> = Map.new(),
+}
+
+priv fn ServeCache.matches(cache: ServeCache, generation: u64, base_url: str) -> bool {
+    cache.ready && cache.generation == generation && cache.base_url == base_url
+}
+
+/// Builds every per-snapshot index, pre-rendered page, and `swarm/*.svg` drawing for `state`.
+pub fn build_serve_cache(state: core.GrimoireState, base_url: str, generation: u64) -> ServeCache {
+    let index_all = core.build_site_index(state, "all")
+    let index_name = core.build_site_index(state, "name")
+    let index_about = core.build_site_index(state, "about")
+    let render = core.RenderCache.build(state, true)
+    let index_html = std.bytes.of_str(core.render_site_html_cached(state, index_all, core.SiteQuery { live: true }, mut render))
+    let grimoire_md = std.bytes.of_str(core.render_grimoire_md(state))
+    let skill_md = std.bytes.of_str(core.render_agent_skill_md())
+    let llms_txt = std.bytes.of_str(core.render_llms_txt(state, base_url, true))
+    let openapi_json = std.bytes.of_str(core.render_openapi_json(base_url, true))
+    let api_docs_html = std.bytes.of_str(core.render_docs_page(state, base_url, true))
+    let not_found_html = std.bytes.of_str(core.render_not_found_html(base_url))
+    let swarm: Map<str, Vec<u8>> = Map.with_capacity(12)
+    for path in core.swarm_paths() {
+        if core.render_swarm_path(state, path) is .Some(art) {
+            swarm.insert(path.clone(), std.bytes.of_str(art))
+        }
+    }
+    ServeCache {
+        ready: true,
+        generation,
+        base_url: base_url.clone(),
+        index_all,
+        index_name,
+        index_about,
+        render,
+        index_html,
+        grimoire_md,
+        skill_md,
+        llms_txt,
+        openapi_json,
+        api_docs_html,
+        not_found_html,
+        swarm,
+    }
+}
 
 pub struct ServeConfig {
     pub index: Index,
@@ -13,6 +86,17 @@ pub struct ServeConfig {
     pub base_url: str,
     /// Folder with the website's styles, fonts and SVG art.
     pub site_dir: str = "site",
+    /// Derived snapshot cache rebuilt outside the request mutex whenever `index.generation` advances.
+    pub cache: ServeCache = ServeCache {},
+    /// Bounded in-memory cache of static files from `site_dir`.
+    pub assets: Map<str, CachedAsset> = Map.new(),
+    pub assets_bytes: u64 = 0,
+    refreshing: bool = false,
+}
+
+/// Rebuilds `cfg.cache` for the current `cfg.index.state` and `cfg.index.generation`.
+pub fn ServeConfig.rebuild_cache(mut cfg: ServeConfig) {
+    cfg.cache = build_serve_cache(cfg.index.state, cfg.base_url, cfg.index.generation)
 }
 
 priv fn search_params() -> Vec<str> { ["q", "category", "license", "min_stars", "has_release", "has_agent_skill", "pure_only", "limit", "offset"] }
@@ -131,9 +215,71 @@ priv fn asset_reply(cfg: ServeConfig, path: str) -> Option<Reply> needs { std.sy
     .Some(Reply { status: 200, content_type, body: data.into_vec() })
 }
 
+priv fn now_epoch() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000_000
+}
+
+priv fn bytes_reply(status: u16, content_type: str, move body: Vec<u8>) -> Reply {
+    Reply { status, content_type: content_type.clone(), body: move body }
+}
+
+priv fn asset_reply_cached(mut cfg: ServeConfig, full_path: str) -> Option<Reply> needs { std.sys.Fs } {
+    let rel = full_path[1..full_path.len()]
+    if cfg.assets.get_view_str(rel) is .Some(hit) {
+        return .Some(Reply { status: 200, content_type: hit.content_type.clone(), body: hit.body.clone() })
+    }
+    let found = asset_reply(cfg, rel)
+    if found is .Some(reply) {
+        let size = reply.body.len()
+        if cfg.assets.len() < MAX_CACHED_ASSETS && cfg.assets_bytes + size <= MAX_ASSET_CACHE_BYTES {
+            cfg.assets_bytes += size
+            cfg.assets.insert(rel.clone(), CachedAsset {
+                content_type: reply.content_type.clone(),
+                body: reply.body.clone(),
+            })
+        }
+        return .Some(reply)
+    }
+    .None
+}
+
+/// Answers a GET for `path`, checking the snapshot cache for `swarm/*.svg` before disk I/O.
+priv fn swarm_reply(cfg: ServeConfig, rel: str, cache_ok: bool) -> Option<Reply> {
+    if !rel.starts_with("swarm/") { return .None }
+    if cache_ok {
+        if cfg.cache.swarm.get_view_str(rel) is .Some(bytes) {
+            return .Some(bytes_reply(200, "image/svg+xml", bytes.to_owned()))
+        }
+        return .None
+    }
+    if core.render_swarm_path(cfg.index.state, rel) is .Some(art) {
+        return .Some(text_reply(200, "image/svg+xml", art))
+    }
+    .None
+}
+
+priv fn site_html_reply(mut cfg: ServeConfig, query: str, cache_ok: bool) -> Reply {
+    if cache_ok && query.is_empty() {
+        return bytes_reply(200, "text/html; charset=utf-8", cfg.cache.index_html.clone())
+    }
+    let sq = site_query(query)
+    if cache_ok {
+        let index = if sq.scope == "name" {
+            cfg.cache.index_name
+        } else if sq.scope == "about" {
+            cfg.cache.index_about
+        } else {
+            cfg.cache.index_all
+        }
+        let html = core.render_site_html_cached(cfg.index.state, index, sq, mut cfg.cache.render)
+        return text_reply(200, "text/html; charset=utf-8", html)
+    }
+    text_reply(200, "text/html; charset=utf-8", core.render_site_html_with(cfg.index.state, sq))
+}
+
 /// Reads the homepage's GET query string into a live `core.SiteQuery`.
 priv fn site_query(query: str) -> core.SiteQuery {
-    let sq = core.SiteQuery { live: true }
+    let sq = core.SiteQuery { live: true, max_results: LIVE_SEARCH_MAX_RESULTS }
     if query.is_empty() { return sq }
     let pairs: Option<Vec<(str, str)>> = try http.parse_query_pairs(query)
     let .Some(pairs) = pairs else { return sq }
@@ -162,27 +308,70 @@ priv fn site_query(query: str) -> core.SiteQuery {
     sq
 }
 
-/// Answers a GET for `path`, which starts with `/`.
-pub fn answer_get(cfg: ServeConfig, path: str, query: str) -> Reply needs { std.sys.Fs } {
-    let rel = path[1..path.len()]
-    if rel == "api" { return Reply { status: 308, content_type: "text/plain", body: [], location: "${cfg.base_url}/api/" } }
-    if rel == "api/" { return text_reply(200, "text/html; charset=utf-8", core.render_docs_page(cfg.index.state, cfg.base_url, true)) }
-    if rel == "openapi.json" { return text_reply(200, "application/vnd.oai.openapi+json", core.render_openapi_json(cfg.base_url, true)) }
-    if asset_reply(cfg, rel) is .Some(found) { return found }
-    if !cfg.index.error.is_empty() { return problem(503, "Service Unavailable", "The index could not be loaded. Try again in a minute.") }
+priv fn answer_get_doc(cfg: ServeConfig, rel: str, query: str, cache_ok: bool) -> Reply {
     let state = cfg.index.state
     match rel {
-        "" => return text_reply(200, "text/html; charset=utf-8", core.render_site_html_with(state, site_query(query))),
-        "GRIMOIRE.md" => return text_reply(200, "text/markdown; charset=utf-8", core.render_grimoire_md(state)),
-        "SKILL.md" => return text_reply(200, "text/markdown; charset=utf-8", core.render_agent_skill_md()),
-        "llms.txt" => return text_reply(200, "text/plain; charset=utf-8", core.render_llms_txt(state, cfg.base_url, true)),
+        "GRIMOIRE.md" => {
+            if cache_ok { return bytes_reply(200, "text/markdown; charset=utf-8", cfg.cache.grimoire_md.clone()) }
+            return text_reply(200, "text/markdown; charset=utf-8", core.render_grimoire_md(state))
+        }
+        "SKILL.md" => {
+            if cache_ok { return bytes_reply(200, "text/markdown; charset=utf-8", cfg.cache.skill_md.clone()) }
+            return text_reply(200, "text/markdown; charset=utf-8", core.render_agent_skill_md())
+        }
+        "llms.txt" => {
+            if cache_ok { return bytes_reply(200, "text/plain; charset=utf-8", cfg.cache.llms_txt.clone()) }
+            return text_reply(200, "text/plain; charset=utf-8", core.render_llms_txt(state, cfg.base_url, true))
+        }
+        "404.html" => {
+            if cache_ok { return bytes_reply(200, "text/html; charset=utf-8", cfg.cache.not_found_html.clone()) }
+            return text_reply(200, "text/html; charset=utf-8", core.render_not_found_html(cfg.base_url))
+        }
         "api/v1/search" => return search_reply(cfg, query),
         "api/v1/compare" => return compare_reply(cfg, query),
         _ => {}
     }
-    if core.render_swarm_path(state, rel) is .Some(art) { return text_reply(200, "image/svg+xml", art) }
     if core.render_api_path(state, rel, cfg.base_url, true) is .Some(body) { return text_reply(200, JSON, body) }
     not_found_reply(cfg, rel)
+}
+
+/// Answers a GET for `path`, which starts with `/`.
+pub fn answer_get(cfg: ServeConfig, path: str, query: str) -> Reply needs { std.sys.Fs } {
+    let rel = path[1..path.len()]
+    let cache_ok = cfg.cache.matches(cfg.index.generation, cfg.base_url)
+    if rel == "api" { return Reply { status: 308, content_type: "text/plain", body: [], location: "${cfg.base_url}/api/" } }
+    if rel == "api/" {
+        if cache_ok { return bytes_reply(200, "text/html; charset=utf-8", cfg.cache.api_docs_html.clone()) }
+        return text_reply(200, "text/html; charset=utf-8", core.render_docs_page(cfg.index.state, cfg.base_url, true))
+    }
+    if rel == "openapi.json" {
+        if cache_ok { return bytes_reply(200, "application/vnd.oai.openapi+json", cfg.cache.openapi_json.clone()) }
+        return text_reply(200, "application/vnd.oai.openapi+json", core.render_openapi_json(cfg.base_url, true))
+    }
+    if cfg.index.error.is_empty() {
+        if swarm_reply(cfg, rel, cache_ok) is .Some(art) { return art }
+    }
+    if asset_reply(cfg, rel) is .Some(found) { return found }
+    if !cfg.index.error.is_empty() { return problem(503, "Service Unavailable", "The index could not be loaded. Try again in a minute.") }
+    if rel.is_empty() {
+        if cache_ok && query.is_empty() {
+            return bytes_reply(200, "text/html; charset=utf-8", cfg.cache.index_html.clone())
+        }
+        let sq = site_query(query)
+        if cache_ok {
+            let index = if sq.scope == "name" {
+                cfg.cache.index_name
+            } else if sq.scope == "about" {
+                cfg.cache.index_about
+            } else {
+                cfg.cache.index_all
+            }
+            let render = cfg.cache.render.clone()
+            return text_reply(200, "text/html; charset=utf-8", core.render_site_html_cached(cfg.index.state, index, sq, mut render))
+        }
+        return text_reply(200, "text/html; charset=utf-8", core.render_site_html_with(cfg.index.state, sq))
+    }
+    answer_get_doc(cfg, rel, query, cache_ok)
 }
 
 /// Says what to ask for instead of `rel`.
@@ -247,14 +436,38 @@ priv layer PublicApp(move start: ServeConfig): http.App needs { std.sys.Fs, std.
                 "This address only answers GET. The index is read-only."
             }
             let reply = if res.status == 405 { problem(405, "Method Not Allowed", help) } else { problem(res.status, "Not Found", "Nothing is here. /openapi.json lists every address.") }
-            res.body = http.Response.bytes(reply.status, reply.body.clone()).body
+            res.body = http.Response.bytes(reply.status, move reply.body).body
             return res.with_content_type(reply.content_type).with_header("X-Content-Type-Options", "nosniff").with_header("Cache-Control", "no-store")
         }
-        let (now_epoch, _) = now_epoch_and_iso()
+        let now = now_epoch()
         let query = std.text.from_utf8_lossy(req.query())
         let is_mcp = req.route_id() == 1
+        // Claim at most one in-flight refresh under a tiny lock, then fetch and rebuild completely unlocked.
+        let refresh_job: Option<(IndexSource, str)> = std.sync.Shared.with_mutex<ServeConfig, Option<(IndexSource, str)>>(shared, |mut cfg: ServeConfig| -> Option<(IndexSource, str)> {
+            if cfg.refreshing || !cfg.index.is_due(now) { return .None }
+            cfg.refreshing = true
+            .Some((cfg.index.source(), cfg.base_url.clone()))
+        })
+        if refresh_job is .Some((src, base_url)) {
+            match try { src.load_fresh()? } {
+                .Ok(fresh) => {
+                    let new_cache = build_serve_cache(fresh, base_url, 0)
+                    std.sync.Shared.with_mutex<ServeConfig, ()>(shared, |mut cfg: ServeConfig| {
+                        cfg.index.apply_fresh(move fresh, now)
+                        new_cache.generation = cfg.index.generation
+                        cfg.cache = move new_cache
+                        cfg.refreshing = false
+                    })
+                }
+                .Err(e) => {
+                    std.sync.Shared.with_mutex<ServeConfig, ()>(shared, |mut cfg: ServeConfig| {
+                        cfg.index.note_failure(e.message, now)
+                        cfg.refreshing = false
+                    })
+                }
+            }
+        }
         let reply = std.sync.Shared.with_mutex<ServeConfig, Reply>(shared, |mut cfg: ServeConfig| -> Reply {
-            cfg.index.refresh(now_epoch)
             if is_mcp {
                 let headers = McpHeaders {
                     version: req.header("MCP-Protocol-Version"),
@@ -262,11 +475,29 @@ priv layer PublicApp(move start: ServeConfig): http.App needs { std.sys.Fs, std.
                     name: req.header("Mcp-Name"),
                 }
                 answer_mcp_post(cfg, req.header("Origin"), headers, std.text.from_utf8_lossy(req.body_bytes()))
+            } else if path == "/" {
+                if !cfg.index.error.is_empty() {
+                    problem(503, "Service Unavailable", "The index could not be loaded. Try again in a minute.")
+                } else {
+                    site_html_reply(mut cfg, query, cfg.cache.matches(cfg.index.generation, cfg.base_url))
+                }
+            } else if asset_type(path[1..path.len()]).is_some() {
+                let rel = path[1..path.len()]
+                let cache_ok = cfg.cache.matches(cfg.index.generation, cfg.base_url)
+                if cfg.index.error.is_empty() && swarm_reply(cfg, rel, cache_ok) is .Some(art) {
+                    art
+                } else if asset_reply_cached(mut cfg, path) is .Some(found) {
+                    found
+                } else if !cfg.index.error.is_empty() {
+                    problem(503, "Service Unavailable", "The index could not be loaded. Try again in a minute.")
+                } else {
+                    answer_get_doc(cfg, rel, query, cache_ok)
+                }
             } else {
                 answer_get(cfg, path, query)
             }
         })
-        let res = http.Response.bytes(reply.status, reply.body.clone())
+        let res = http.Response.bytes(reply.status, move reply.body)
             .with_content_type(reply.content_type)
             .with_header("X-Content-Type-Options", "nosniff")
         if !reply.location.is_empty() { res = res.with_header("Location", reply.location) }
@@ -281,13 +512,23 @@ pub fn run_serve(move cfg: ServeConfig, port: u16, bind_all: bool) -> u8
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Poll, http.Client } {
     cfg.index.public_only = true
     cfg.index.local_ttl = LOCAL_TTL_SECS
-    let (now_epoch, _) = now_epoch_and_iso()
-    cfg.index.refresh(now_epoch)
-    if !cfg.index.error.is_empty() { std.sys.Stdio.eprintln("warn: ${cfg.index.error}") }
+    let now = now_epoch()
+    cfg.index.refresh(now)
+    if cfg.index.error.is_empty() {
+        cfg.rebuild_cache()
+    } else {
+        std.sys.Stdio.eprintln("warn: ${cfg.index.error}")
+    }
     std.sys.Stdio.eprintln("Serving ${cfg.index.state.projects.len()} projects at ${cfg.base_url} (MCP: /mcp, setup: /api/)")
     let options = http.ServeOptions {
         addr: if bind_all { ANY_ADDRESS } else { http.LOOPBACK },
-        config: http.Config { max_body: MAX_REQUEST_BYTES },
+        max_conns: MAX_CONNS,
+        config: http.Config {
+            max_body: MAX_REQUEST_BYTES,
+            idle_ms: IDLE_TIMEOUT_MS,
+            write_ms: WRITE_TIMEOUT_MS,
+            read_progress_ms: READ_PROGRESS_MS,
+        },
     }
     provide { PublicApp(move cfg) } {
         try {
