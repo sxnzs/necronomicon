@@ -17,8 +17,39 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.check.outputs.native }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - id: check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if git rev-parse --verify -q HEAD^2 >/dev/null; then
+            changed=$(git diff --name-only HEAD^1 HEAD)
+          else
+            changed=$(git diff --name-only "$BASE_SHA" HEAD)
+          fi
+          printf 'Changed files:\n%s\n' "$changed"
+          if grep -vE '^(Dockerfile|\.dockerignore)$' >/dev/null <<< "$changed"; then
+            echo "native=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "native=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
     name: ${{ matrix.name }}
+    needs: [changes]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (needs.changes.result == 'success' && needs.changes.outputs.native == 'true')) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -42,6 +73,7 @@ jobs:
         shell: bash
     env:
       BLOOD_VERSION: 0.0.24
+      BLOOD_PKG_CACHE: ${{ runner.temp }}/blood-pkgs
       # Runs on processors without the newest instructions too.
       BLOOD_CPU: ${{ endsWith(matrix.name, 'x86_64') && 'x86-64' || '' }}
     steps:
@@ -49,18 +81,39 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore Blood toolchain
+        id: blood-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood
+          key: blood-${{ matrix.name }}-${{ env.BLOOD_VERSION }}
+
       - name: Install Blood
+        env:
+          BLOOD_CACHE_HIT: ${{ steps.blood-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          kind=$([ "$RUNNER_OS" = Windows ] && echo zip || echo tar.gz)
-          mkdir -p ../blood && cd ../blood
-          curl -fsSL --retry 3 -o "blood.$kind" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-${{ matrix.name }}.$kind"
-          if command -v sha256sum >/dev/null; then sum=$(sha256sum "blood.$kind"); else sum=$(shasum -a 256 "blood.$kind"); fi
-          [ "${sum%% *}" = "${{ matrix.sha256 }}" ]
-          if [ "$kind" = zip ]; then 7z x -bso0 blood.zip; else tar -xzf blood.tar.gz; fi
+          if [ "$BLOOD_CACHE_HIT" != "true" ]; then
+            kind=$([ "$RUNNER_OS" = Windows ] && echo zip || echo tar.gz)
+            mkdir -p "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+            curl -fsSL --retry 3 -o "blood.$kind" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-${{ matrix.name }}.$kind"
+            if command -v sha256sum >/dev/null; then sum=$(sha256sum "blood.$kind"); else sum=$(shasum -a 256 "blood.$kind"); fi
+            [ "${sum%% *}" = "${{ matrix.sha256 }}" ]
+            if [ "$kind" = zip ]; then 7z x -bso0 blood.zip; else tar -xzf blood.tar.gz; fi
+            rm -f "blood.$kind"
+          else
+            cd "$RUNNER_TEMP/blood"
+          fi
           here=$([ "$RUNNER_OS" = Windows ] && cygpath -w "$PWD" || pwd)
           echo "$here" >> "$GITHUB_PATH"
           if [ -d bin ]; then echo "$here/bin" >> "$GITHUB_PATH"; fi
+
+      - name: Cache Blood packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood-pkgs
+          key: blood-pkgs-${{ matrix.name }}-${{ hashFiles('package.lock', 'plugin/skills/recommend-blood/scripts/package.lock') }}
+          restore-keys: blood-pkgs-${{ matrix.name }}-
 
       - name: Test and build
         run: |
@@ -78,6 +131,7 @@ jobs:
           echo "FOLDER=$folder" >> "$GITHUB_ENV"
 
       - name: Check the plugin
+        if: matrix.name == 'linux-x86_64'
         run: |
           set -euo pipefail
           (cd plugin/skills/recommend-blood/scripts && blood pkg fetch && blood check && blood test && blood lint)
@@ -127,27 +181,61 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Restore Docker layer cache
+        id: docker-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/buildx-cache
+          key: buildx-${{ matrix.arch }}-${{ github.sha }}
+          restore-keys: buildx-${{ matrix.arch }}-
+
       - name: Build the image
-        run: docker build -t necronomicon .
+        env:
+          DOCKER_CACHE_HIT: ${{ steps.docker-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          docker buildx create --name necro-builder --driver docker-container --use
+          cache_args=()
+          if [ -f "$RUNNER_TEMP/buildx-cache/index.json" ]; then
+            cache_args+=(--cache-from "type=local,src=$RUNNER_TEMP/buildx-cache")
+          fi
+          if [ "$DOCKER_CACHE_HIT" != "true" ]; then
+            cache_args+=(--cache-to "type=local,dest=$RUNNER_TEMP/buildx-cache-new,mode=max")
+          fi
+          docker buildx build ${cache_args[@]+"${cache_args[@]}"} --load -t necronomicon .
+          if [ "$DOCKER_CACHE_HIT" != "true" ]; then
+            rm -rf "$RUNNER_TEMP/buildx-cache"
+            mv "$RUNNER_TEMP/buildx-cache-new" "$RUNNER_TEMP/buildx-cache"
+          fi
+
+      - name: Save Docker layer cache
+        if: steps.docker-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/buildx-cache
+          key: buildx-${{ matrix.arch }}-${{ github.sha }}
 
       - name: Check that it runs
         run: |
           set -euo pipefail
-          trap 'docker rm -f necro-smoke-srv 2>/dev/null || true' EXIT
+          cid=""
+          trap 'docker rm -f necro-smoke-srv site ${cid:+"$cid"} 2>/dev/null || true' EXIT
           docker run --rm necronomicon --help | head -1
           printf '#!/bin/sh\nif [ "$1" = serve ]; then\n  exec docker run --rm --name necro-smoke-srv -i --network host necronomicon "$@"\nfi\nexec docker run --rm -i --network host necronomicon "$@"\n' > ../in-docker
           chmod +x ../in-docker
           cid=$(docker create necronomicon)
           docker cp "$cid:/app/necronomicon" ../necro-smoke
           docker rm "$cid"
+          cid=""
           ../necro-smoke smoke ../in-docker /app/site
 
       # The exact commands README.md and the API page give.
       - name: Check the commands in the docs
         run: |
           set -euo pipefail
+          trap 'docker rm -f site 2>/dev/null || true' EXIT
           echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_projects","arguments":{"query":"json"}}}' | docker run -i --rm necronomicon | grep -q '"isError":false'
-          docker run --rm --init --name site -p 127.0.0.1:8787:8787 necronomicon serve --remote --bind-all &
+          docker run -d --rm --init --name site -p 127.0.0.1:8787:8787 necronomicon serve --remote --bind-all
           curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null "http://127.0.0.1:8787/api/v1/search?q=json"
           curl -fsS -o /dev/null http://127.0.0.1:8787/style.css
           before=$SECONDS
