@@ -83,7 +83,7 @@ jobs:
             [ "$GITHUB_EVENT_NAME" = push ] || exit 1
           fi
           cp -r site _site
-          ./out/necronomicon site --data data --out _site
+          ./out/necronomicon site --data data --out _site --search-action https://necronomicon-search.sainzsantiago-ce1.workers.dev/search#library
           ./out/necronomicon verify --out _site
 
       - name: Upload the site

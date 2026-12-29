@@ -32,6 +32,7 @@ We invited [Traves](https://github.com/Traves-Theberge) to join Necronomicon as 
 - Show the closest projects when none has every word of a search, and say so. Before, such a search found nothing.
 - Sort projects into chapters by what they say they are, so a game that runs in the browser is a game, and an experimental client is a client.
 - Refuse unknown options, wrong numbers, and extra words on the command line instead of ignoring them. `--no-github` now makes no request to GitHub at all.
+- `necronomicon share --json` now outputs the language adoption counts (`adoption`) instead of the full `grimoire.json` project list ([#32](https://github.com/sxnzs/necronomicon/issues/32)).
 - Offer the downloads and the Docker image on the setup page.
 - Sync faster with a GitHub token: ask for many projects at once, and skip file lists that have not changed.
 - Leave cache folders (`.blood/`, `node_modules/`, `target/`, `.git/`) and vendored code (`vendor/`, `third_party/`) out of a project's share of Blood.

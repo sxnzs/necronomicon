@@ -132,14 +132,219 @@ test "a damaged index file is refused and left alone, and a missing one starts e
 }
 
 test "the command line refuses what a command cannot use" {
-    assert misused("rank", ["extra"], false, false).contains("does not take")
-    assert misused("inspect", ["a/b", "c/d"], false, false).contains("\"c/d\"")
-    assert misused("inspect", ["a/b"], true, false).contains("--category")
-    assert misused("ingest", ["list.txt"], false, true).contains("--no-github")
-    assert misused("search", ["json", "parser", "fast"], true, false).is_empty()
-    assert misused("sync", [], false, false).is_empty()
+    assert misused("rank", ["extra"], false, false, false).contains("does not take")
+    assert misused("inspect", ["a/b", "c/d"], false, false, false).contains("\"c/d\"")
+    assert misused("inspect", ["a/b"], true, false, false).contains("--category")
+    assert misused("ingest", ["list.txt"], false, true, false).contains("--no-github")
+    assert misused("search", ["json", "parser", "fast"], true, false, false).is_empty()
+    assert misused("sync", [], false, false, false).is_empty()
     // The word is not the fault here.
-    assert misused("nosuch", ["x"], false, false).is_empty()
+    assert misused("nosuch", ["x"], false, false, false).is_empty()
+    // --remote reads the published index, so write and build commands refuse it.
+    for cmd in ["sync", "watch", "export", "site", "pack", "verify"] {
+        assert misused(cmd, [], false, false, true).contains("--remote")
+    }
+    assert misused("ingest", ["x"], false, false, true).contains("--remote")
+    assert misused("smoke", ["a", "b"], false, false, true).contains("--remote")
+    for cmd in ["search", "inspect", "rank", "beloved", "new", "share", "mcp", "serve", "nosuch"] {
+        assert misused(cmd, [], false, false, true).is_empty()
+    }
+}
+
+test "command line suggests typos for inspect, rank categories, and unknown commands" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Net.Live,
+        std.sys.Poll.Test,
+        std.sys.SystemProcess,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        let state = core.GrimoireState { last_sync_epoch: 100, last_sync_at: "2026-12-23T18:00:00Z" }
+        let p = core.Project.candidate("orhun", "batatui", "manual", 100)
+        p.description = "TUI library"
+        p.last_synced_epoch = 100
+        state.projects.push(p)
+        core.rank_projects(mut state.projects, 100)
+        save_state("/data", state)?
+
+        assert run_cli(["inspect", "orhun/batatuii", "--data", "/data"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Did you mean orhun/batatui?")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_cli(["rank", "--category", "tool", "--data", "/data"]) == 2
+        let cat_err = std.sys.Stdio.Capture.stderr_text()?
+        assert cat_err == "${core.unknown_category_text("tool")}\n"
+        assert cat_err.contains("charms (libraries)")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_cli(["serch", "json"]) == 2
+        let cmd_err = std.sys.Stdio.Capture.stderr_text()?
+        assert cmd_err.contains("Did you mean search?")
+        assert cmd_err.contains("sync") && cmd_err.contains("serve") && cmd_err.contains("version")
+        assert !cmd_err.contains("Environment:")
+    }
+}
+
+test "share --json prints adoption counts instead of the project list" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Net.Live,
+        std.sys.Poll.Test,
+        std.sys.SystemProcess,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        let state = core.GrimoireState { last_sync_epoch: 100, last_sync_at: "2026-12-23T18:00:00Z" }
+        let p = core.Project.candidate("orhun", "batatui", "manual", 100)
+        p.last_synced_epoch = 100
+        state.projects.push(p)
+        save_state("/data", state)?
+
+        assert run_cli(["share", "--json", "--data", "/data"]) == 0
+        let plain = std.sys.Stdio.Capture.stdout_text()?
+        assert plain.contains("adoption")
+        assert !plain.contains("orhun/batatui")
+        let plain_v = std.json.Value.parse(plain)?
+        let .Some(no_adoption) = plain_v.get_view("adoption") else { assert false; return }
+        assert no_adoption.is_null()
+
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        let with_share = core.GrimoireState { last_sync_epoch: 100, last_sync_at: "2026-12-23T18:00:00Z" }
+        let p2 = core.Project.candidate("orhun", "batatui", "manual", 100)
+        p2.last_synced_epoch = 100
+        with_share.projects.push(p2)
+        with_share.latest_share = .Some(core.BloodShareSnapshot {
+            captured_epoch: 100,
+            captured_at: "2026-12-23T18:00:00Z",
+            blood_topic_repos: 40,
+            catalog_projects: 1,
+        })
+        save_state("/data", with_share)?
+
+        assert run_cli(["share", "--json", "--data", "/data"]) == 0
+        let counted = std.sys.Stdio.Capture.stdout_text()?
+        assert counted.contains("adoption")
+        assert !counted.contains("orhun/batatui")
+        let counted_v = std.json.Value.parse(counted)?
+        let .Some(adoption) = counted_v.get_view("adoption") else { assert false; return }
+        assert !adoption.is_null()
+    }
+}
+
+test "read commands can use --remote without touching local data" {
+    let state = core.GrimoireState { last_sync_epoch: 1_700_000_000, last_sync_at: "2026-12-23T18:00:00Z" }
+    let p = core.Project.candidate("orhun", "parser", "manual", 1_700_000_000)
+    p.description = "Parser library"
+    p.last_synced_epoch = 1_700_000_000
+    p.blood_bytes = 900
+    state.projects.push(p)
+    core.rank_projects(mut state.projects, 1_700_000_000)
+    let body = core.render_grimoire_json(state)
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/necronomicon/grimoire.json" }, 200, body))
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Net.Live,
+        std.sys.Poll.Test,
+        std.sys.SystemProcess,
+        http.Client.Stub(move cfg),
+    } {
+        assert run_cli(["search", "parser", "--remote", "--data", "/unused"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("orhun/parser")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_cli(["inspect", "orhun/parser", "--remote", "--data", "/unused"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("orhun/parser")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_cli(["rank", "--remote", "--data", "/unused"]) == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_cli(["beloved", "--remote", "--data", "/unused"]) == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_cli(["new", "--remote", "--data", "/unused"]) == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_cli(["share", "--remote", "--data", "/unused"]) == 0
+        let unused_exists = std.sys.Fs.exists("/unused")?
+        assert !unused_exists
+    }
+}
+
+test "a failed remote index reports the HTTP status" {
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/necronomicon/grimoire.json" }, 500, "no"))
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Net.Live,
+        std.sys.Poll.Test,
+        std.sys.SystemProcess,
+        http.Client.Stub(move cfg),
+    } {
+        assert run_cli(["search", "parser", "--remote", "--data", "/unused"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("500")
+        let unused_exists = std.sys.Fs.exists("/unused")?
+        assert !unused_exists
+    }
+}
+
+test "write and build commands refuse --remote" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Env.Test,
+        std.sys.Clock.Test,
+        std.sys.Net.Live,
+        std.sys.Poll.Test,
+        std.sys.SystemProcess,
+        http.Client.Stub(http.ClientStubConfig.empty()),
+    } {
+        assert run_cli(["sync", "--remote"]) == 2
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("--remote")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_cli(["watch", "--remote"]) == 2
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("--remote")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_cli(["ingest", "x", "--remote"]) == 2
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("--remote")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_cli(["export", "--remote"]) == 2
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("--remote")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+
+        assert run_cli(["site", "--out", "/s", "--remote"]) == 2
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("--remote")
+    }
 }
 
 test "watch refuses an interval shorter than 60 seconds" {
@@ -200,5 +405,13 @@ test "export_pack and --search-action produce a valid pack and live-form static 
         let rendered = core.render_pack_html(pack, core.SiteQuery { query: "parser", live: true, form_action: "/search#library" })
         assert rendered.contains("<mark>Parser</mark>")
         assert rendered.contains("action=\"/search#library\"")
+
+        assert run_cli(["site", "--data", "/data", "--out", "/site-remote", "--search-action", "https://necronomicon-search.example.workers.dev/search#library"]) == 0
+        let remote_html = std.sys.Fs.read_text("/site-remote/index.html")?
+        assert remote_html.contains("action=\"https://necronomicon-search.example.workers.dev/search#library\"")
+        assert remote_html.contains("form-action 'self' https://necronomicon-search.example.workers.dev")
+        assert !remote_html.contains("<script")
+        let report = verify_site("/site-remote")?
+        assert report.projects == 1
     }
 }

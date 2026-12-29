@@ -22,3 +22,51 @@ test "extracts discord bot api json messages with embeds" {
         assert false
     }
 }
+
+test "rejects github paths that are not owner and repo references" {
+    let bad: Vec<str> = [
+        "https://gist.github.com/octocat/6cad326836d38bd3a7ae",
+        "https://github.com/user-attachments/assets/0b2f",
+        "https://docs.github.com/en/actions",
+        "https://github.com/apps/claude",
+        "https://github.com/users/octocat",
+        "https://github.com/stars/octocat/lists/blood",
+        "https://notgithub.com/octocat/hello",
+        "https://foo+github.com/octocat/hello",
+        "https://foo_github.com/octocat/hello",
+        "https://foo.www.github.com/octocat/hello",
+        "https://example.com/github.com/octocat/hello",
+    ]
+    for u in bad {
+        let found = extract_github_repos(u)
+        assert found.len() == 0
+    }
+    let payload = r#"[{"id":"202","content":"https://github.com/user-attachments/assets/0b2f and https://gist.github.com/octocat/6cad326836d38bd3a7ae","author":{"username":"nyarlathotep"}}]"#
+    let discord = extract_from_discord_json(payload, "1", "2")?
+    assert discord.len() == 0
+}
+
+test "extracts github repo urls and pkg prefixes across boundaries" {
+    let good: Vec<str> = [
+        "https://github.com/o/r",
+        "http://github.com/o/r",
+        "www.github.com/o/r",
+        "https://www.github.com/o/r",
+        "github.com/o/r",
+        "github:o/r",
+    ]
+    for u in good {
+        let found = extract_github_repos(u)
+        assert found.len() == 1
+        assert found[0].full_name == "o/r"
+    }
+    let composite = "(https://github.com/a/one) [http://github.com/b/two] \"www.github.com/c/three\" 'github.com/d/four' <github:e/five> (https://www.github.com/f/six)"
+    let found = extract_github_repos(composite)
+    assert found.len() == 6
+    assert found[0].full_name == "a/one"
+    assert found[1].full_name == "b/two"
+    assert found[2].full_name == "c/three"
+    assert found[3].full_name == "d/four"
+    assert found[4].full_name == "f/six"
+    assert found[5].full_name == "e/five"
+}

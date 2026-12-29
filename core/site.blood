@@ -295,8 +295,39 @@ fn is_plain_skill_path(path: str) -> bool {
     true
 }
 
-fn push_head(mut out: std.bytes.Bytes) {
-    out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; script-src 'none'; connect-src 'self'; font-src 'self'; img-src 'self' data: https://github.com https://*.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com https://opengraph.githubassets.com; base-uri 'none'; form-action 'self'\">\n<title>Necronomicon: the most loved projects written in Blood</title>\n<meta name=\"description\" content=\"A living index of projects written in the Blood language, ranked by how much people love them.\">\n<meta name=\"theme-color\" content=\"#0d0910\">\n<link rel=\"canonical\" href=\"https://sxnzs.github.io/necronomicon/\">\n<meta property=\"og:title\" content=\"Necronomicon\">\n<meta property=\"og:description\" content=\"The most loved projects written in Blood, how they look, and how they move.\">\n<meta property=\"og:url\" content=\"https://sxnzs.github.io/necronomicon/\">\n<link rel=\"icon\" href=\"favicon.svg\">\n<link rel=\"alternate\" type=\"text/plain\" title=\"llms.txt\" href=\"llms.txt\">\n<link rel=\"preload\" href=\"fonts/jacquard-24.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\n<link rel=\"stylesheet\" href=\"style.css\">\n</head>\n")
+/// Returns the validated `scheme://authority` origin of a form action URL, or "" when absent or unsafe for CSP.
+priv fn form_action_origin(action: str) -> str {
+    let n = action.len()
+    let start = if action.starts_with("https://") {
+        8u64
+    } else if action.starts_with("http://") {
+        7u64
+    } else {
+        return ""
+    }
+    let i = start
+    while i < n {
+        let b = action.byte(i)
+        if b == '/' || b == '?' || b == '#' { break }
+        i += 1
+    }
+    if i == start { return "" }
+    for j in start..i {
+        let b = action.byte(j)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == ':'
+        if !ok { return "" }
+    }
+    action[0..i].clone()
+}
+
+fn push_head(mut out: std.bytes.Bytes, form_action: str) {
+    let origin = form_action_origin(form_action)
+    out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; script-src 'none'; connect-src 'self'; font-src 'self'; img-src 'self' data: https://github.com https://*.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com https://opengraph.githubassets.com; base-uri 'none'; form-action 'self'")
+    if !origin.is_empty() {
+        out.push_str(" ")
+        out.push_str(origin)
+    }
+    out.push_str("\">\n<title>Necronomicon: the most loved projects written in Blood</title>\n<meta name=\"description\" content=\"A living index of projects written in the Blood language, ranked by how much people love them.\">\n<meta name=\"theme-color\" content=\"#0d0910\">\n<link rel=\"canonical\" href=\"https://sxnzs.github.io/necronomicon/\">\n<meta property=\"og:title\" content=\"Necronomicon\">\n<meta property=\"og:description\" content=\"The most loved projects written in Blood, how they look, and how they move.\">\n<meta property=\"og:url\" content=\"https://sxnzs.github.io/necronomicon/\">\n<link rel=\"icon\" href=\"favicon.svg\">\n<link rel=\"alternate\" type=\"text/plain\" title=\"llms.txt\" href=\"llms.txt\">\n<link rel=\"preload\" href=\"fonts/jacquard-24.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\n<link rel=\"stylesheet\" href=\"style.css\">\n</head>\n")
 }
 
 fn category_index(c: Category) -> u64 {
@@ -1613,7 +1644,7 @@ priv fn ensure_cache(state: GrimoireState, mut cache: RenderCache) {
     let cats = Category.all()
     let full_buckets = bucket_by_category(state.projects)
     let head = std.bytes.Bytes.with_capacity(2_048)
-    push_head(mut head)
+    push_head(mut head, "")
     head.push_str("<body>\n<a class=\"skip\" href=\"#beloved\">Skip to the projects</a>\n")
     push_hero_intro(mut head, state)
     cache.page_open = head.into_str_lossy()
@@ -1672,7 +1703,7 @@ pub fn render_site_html_with(state: GrimoireState, sq: SiteQuery) -> str {
         let tallies = compute_tallies(state, full_buckets)
         let view = site_effective_view(sq)
         let out = std.bytes.Bytes.with_capacity(16_384 + state.projects.len() * 1_600)
-        push_head(mut out)
+        push_head(mut out, if sq.live { sq.form_action } else { "" })
         out.push_str("<body>\n<a class=\"skip\" href=\"#beloved\">Skip to the projects</a>\n")
         push_hero(mut out, state, full_buckets, full_buckets)
         out.push_str("<main>\n")
@@ -1706,7 +1737,7 @@ pub fn render_site_html_indexed(state: GrimoireState, index: SiteIndex, sq: Site
     let no_match = if live_query { all_matches.is_empty() } else { sq.live && active && selected.is_empty() }
     let skip_empty = active || !terms.is_empty()
     let out = std.bytes.Bytes.with_capacity(if order.is_empty() { 80_000u64 } else { 16_384 + order.len() * 1_600 })
-    push_head(mut out)
+    push_head(mut out, if sq.live { sq.form_action } else { "" })
     out.push_str("<body>\n<a class=\"skip\" href=\"#beloved\">Skip to the projects</a>\n")
     push_hero(mut out, state, full_buckets, buckets)
     out.push_str("<main>\n")

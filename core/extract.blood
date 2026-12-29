@@ -22,9 +22,14 @@ priv fn is_reserved_owner(owner_low: str) -> bool {
         "topics" | "search" | "orgs" | "sponsors" | "settings" | "features"
             | "explore" | "marketplace" | "collections" | "events" | "about"
             | "pricing" | "login" | "join" | "notifications" | "issues" | "pulls"
-            | "trending" | "site" | "security" | "enterprise" => true,
+            | "trending" | "site" | "security" | "enterprise"
+            | "user-attachments" | "apps" | "users" | "stars" => true,
         _ => false,
     }
+}
+
+priv fn is_host_char(b: u8) -> bool {
+    is_owner_char(b) || b == '.' || b == '_' || b == '+' || b == '~' || b == '@' || b == '%'
 }
 
 priv fn trim_repo_suffix(raw: str) -> str {
@@ -70,13 +75,30 @@ priv fn push_unique_mention(mut out: Vec<ExtractedMention>, mut seen: Set<str>, 
     out.push(ExtractedMention { owner: owner.clone(), name: name.clone(), full_name: full, mention: mention.clone() })
 }
 
+priv fn boundary_allows(text: str, prefix: str, at: u64) -> bool {
+    if prefix == "github.com/" {
+        if at >= 4 {
+            let b0 = text.byte(at - 4)
+            let b1 = text.byte(at - 3)
+            let b2 = text.byte(at - 2)
+            let b3 = text.byte(at - 1)
+            let is_www = (b0 == 'w' || b0 == 'W') && (b1 == 'w' || b1 == 'W') && (b2 == 'w' || b2 == 'W') && b3 == '.'
+            if is_www {
+                return if at == 4 { true } else { !is_host_char(text.byte(at - 5)) }
+            }
+        }
+        if at > 0 && text.byte(at - 1) == '/' { return false }
+    }
+    at == 0 || !is_host_char(text.byte(at - 1))
+}
+
 priv fn scan_prefix(text: str, prefix: str, mention: Option<DiscordMention>, mut out: Vec<ExtractedMention>, mut seen: Set<str>) {
     let pos = 0u64
     loop {
         let found: Option<u64> = try std.text.find_from(text, prefix, pos)
         let .Some(at) = found else { break }
         let after = at + prefix.len()
-        if parse_owner_repo_at(text, after) is .Some((owner, name)) {
+        if boundary_allows(text, prefix, at) && parse_owner_repo_at(text, after) is .Some((owner, name)) {
             push_unique_mention(mut out, mut seen, owner, name, mention)
         }
         pos = after

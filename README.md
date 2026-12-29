@@ -189,6 +189,9 @@ GITHUB_TOKEN="$(gh auth token)" ./out/necronomicon sync --export ./exports
 ./out/necronomicon inspect orhun/batatui
 ./out/necronomicon share
 
+# Read the published index without running sync first
+./out/necronomicon search batatui --remote
+
 # Export agent files (GRIMOIRE.md, grimoire.json, SKILL.md)
 ./out/necronomicon export --out ./exports
 
@@ -204,6 +207,8 @@ cp -r site _site && ./out/necronomicon site --out _site
 ```
 
 Each `sync` adds and refreshes up to `--limit` repositories (default 25), so the first load takes several runs.
+
+`rank`, `beloved`, `new`, `search`, `inspect`, `share`, `mcp`, and `serve` accept `--remote` to read the published index without running `sync` first.
 
 ## The Six Chapters
 

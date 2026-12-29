@@ -73,7 +73,7 @@ priv fn help_text() -> str {
     out.push("  --cycles N               Watch cycle limit (0 = infinite)\n")
     out.push("  --enrich                 Enrich ingested repos immediately via GitHub\n")
     out.push("  --json                   Emit JSON output\n")
-    out.push("  --remote                 mcp/serve: read the published index instead of local data\n")
+    out.push("  --remote                 search/inspect/rank/beloved/new/share/mcp/serve: read the published index instead of local data\n")
     out.push("  --port N                 serve: port to listen on (default: $$PORT or 8787)\n")
     out.push("  --bind-all               serve: accept connections from other computers\n")
     out.push("  --public-url URL         serve: address clients use, when it is behind a proxy\n")
@@ -92,6 +92,12 @@ priv fn flag_value(args: Vec<str>, mut i: u64, flag: str) -> Option<str> {
         return .Some(args[i].clone())
     }
     .None
+}
+
+/// Every command `run_cli` accepts, for typo suggestions.
+priv fn known_commands() -> Vec<str> {
+    let out: Vec<str> = ["sync", "watch", "ingest", "rank", "beloved", "new", "search", "inspect", "share", "export", "site", "pack", "verify", "smoke", "serve", "mcp", "help", "version"]
+    out
 }
 
 /// The options `help_text` lists.
@@ -124,6 +130,14 @@ priv fn whole_number(flag: str, text: str) -> Option<u64> needs { std.sys.Stdio 
 
 priv fn open_index(data_dir: str, remote: bool) -> Index {
     Index { data_dir: data_dir.clone(), remote_url: if remote { .Some(core.PUBLISHED_INDEX_URL) } else { .None } }
+}
+
+/// Loads the index read commands answer from: local `data_dir`, or the published copy when `remote`.
+priv fn load_cli_state(data_dir: str, remote: bool) -> core.GrimoireState needs { std.sys.Fs, http.Client } fails { StoreError } {
+    let ix = open_index(data_dir, remote)
+    ix.refresh(0)
+    if !ix.error.is_empty() { fail StoreError { message: ix.error.clone() } }
+    ix.state
 }
 
 priv fn history_from_state(state: core.GrimoireState, now_epoch: i64, now_iso: str) -> core.HistoryEntry {
@@ -197,7 +211,14 @@ priv fn run_one_sync(
 }
 
 /// Says what a command cannot do with the words and options it got, or nothing when all is well.
-priv fn misused(cmd: str, words: Vec<str>, filters: bool, enrich_offline: bool) -> str {
+priv fn misused(cmd: str, words: Vec<str>, filters: bool, enrich_offline: bool, remote: bool) -> str {
+    let remote_refused = match cmd {
+        "sync" | "watch" | "ingest" | "export" | "site" | "pack" | "verify" | "smoke" => true,
+        _ => false,
+    }
+    if remote && remote_refused {
+        return "--remote works with search, inspect, rank, beloved, new, share, mcp and serve, not with $cmd."
+    }
     let most_words = match cmd {
         "inspect" | "ingest" | "pack" => 1,
         "smoke" => 2,
@@ -335,7 +356,7 @@ pub fn run_cli(args: Vec<str>) -> u8
         i += 1
     }
 
-    let misuse = misused(cmd, positionals, !cat_str.is_empty() || pure_only, enrich && !run_github)
+    let misuse = misused(cmd, positionals, !cat_str.is_empty() || pure_only, enrich && !run_github, remote)
     if !misuse.is_empty() {
         eprint_line(misuse)
         return 2
@@ -440,13 +461,13 @@ pub fn run_cli(args: Vec<str>) -> u8
             0
         }
         "rank" => {
-            let state = try { load_state(data_dir)? } catch {
-                e => { eprint_line(e.message); return 1 }
-            }
             let cat_opt: Option<core.Category> = if cat_str.is_empty() { .None } else { core.Category.parse(cat_str) }
             if !cat_str.is_empty() && cat_opt.is_none() {
-                eprint_line("unknown category: $cat_str (use daemons|spells|charms|gates|relics|tomes)")
+                eprint_line(core.unknown_category_text(cat_str))
                 return 2
+            }
+            let state = try { load_cli_state(data_dir, remote)? } catch {
+                e => { eprint_line(e.message); return 1 }
             }
             let items = core.search_projects(state.projects, "", cat_opt, pure_only, limit)
             if as_json {
@@ -465,7 +486,7 @@ pub fn run_cli(args: Vec<str>) -> u8
             0
         }
         "beloved" => {
-            let state = try { load_state(data_dir)? } catch {
+            let state = try { load_cli_state(data_dir, remote)? } catch {
                 e => { eprint_line(e.message); return 1 }
             }
             let items = core.beloved_projects(state.projects, limit)
@@ -540,7 +561,7 @@ pub fn run_cli(args: Vec<str>) -> u8
             0
         }
         "new" => {
-            let state = try { load_state(data_dir)? } catch {
+            let state = try { load_cli_state(data_dir, remote)? } catch {
                 e => { eprint_line(e.message); return 1 }
             }
             let (now_epoch, _) = now_epoch_and_iso()
@@ -562,15 +583,15 @@ pub fn run_cli(args: Vec<str>) -> u8
                 eprint_line("usage: necronomicon search <QUERY>")
                 return 2
             }
-            let state = try { load_state(data_dir)? } catch {
-                e => { eprint_line(e.message); return 1 }
-            }
-            let q = std.text.join(positionals, " ")
             let cat_opt: Option<core.Category> = if cat_str.is_empty() { .None } else { core.Category.parse(cat_str) }
             if !cat_str.is_empty() && cat_opt.is_none() {
                 eprint_line(core.unknown_category_text(cat_str))
                 return 2
             }
+            let state = try { load_cli_state(data_dir, remote)? } catch {
+                e => { eprint_line(e.message); return 1 }
+            }
+            let q = std.text.join(positionals, " ")
             let found = core.find_for(state, core.Search { query: q.clone(), category: cat_opt, pure_only, limit })
             let items = found.items
             if as_json {
@@ -591,12 +612,12 @@ pub fn run_cli(args: Vec<str>) -> u8
                 eprint_line("usage: necronomicon inspect <OWNER/REPO>")
                 return 2
             }
-            let state = try { load_state(data_dir)? } catch {
+            let state = try { load_cli_state(data_dir, remote)? } catch {
                 e => { eprint_line(e.message); return 1 }
             }
             let repo = positionals[0]
             let .Some(p) = core.find_project(state.projects, repo) else {
-                eprint_line("not found in Grimoire: $repo")
+                eprint_line(core.not_found_text(state.projects, repo))
                 return 1
             }
             if as_json {
@@ -609,11 +630,11 @@ pub fn run_cli(args: Vec<str>) -> u8
             0
         }
         "share" => {
-            let state = try { load_state(data_dir)? } catch {
+            let state = try { load_cli_state(data_dir, remote)? } catch {
                 e => { eprint_line(e.message); return 1 }
             }
             if as_json {
-                write_stdout("${core.render_grimoire_json(state)}\n")
+                write_stdout("${core.render_adoption_json(state)}\n")
             } else {
                 write_stdout(core.render_share_report(state))
             }
@@ -649,8 +670,7 @@ pub fn run_cli(args: Vec<str>) -> u8
             run_serve(ServeConfig { index: open_index(data_dir, remote), base_url: base_url.clone(), site_dir: site_dir.clone() }, port.to_u16(), bind_all)
         }
         _ => {
-            eprint_line("unknown command: $cmd")
-            eprint_line(help_text())
+            eprint_line(core.unknown_name_text("command", cmd, known_commands()))
             2
         }
     }

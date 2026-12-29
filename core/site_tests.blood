@@ -242,3 +242,27 @@ test "cap notices cover missing chapters, one match, and checkbox query-wide tal
     assert !skill_only.contains("<span class=\"pick all m0 s1\">Showing")
     assert std.text.split(skill_only, "<li class=\"tile ").len() == 11
 }
+
+test "site CSP allows only validated cross-origin search form action origins" {
+    let state = site_test_state()
+    let static_html = render_site_html(state)
+    assert static_html.contains("form-action 'self'\"")
+    assert !static_html.contains("form-action 'self' ")
+
+    let relative = render_site_html_with(state, SiteQuery { live: true, form_action: "/search#library" })
+    assert relative.contains("form-action 'self'\"")
+    assert !relative.contains("form-action 'self' ")
+    assert relative.contains("<form class=\"beam\" method=\"get\" action=\"/search#library\">")
+
+    let action = "https://necronomicon-search.example.workers.dev/search#library"
+    let cross = render_site_html_with(state, SiteQuery { live: true, form_action: action })
+    assert cross.contains("form-action 'self' https://necronomicon-search.example.workers.dev\"")
+    assert cross.contains("<form class=\"beam\" method=\"get\" action=\"https://necronomicon-search.example.workers.dev/search#library\">")
+    assert cross.contains("script-src 'none'") && !cross.contains("<script")
+
+    let bad = "https://bad.test; script-src 'unsafe-inline'/search"
+    let unsafe = render_site_html_with(state, SiteQuery { live: true, form_action: bad })
+    assert unsafe.contains("form-action 'self'\"")
+    assert !unsafe.contains("form-action 'self' https://bad.test")
+    assert !unsafe.contains("form-action 'self' ")
+}
