@@ -210,3 +210,27 @@ test "markdown exports neutralize hostile links, images, HTML and pipes" {
     assert !cmp.contains("![x](") && !cmp.contains("[go](") && !cmp.contains("<b>") && !cmp.contains("`c`")
     assert cmp.contains("&lt;b&gt;hi&lt;/b&gt;") && cmp.contains("&#91;go&#93;&#40;https://e.test&#41;")
 }
+
+test "render_grimoire_md buckets in order, skips gone projects, and truncates UTF-8 cleanly" {
+    let p1 = Project.candidate("a", "first", "manual", 1_700_000_000)
+    p1.category = .Charms
+    p1.last_synced_epoch = 1_700_000_000
+    p1.stars = 50
+    p1.description = "  line1\nline2 | pipe \u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}  "
+    let gone = Project.candidate("a", "deleted", "manual", 1_700_000_000)
+    gone.category = .Charms
+    gone.last_synced_epoch = 1_700_000_000
+    gone.times_missing = 3
+    let p2 = Project.candidate("b", "second", "manual", 1_700_000_000)
+    p2.category = .Charms
+    p2.last_synced_epoch = 1_700_000_000
+    p2.stars = 10
+    let state = GrimoireState { last_sync_epoch: 1_700_000_000, last_sync_at: "2026-12-23T18:00:00Z", projects: [p1, gone, p2] }
+    let md = render_grimoire_md(state)
+    assert md.contains("line1 line2 / pipe ")
+    assert md.contains("...")
+    assert !md.contains("a/deleted")
+    let i1 = std.text.find(md, "| 1 | [a/first]")?
+    let i2 = std.text.find(md, "| 2 | [b/second]")?
+    assert i1 < i2
+}

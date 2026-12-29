@@ -58,4 +58,26 @@ test "a drawing carries no text from a project, and only known paths are drawn" 
     assert swarm_paths().len() == 2 * Category.all().len()
     for path in swarm_paths() { assert render_swarm_path(state, path).is_some() }
     assert render_swarm_path(state, "swarm/none.svg").is_none() && render_swarm_path(state, "tomes.svg").is_none()
+    assert render_swarm_path(state, "swarm/tomes.png").is_none() && render_swarm_path(state, "swarm/tomes-small-small.svg").is_none()
+}
+
+test "render_all_swarms matches render_swarm_path for every chapter and window" {
+    let state = GrimoireState {}
+    let cats = Category.all()
+    for i in 0..42 {
+        let p = Project.candidate("org$i", "proj-$i", "manual", 1)
+        p.category = cats[i % cats.len()]
+        // Force ties in `love()` to verify index tie-breaking matches.
+        p.stars = (i / 3) % 5
+        if i % 11 == 0 { p.times_missing = 3 }
+        state.projects.push(p)
+    }
+    let all = render_all_swarms(state)
+    let paths = swarm_paths()
+    assert all.len() == paths.len()
+    for i in 0..all.len() {
+        let (path, svg) = all[i]
+        assert path == paths[i]
+        assert svg == (render_swarm_path(state, path) ?? "")
+    }
 }
