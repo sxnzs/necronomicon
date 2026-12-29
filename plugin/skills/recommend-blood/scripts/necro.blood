@@ -98,19 +98,10 @@ pub fn format_search(
     skills_only: bool,
     limit: u64,
 ) -> Result<str, str> {
-    let projects: Vec<ProjectEntry> = []
-    if skills_only {
-        for p in all_projects { if !p.skills.is_empty() { projects.push(p.clone()) } }
-        if projects.is_empty() {
-            return .Err("this index does not list agent skills yet. Search without --skills, and `inspect` shows the skills a project ships.")
-        }
-    } else {
-        projects = all_projects.clone()
-    }
-
     let docs: Vec<SearchDoc> = []
-    for idx in 0..projects.len() {
-        let p = projects[idx]
+    for idx in 0..all_projects.len() {
+        let p = all_projects[idx]
+        if skills_only && p.skills.is_empty() { continue }
         let topics = std.text.join(p.topics, " ")
         for s in p.skills {
             if !topics.is_empty() { topics.push(" ") }
@@ -126,6 +117,10 @@ pub fn format_search(
             archived: p.archived,
         })
     }
+    if skills_only && docs.is_empty() {
+        return .Err("this index does not list agent skills yet. Search without --skills, and `inspect` shows the skills a project ships.")
+    }
+    let project_count = docs.len()
     let ix = build_index(docs)
 
     let own_names: Vec<str> = []
@@ -168,7 +163,7 @@ pub fn format_search(
     if date_text.is_empty() { date_text = "unknown date" }
     let skill_hdr = if skills_only { " that ship an agent skill" } else { "" }
     let skill_notice = if skills_only { " $SKILLS_NOTICE" } else { "" }
-    let out = "${projects.len()} projects$skill_hdr, index of $date_text. $NOTICE$skill_notice\n"
+    let out = "$project_count projects$skill_hdr, index of $date_text. $NOTICE$skill_notice\n"
 
     for need in needs {
         out.push("\n## ${plain(need, 120)}\n")
@@ -191,7 +186,7 @@ pub fn format_search(
             out.push("- Weak matches only. Most likely nothing in the index does this.\n")
         }
         for h in found {
-            let p = projects[h.doc_index]
+            let p = all_projects[h.doc_index]
             let lic = plain(p.license, 20)
             if lic.is_empty() { lic = "unknown" }
             let pushed_raw = prefix_bytes(p.pushed_at, 10)

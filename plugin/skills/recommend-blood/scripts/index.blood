@@ -225,40 +225,47 @@ priv fn joined_alnum(s: str) -> str {
     out.into_str_lossy()
 }
 
+priv fn add_field(
+    mut bag: Map<str, f64>,
+    mut counts: Map<str, u64>,
+    text: str,
+    weight: f64,
+    is_name_field: bool,
+) {
+    if text.is_empty() { return }
+    counts.clear()
+    let found = words(text)
+    if is_name_field {
+        let joined = stem(joined_alnum(text))
+        if !joined.is_empty() { found.push(joined) }
+    }
+    for w in found {
+        let prev = counts.get_cloned(w) ?? 0
+        counts.insert(w.clone(), prev + 1)
+    }
+    counts.for_each(|w: str, c: u64| {
+        let capped = if c > 2 { 2u64 } else { c }
+        let prev = bag.get_cloned(w) ?? 0.0
+        bag.insert(w.clone(), prev + weight * capped.to_f64())
+    })
+}
+
 pub fn build_index(docs: Vec<SearchDoc>) -> Bm25Index {
     let bags: Vec<Map<str, f64>> = []
     let seen: Map<str, u64> = Map.new()
+    let counts: Map<str, u64> = Map.new()
     let total_len = 0u64
     for d in docs {
         let bag: Map<str, f64> = Map.new()
-        let fields: [(str, f64, bool); 4] = [
-            (d.name.clone(), 4.0, true),
-            (d.topics.clone(), 2.0, false),
-            (d.about.clone(), 2.0, false),
-            (d.owner.clone(), 0.5, false),
-        ]
-        for (text, weight, is_name_field) in fields {
-            let found = words(text)
-            if is_name_field {
-                let joined = stem(joined_alnum(text))
-                if !joined.is_empty() { found.push(joined) }
-            }
-            let counts: Map<str, u64> = Map.new()
-            for w in found {
-                let prev = counts.get_cloned(w) ?? 0
-                counts.insert(w.clone(), prev + 1)
-            }
-            for (w, c) in counts.entries() {
-                let capped = if c > 2 { 2u64 } else { c }
-                let prev = bag.get_cloned(w) ?? 0.0
-                bag.insert(w.clone(), prev + weight * capped.to_f64())
-            }
-        }
+        add_field(mut bag, mut counts, d.name, 4.0, true)
+        add_field(mut bag, mut counts, d.topics, 2.0, false)
+        add_field(mut bag, mut counts, d.about, 2.0, false)
+        add_field(mut bag, mut counts, d.owner, 0.5, false)
         total_len += bag.len()
-        for (w, _) in bag.entries() {
+        bag.for_each(|w: str, _: f64| {
             let prev = seen.get_cloned(w) ?? 0
             seen.insert(w.clone(), prev + 1)
-        }
+        })
         bags.push(move bag)
     }
     let avg = if docs.is_empty() { 1.0 } else {
@@ -275,46 +282,72 @@ priv fn rarity(ix: Bm25Index, w: str) -> f64 {
     if is_shape_stem(w) { idf * 0.35 } else { idf }
 }
 
+priv fn extra_upsert(mut keys: Vec<str>, mut vals: Vec<f64>, key: str, val: f64) {
+    for idx in 0..keys.len() {
+        if keys[idx] == key {
+            vals[idx] = val
+            return
+        }
+    }
+    keys.push(key.clone())
+    vals.push(val)
+}
+
+priv fn extra_find(keys: Vec<str>, vals: Vec<f64>, key: str) -> Option<f64> {
+    for idx in 0..keys.len() {
+        if keys[idx] == key { return .Some(vals[idx]) }
+    }
+    .None
+}
+
 pub fn search_index(ix: Bm25Index, need: str, most: u64) -> Vec<SearchHit> {
     let typed = telling(need)
+    let typed_rarity: Vec<f64> = []
+    let typed_shape: Vec<bool> = []
     let whole = 0.0
-    for w in typed { whole += rarity(ix, w) }
+    for w in typed {
+        let r = rarity(ix, w)
+        typed_rarity.push(r)
+        typed_shape.push(is_shape_stem(w))
+        whole += r
+    }
     if whole == 0.0 { whole = 1.0 }
     let out: Vec<SearchHit> = []
     for i in 0..ix.docs.len() {
         let d = ix.docs[i]
         let base_bag = ix.bags[i]
         // Check joined-token rule: adjacent typed pair (a, b) with a+b in bag when not both a and b are in bag.
-        let extra: Map<str, f64> = Map.new()
-        let has_extra = false
+        let extra_keys: Vec<str> = []
+        let extra_vals: Vec<f64> = []
         if typed.len() >= 2 {
             for k in 0..typed.len() - 1 {
                 let a = typed[k]
                 let b = typed[k + 1]
                 let both = "$a$b"
                 if base_bag.get_cloned(both) is .Some(bw) && !(base_bag.contains(a) && base_bag.contains(b)) {
-                    extra.insert(a.clone(), bw)
-                    extra.insert(b.clone(), bw)
-                    has_extra = true
+                    extra_upsert(mut extra_keys, mut extra_vals, a, bw)
+                    extra_upsert(mut extra_keys, mut extra_vals, b, bw)
                 }
             }
         }
-        let hit: Vec<str> = []
+        let has_extra = !extra_keys.is_empty()
+        let hit_indices: Vec<u64> = []
         let missing: Vec<str> = []
         let all_shape = true
-        for w in typed {
-            let in_bag = base_bag.contains(w) || (has_extra && extra.contains(w))
+        for ti in 0..typed.len() {
+            let w = typed[ti]
+            let in_bag = base_bag.contains(w) || (has_extra && extra_keys.contains(w))
             if in_bag {
-                hit.push(w.clone())
-                if !is_shape_stem(w) { all_shape = false }
+                hit_indices.push(ti)
+                if !typed_shape[ti] { all_shape = false }
             } else {
                 missing.push(w.clone())
             }
         }
-        if hit.is_empty() || (all_shape && hit.len() < typed.len()) { continue }
+        if hit_indices.is_empty() || (all_shape && hit_indices.len() < typed.len()) { continue }
         let extra_len = 0u64
         if has_extra {
-            for (ew, _) in extra.entries() {
+            for ew in extra_keys {
                 if !base_bag.contains(ew) { extra_len += 1 }
             }
         }
@@ -322,10 +355,15 @@ pub fn search_index(ix: Bm25Index, need: str, most: u64) -> Vec<SearchHit> {
         let denom_scale = 1.2 * (0.4 + 0.6 * bag_len.to_f64() / ix.average)
         let score = 0.0
         let hit_rarity = 0.0
-        for w in hit {
-            let r = rarity(ix, w)
+        for ti in hit_indices {
+            let w = typed[ti]
+            let r = typed_rarity[ti]
             hit_rarity += r
-            let bw = if has_extra && extra.get_cloned(w) is .Some(ev) { ev } else { base_bag.get_cloned(w) ?? 0.0 }
+            let bw = if has_extra && extra_find(extra_keys, extra_vals, w) is .Some(ev) {
+                ev
+            } else {
+                base_bag.get_cloned(w) ?? 0.0
+            }
             score += r * bw * 2.2 / (bw + denom_scale)
         }
         let fit = hit_rarity / whole

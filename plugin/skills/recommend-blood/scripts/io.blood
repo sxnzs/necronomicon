@@ -32,19 +32,57 @@ priv fn keep_utf8(text: str, max_bytes: u64) -> str {
     text[0..at].clone()
 }
 
-priv fn http_get_text(url: str, max_bytes: u64) -> Result<(u16, str), str> needs { http.Client } {
+priv fn http_get_once(url: str, max_bytes: u64) -> Result<(u16, str), (bool, str)> needs { http.Client } {
     let built = try http.ClientRequest.get(url).with_header("Accept-Encoding", "identity")
-    let .Ok(req) = built else { return .Err("bad request for $url") }
+    let .Ok(req) = built else { return .Err((false, "bad request for $url")) }
     let req = req.with_max_response_bytes(max_bytes)
     let res = try http.execute_with_redirects(req, http.RedirectConfig { max_redirects: 5u32 })
-    let .Ok(resp) = res else { return .Err("network request failed") }
+    let .Ok(resp) = res else { return .Err((true, "network request failed")) }
     if resp.body.len() > max_bytes {
-        return .Err("it is not the file that was expected")
+        return .Err((false, "it is not the file that was expected"))
     }
     let status = resp.status
     let body_res = try std.text.from_utf8(resp.body)
-    let .Ok(body) = body_res else { return .Err("it is not valid UTF-8") }
+    let .Ok(body) = body_res else { return .Err((false, "it is not valid UTF-8")) }
     .Ok((status, body))
+}
+
+/// Runs `fetch_once` with a single retry on HTTP 5xx or transient transport failures.
+pub fn fetch_with_retry(
+    url: str,
+    fetch_once: (str) -> Result<(u16, str), (bool, str)>,
+    pause: () -> (),
+) -> Result<(u16, str), str> {
+    match fetch_once(url) {
+        .Ok((status, body)) => {
+            if status >= 500 && status <= 599 {
+                pause()
+                return match fetch_once(url) {
+                    .Ok(pair) => .Ok(pair),
+                    .Err((_, e)) => .Err(e),
+                }
+            }
+            .Ok((status, body))
+        }
+        .Err((retryable, e)) => {
+            if retryable {
+                pause()
+                return match fetch_once(url) {
+                    .Ok(pair) => .Ok(pair),
+                    .Err((_, e2)) => .Err(e2),
+                }
+            }
+            .Err(e)
+        }
+    }
+}
+
+priv fn http_get_text(url: str, max_bytes: u64) -> Result<(u16, str), str> needs { http.Client, std.sys.Clock } {
+    fetch_with_retry(
+        url,
+        |u: str| http_get_once(u, max_bytes),
+        || std.sys.Clock.sleep(std.time.millis(250)),
+    )
 }
 
 pub struct CacheTarget {
@@ -54,21 +92,19 @@ pub struct CacheTarget {
     pub now_secs: i64,
 }
 
-/// Fetches `target.url` into `target.dir/target.name` with a 6-hour cache and stale fallback.
-pub fn fetch_cached_in(
+/// Fetches `target.url` into `target.dir/target.name` with a 6-hour cache and stale fallback, parsing each text once.
+pub fn fetch_cached_parsed_in<T>(
     target: CacheTarget,
-    usable: (str) -> bool,
+    parse: (str) -> Option<T>,
     fetch_fn: (str) -> Result<(u16, str), str>,
-) -> Result<str, str> needs { std.sys.Fs, std.sys.Stdio } {
+) -> Result<T, str> needs { std.sys.Fs, std.sys.Stdio } {
     let path = std.path.join(target.dir, target.name)
-    let old = ""
-    let has_old = false
+    let old: Option<T> = .None
     let fresh = false
     let saved_opt: Option<str> = try std.sys.Fs.read_text(path)
     if saved_opt is .Some(saved) {
-        if usable(saved) {
-            old = saved
-            has_old = true
+        if parse(saved) is .Some(parsed) {
+            old = .Some(parsed)
             if (try std.sys.Fs.stat(path)) is .Ok(st) {
                 let mod_secs = st.modified.ns / 1_000_000_000
                 if target.now_secs >= mod_secs && (target.now_secs - mod_secs) < FRESH_SECONDS {
@@ -77,35 +113,46 @@ pub fn fetch_cached_in(
             }
         }
     }
-    if fresh { return .Ok(old) }
+    if fresh {
+        match move old {
+            .Some(parsed) => return .Ok(parsed),
+            .None => return .Err("${target.url} could not be read"),
+        }
+    }
     let err_msg = ""
     match fetch_fn(target.url) {
         .Ok((status, body)) => {
-            if status == 200 && usable(body) {
-                match try std.sys.Fs.make_dir_all(target.dir) {
-                    .Ok(_) => {
-                        match try std.sys.Fs.write_atomic(path, std.bytes.of_str(body).view_of()) {
-                            .Ok(_) => {}
-                            .Err(_) => {}
+            if status == 200 {
+                if parse(body) is .Some(parsed) {
+                    match try std.sys.Fs.make_dir_all(target.dir) {
+                        .Ok(_) => {
+                            match try std.sys.Fs.write_atomic(path, std.bytes.of_str(body).view_of()) {
+                                .Ok(_) => {}
+                                .Err(_) => {}
+                            }
                         }
+                        .Err(_) => {}
                     }
-                    .Err(_) => {}
+                    return .Ok(parsed)
                 }
-                return .Ok(body)
+                err_msg = "it is not the file that was expected"
+            } else {
+                err_msg = "HTTP $status"
             }
-            err_msg = if status != 200 { "HTTP $status" } else { "it is not the file that was expected" }
         }
         .Err(e) => err_msg = e,
     }
-    if has_old {
-        eprint_line("necro: using a saved copy, because ${target.url} could not be read: $err_msg")
-        return .Ok(old)
+    match move old {
+        .Some(parsed) => {
+            eprint_line("necro: using a saved copy, because ${target.url} could not be read: $err_msg")
+            .Ok(parsed)
+        }
+        .None => .Err("${target.url} could not be read: $err_msg"),
     }
-    .Err("${target.url} could not be read: $err_msg")
 }
 
-/// Fetches `url` with a 6-hour file cache; falls back to stale cache if live fetch fails or fails `usable`.
-pub fn fetch_cached(url: str, name: str, usable: (str) -> bool) -> Result<str, str>
+/// Fetches `url` with a 6-hour file cache, parsing each candidate once; falls back to stale cache if live fetch fails or fails `parse`.
+pub fn fetch_cached_parsed<T>(url: str, name: str, parse: (str) -> Option<T>) -> Result<T, str>
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, http.Client } {
     let target = CacheTarget {
         dir: cache_dir(),
@@ -113,7 +160,7 @@ pub fn fetch_cached(url: str, name: str, usable: (str) -> bool) -> Result<str, s
         name: name.clone(),
         now_secs: std.sys.Clock.wall().ns / 1_000_000_000,
     }
-    fetch_cached_in(target, usable, |u: str| http_get_text(u, MOST_BYTES))
+    fetch_cached_parsed_in(target, parse, |u: str| http_get_text(u, MOST_BYTES))
 }
 
 pub fn load_index() -> Result<(Vec<ProjectEntry>, str), str>
@@ -125,25 +172,21 @@ pub fn load_index() -> Result<(Vec<ProjectEntry>, str), str>
         if projects.is_empty() { return .Err("the index holds no projects") }
         return .Ok((projects, when))
     }
-    let got = fetch_cached(INDEX_URL, "grimoire.json", |t: str| {
-        let (ps, _) = projects_in(t)
-        !ps.is_empty()
+    fetch_cached_parsed(INDEX_URL, "grimoire.json", |t: str| {
+        let (ps, when) = projects_in(t)
+        if ps.is_empty() { .None } else { .Some((ps, when)) }
     })
-    let .Ok(text) = got else {
-        let .Err(e) = got else { return .Err("could not load index") }
-        return .Err(e)
-    }
-    let (projects, when) = projects_in(text)
-    if projects.is_empty() { return .Err("the index holds no projects") }
-    .Ok((projects, when))
 }
 
 pub fn load_shipped(blood_ref: str) -> Vec<(str, str)>
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, http.Client } {
     let url = "$BLOOD_RAW_BASE/$blood_ref/pkg/README.md"
-    let got = fetch_cached(url, "shipped-$blood_ref.md", |t: str| shipped_in(t).len() >= 40)
+    let got = fetch_cached_parsed(url, "shipped-$blood_ref.md", |t: str| {
+        let items = shipped_in(t)
+        if items.len() >= 40 { .Some(items) } else { .None }
+    })
     match got {
-        .Ok(text) => shipped_in(text),
+        .Ok(items) => items,
         .Err(e) => {
             eprint_line("necro: Blood's own packages are missing from this answer. $e")
             []
@@ -151,7 +194,7 @@ pub fn load_shipped(blood_ref: str) -> Vec<(str, str)>
     }
 }
 
-pub fn shipped_file(name: str, blood_ref: str, file: str) -> Result<str, str> needs { http.Client } {
+pub fn shipped_file(name: str, blood_ref: str, file: str) -> Result<str, str> needs { http.Client, std.sys.Clock } {
     let sub = std.text.replace(name, ".", "/")
     let url = "$BLOOD_RAW_BASE/$blood_ref/pkg/$sub/$file"
     match http_get_text(url, MOST_BYTES) {
@@ -193,15 +236,21 @@ pub fn clean_git_env() -> Vec<str> needs { std.sys.Env } {
     out
 }
 
-/// Runs `git` over HTTPS only with sanitized environment, 60s timeout, and a hard stdout byte cap.
-pub fn run_git_bounded(url: str, args: Vec<str>, cwd: str, max_bytes: u64) -> Result<str, str>
+/// Runs `git` over HTTPS only with a pre-sanitized environment, 60s timeout, and a hard stdout byte cap.
+pub fn run_git_bounded_with_env(
+    url: str,
+    args: Vec<str>,
+    cwd: str,
+    max_bytes: u64,
+    env: Vec<str>,
+) -> Result<str, str>
     needs { std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Fs } {
     let cmd = std.sys.command("git")
     let full_args: Vec<str> = ["-c", "core.askPass=", "-c", "url.$url.insteadOf=$url"]
     for a in args { full_args.push(a.clone()) }
     cmd.args = full_args
     cmd.cwd = cwd.clone()
-    cmd.env = .Some(clean_git_env())
+    cmd.env = .Some(env.clone())
     cmd.timeout_ns = 60_000_000_000
     let err_path = std.path.join(std.sys.temp_dir(), "necro-git-${std.sys.Process.pid()}-${std.sys.Clock.now()}.err")
     defer remove_file_quietly(err_path)
@@ -253,11 +302,6 @@ pub fn run_git_bounded(url: str, args: Vec<str>, cwd: str, max_bytes: u64) -> Re
     let stdout = out.into_str_lossy()
     if !done.stdout.is_empty() { stdout.push(done.stdout) }
     .Ok(stdout)
-}
-
-pub fn run_git(url: str, args: Vec<str>, cwd: str) -> Result<str, str>
-    needs { std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Fs } {
-    run_git_bounded(url, args, cwd, MOST_GIT_BYTES)
 }
 
 priv fn make_scratch_dir(tag: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
@@ -314,13 +358,18 @@ priv fn slash_count(s: str) -> u64 {
     n
 }
 
-priv fn read_blob(
-    git_fn: (str, Vec<str>, str) -> Result<str, str>,
+priv struct GitTarget {
     url: str,
     tmp: str,
+    rev: str,
+}
+
+priv fn read_blob(
+    git_fn: (str, Vec<str>, str) -> Result<str, str>,
+    target: GitTarget,
     path: str,
 ) -> Result<str, str> {
-    match git_fn(url, ["cat-file", "blob", "HEAD:$path"], tmp) {
+    match git_fn(target.url, ["cat-file", "blob", "${target.rev}:$path"], target.tmp) {
         .Ok(text) => .Ok(keep_utf8(text, 200_000)),
         .Err(e) => .Err(e),
     }
@@ -328,8 +377,7 @@ priv fn read_blob(
 
 priv fn readme_in(
     git_fn: (str, Vec<str>, str) -> Result<str, str>,
-    url: str,
-    tmp: str,
+    target: GitTarget,
     files: Vec<str>,
     folder: str,
 ) -> Result<str, str> {
@@ -341,12 +389,13 @@ priv fn readme_in(
             if f.len() > best.len() { best = f.clone() }
         }
     }
-    if best.is_empty() { .Ok("") } else { read_blob(git_fn, url, tmp, best) }
+    if best.is_empty() { .Ok("") } else { read_blob(git_fn, target, best) }
 }
 
 priv struct RepoAt {
     repo: str,
     sha: str,
+    rev: str,
     url: str,
     tmp: str,
 }
@@ -356,9 +405,10 @@ priv fn add_ons_in(
     at: RepoAt,
     files: Vec<str>,
 ) -> Result<(Vec<SkillLink>, u64, Vec<str>), str> {
+    let target = GitTarget { url: at.url.clone(), tmp: at.tmp.clone(), rev: at.rev.clone() }
     let plugins: Vec<str> = []
     if files.contains(".claude-plugin/marketplace.json") {
-        let raw_res = read_blob(git_fn, at.url, at.tmp, ".claude-plugin/marketplace.json")
+        let raw_res = read_blob(git_fn, target, ".claude-plugin/marketplace.json")
         let .Ok(raw) = raw_res else {
             let .Err(e) = raw_res else { return .Err("could not read a plugin marketplace") }
             return .Err(e)
@@ -381,7 +431,7 @@ priv fn add_ons_in(
     let cap = if found.len() > 6 { 6u64 } else { found.len() }
     for i in 0..cap {
         let f = found[i]
-        let blob_res = read_blob(git_fn, at.url, at.tmp, f)
+        let blob_res = read_blob(git_fn, target, f)
         let .Ok(blob) = blob_res else {
             let .Err(e) = blob_res else { return .Err("could not read a skill") }
             return .Err(e)
@@ -488,8 +538,9 @@ pub fn look_with(
             remove_dir_quietly(tmp)
             continue
         }
+        let head_target = GitTarget { url: url.clone(), tmp: tmp.clone(), rev: "HEAD" }
         let around = if files.contains("workspace.blood") {
-            let around_res = read_blob(git_fn, url, tmp, "workspace.blood")
+            let around_res = read_blob(git_fn, head_target, "workspace.blood")
             let .Ok(written) = around_res else {
                 let .Err(e) = around_res else { remove_dir_quietly(tmp); return .Err("could not read workspace.blood") }
                 remove_dir_quietly(tmp)
@@ -518,7 +569,7 @@ pub fn look_with(
             let f = wanted[wi]
             let pdir = if f == "package.blood" { "" } else { f[0..f.len() - 14].clone() }
             if wi < MOST_PACKAGES {
-                let blob_res = read_blob(git_fn, url, tmp, f)
+                let blob_res = read_blob(git_fn, head_target, f)
                 let .Ok(blob) = blob_res else {
                     let .Err(e) = blob_res else { remove_dir_quietly(tmp); return .Err("could not read a package manifest") }
                     remove_dir_quietly(tmp)
@@ -533,7 +584,7 @@ pub fn look_with(
                         if k == key { path = p.clone() }
                     }
                     if path.is_empty() { return .Ok("") }
-                    match read_blob(git_fn, url.clone(), tmp.clone(), path) {
+                    match read_blob(git_fn, head_target, path) {
                         .Ok(text) => {
                             loaded.push((key.clone(), text.clone()))
                             .Ok(text)
@@ -553,7 +604,7 @@ pub fn look_with(
                 more.push(pdir)
             }
         }
-        let readme_res = readme_in(git_fn, url, tmp, files, folder)
+        let readme_res = readme_in(git_fn, head_target, files, folder)
         let .Ok(readme_raw) = readme_res else {
             let .Err(e) = readme_res else { remove_dir_quietly(tmp); return .Err("could not read the README") }
             remove_dir_quietly(tmp)
@@ -561,48 +612,41 @@ pub fn look_with(
         }
         let readme = readme_raw.clone()
         let additions_res: Result<(Vec<SkillLink>, u64, Vec<str>), str> = if sha == head_sha {
-            add_ons_in(git_fn, RepoAt { repo: repo.clone(), sha: sha.clone(), url: url.clone(), tmp: tmp.clone() }, files)
+            add_ons_in(git_fn, RepoAt { repo: repo.clone(), sha: sha.clone(), rev: "HEAD", url: url.clone(), tmp: tmp.clone() }, files)
         } else {
-            let tip_res = make_scratch_dir("tip")
-            match tip_res {
-                .Ok(tip) => {
-                    let tip_clone = git_fn(url.clone(), ["clone", "-q", "--bare", "--depth=1", "--filter=blob:none", url.clone(), tip.clone()], "")
-                    let res: Result<(Vec<SkillLink>, u64, Vec<str>), str> = if tip_clone.is_ok() {
-                        let tsha = match git_fn(url.clone(), ["rev-parse", "HEAD"], tip.clone()) {
-                            .Ok(s) => std.text.trim(s).clone(),
-                            .Err(_) => head_sha.clone(),
-                        }
-                        let tfiles: Vec<str> = []
-                        if git_fn(url.clone(), ["ls-tree", "-r", "-z", "--name-only", "HEAD"], tip.clone()) is .Ok(tr) {
-                            for entry in std.text.split(tr, "\0") {
-                                if !entry.is_empty() && entry.len() <= 300 { tfiles.push(entry.clone()) }
+            let tip_fetch = git_fn(url.clone(), ["fetch", "-q", "--depth=1", "--filter=blob:none", "origin", "HEAD"], tmp.clone())
+            if tip_fetch.is_ok() {
+                let tsha = match git_fn(url.clone(), ["rev-parse", "FETCH_HEAD"], tmp.clone()) {
+                    .Ok(s) => std.text.trim(s).clone(),
+                    .Err(_) => head_sha.clone(),
+                }
+                let tfiles: Vec<str> = []
+                if git_fn(url.clone(), ["ls-tree", "-r", "-z", "--name-only", "FETCH_HEAD"], tmp.clone()) is .Ok(tr) {
+                    for entry in std.text.split(tr, "\0") {
+                        if !entry.is_empty() && entry.len() <= 300 { tfiles.push(entry.clone()) }
+                    }
+                }
+                let tip_target = GitTarget { url: url.clone(), tmp: tmp.clone(), rev: "FETCH_HEAD" }
+                let newer_check: Result<(), str> = if readme.is_empty() {
+                    let newer_res = readme_in(git_fn, tip_target, tfiles, folder)
+                    match newer_res {
+                        .Ok(newer) => {
+                            if !newer.is_empty() {
+                                readme = "(Its release has no README. This one is newer and may describe more than the release has.)\n\n$newer"
                             }
-                        }
-                        let newer_check: Result<(), str> = if readme.is_empty() {
-                            let newer_res = readme_in(git_fn, url, tip, tfiles, folder)
-                            match newer_res {
-                                .Ok(newer) => {
-                                    if !newer.is_empty() {
-                                        readme = "(Its release has no README. This one is newer and may describe more than the release has.)\n\n$newer"
-                                    }
-                                    .Ok(())
-                                }
-                                .Err(e) => .Err(e),
-                            }
-                        } else {
                             .Ok(())
                         }
-                        match newer_check {
-                            .Ok(_) => add_ons_in(git_fn, RepoAt { repo: repo.clone(), sha: tsha, url: url.clone(), tmp: tip.clone() }, tfiles),
-                            .Err(e) => .Err(e),
-                        }
-                    } else {
-                        .Ok(([], 0u64, []))
+                        .Err(e) => .Err(e),
                     }
-                    remove_dir_quietly(tip)
-                    res
+                } else {
+                    .Ok(())
                 }
-                .Err(_) => .Ok(([], 0u64, [])),
+                match newer_check {
+                    .Ok(_) => add_ons_in(git_fn, RepoAt { repo: repo.clone(), sha: tsha, rev: "FETCH_HEAD", url: url.clone(), tmp: tmp.clone() }, tfiles),
+                    .Err(e) => .Err(e),
+                }
+            } else {
+                .Ok(([], 0u64, []))
             }
         }
         let (skills, more_skills, plugins) = match additions_res {
@@ -639,10 +683,11 @@ pub fn look_with(
 
 pub fn look(place: str) -> Result<LookResult, str>
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
-    look_with(place, |u: str, a: Vec<str>, c: str| run_git(u, a, c))
+    let env = clean_git_env()
+    look_with(place, |u: str, a: Vec<str>, c: str| run_git_bounded_with_env(u, a, c, MOST_GIT_BYTES, env))
 }
 
-pub fn report_shipped(name: str, blood_ref: str) -> str needs { http.Client } {
+pub fn report_shipped(name: str, blood_ref: str) -> str needs { http.Client, std.sys.Clock } {
     let version = if blood_ref == "HEAD" { "newest source" } else { blood_ref.clone() }
     match shipped_file(name, blood_ref, "package.blood") {
         .Err(e) => "## ${plain(name, 140)}\n- Could not be read: ${plain(e, 200)}",
