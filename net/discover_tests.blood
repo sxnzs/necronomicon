@@ -55,3 +55,55 @@ test "the search request is valid JSON and keeps GraphQL's variables" {
     assert core.json_str(body, "query", "").contains("query:$$q,first:100,after:$$after")
     assert body.get_view("variables") is .Some(v) && core.json_str(v, "q", "") == "topic:blood \"x\""
 }
+
+test "trusted hunt omits blob lookups while untrusted includes them and count probe fetches no nodes" {
+    let trusted = search_payload_for("topic:blood-lang", "", false)
+    assert !trusted.contains("object(")
+    assert !trusted.contains("package:")
+    assert !trusted.contains("workspace:")
+    let untrusted = search_payload_for("topic:blood", "", true)
+    assert untrusted.contains("HEAD:package.blood")
+    assert untrusted.contains("HEAD:workspace.blood")
+    let probe = count_payload("topic:blood-lang")
+    assert probe.contains("first:1")
+    assert !probe.contains("nodes")
+    assert !probe.contains("object(")
+}
+
+test "GraphQL RATE_LIMITED error payload fails immediately with RateLimited" {
+    let limited = r#"{"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded"}]}"#
+    let hunt = Hunt { query: "topic:blood-lang", source: "github-topic", trusted: true }
+    assert (try read_page(limited, hunt)) is .Err(NetError.RateLimited { .. })
+    assert (try read_count(limited)) is .Err(NetError.RateLimited { .. })
+
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200, limited))
+    provide { http.Client.Stub(move cfg) } {
+        let out = discover_since(GitHubConfig { token: .Some("fake-token") }, "fake-token", NOW - 7200, NOW)
+        assert out.partial
+        assert out.repos.is_empty()
+        assert !out.notes.is_empty() && core.ascii_lower(out.notes[0]).contains("rate limit")
+    }
+}
+
+test "discover_since fetches incremental window and skips empty windows" {
+    let empty_body = r#"{"data":{"search":{"repositoryCount":0,"pageInfo":{"hasNextPage":false},"nodes":[]}}}"#
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200, empty_body))
+    provide { http.Client.Stub(move cfg) } {
+        let out = discover_since(GitHubConfig { token: .Some("fake-token") }, "fake-token", NOW - 7200, NOW)
+        assert !out.partial
+        assert out.repos.is_empty()
+        assert out.notes.is_empty()
+    }
+
+    let one_body = r#"{"data":{"search":{"repositoryCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{"nameWithOwner":"z/fresh","stargazerCount":7,"package":{"oid":"1"}}]}}}"#
+    let cfg2 = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/graphql" }, 200, one_body))
+    provide { http.Client.Stub(move cfg2) } {
+        let out = discover_since(GitHubConfig { token: .Some("fake-token") }, "fake-token", NOW - 7200, NOW)
+        assert !out.partial
+        assert out.repos.len() == 1
+        assert out.repos[0].0 == "z/fresh" && out.repos[0].1 == "github-topic"
+    }
+}

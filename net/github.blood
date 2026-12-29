@@ -62,10 +62,17 @@ priv fn gh_reply(path_and_query: str, resp: http.ClientResponse) -> (u16, str, O
     let status = resp.status
     let rem = parse_opt_u64(resp.header("X-RateLimit-Remaining"))
     let reset = parse_opt_i64(resp.header("X-RateLimit-Reset"))
+    let retry_after = parse_opt_i64(resp.header("Retry-After"))
     let body = std.text.from_utf8_lossy(resp.body.view_of())
-    if status == 429 || (status == 403 && (rem == .Some(0) || body.contains("rate limit exceeded"))) {
+    let low = if status == 403 || status == 429 { core.ascii_lower(body) } else { "" }
+    if status == 429
+        || (status == 403 && (rem == .Some(0)
+            || retry_after.is_some()
+            || low.contains("rate limit exceeded")
+            || low.contains("secondary rate limit")
+            || low.contains("abuse detection"))) {
         fail .RateLimited {
-            reset_epoch: reset ?? 0,
+            reset_epoch: reset ?? retry_after ?? 0,
             message: "GitHub rate limit exceeded on $path_and_query (status $status)",
         }
     }
@@ -117,16 +124,28 @@ priv fn preview_is_moving_webp(url: str) -> bool needs { http.Client } {
 
 /// Reads `package.blood` at the root of `repo` (or inside `folder`), at a tag or branch.
 /// Uses the raw file host, which does not count against the API limit, and sends no token.
-priv fn fetch_manifest(repo: str, at: str, folder: str) -> Option<core.Manifest> needs { http.Client } {
+/// On a 5xx or transport failure, falls back once to the GitHub contents API when `cfg.token` is set.
+priv fn fetch_manifest(cfg: GitHubConfig, repo: str, at: str, folder: str) -> Option<core.Manifest> needs { http.Client } {
     if !core.is_safe_ref(at) { return .None }
     if !folder.is_empty() && !core.is_safe_path(folder) { return .None }
     let file = if folder.is_empty() { "package.blood" } else { "$folder/package.blood" }
     let built = try http.ClientRequest.get("https://raw.githubusercontent.com/$repo/$at/$file").with_header("Accept-Encoding", "identity")
     let .Ok(req) = built else { return .None }
-    let res = try http.Client.execute(req)
-    let .Ok(resp) = res else { return .None }
-    if resp.status != 200 { return .None }
-    core.read_manifest(std.text.from_utf8_lossy(resp.body.view_of()))
+    if (try http.Client.execute(req)) is .Ok(resp) {
+        if resp.status == 200 {
+            return core.read_manifest(std.text.from_utf8_lossy(resp.body.view_of()))
+        }
+        if resp.status == 404 {
+            return .None
+        }
+    }
+    if cfg.token is .Some(tok) && !tok.is_empty() {
+        let .Ok(got) = (try gh_get_together(cfg, [("/repos/$repo/contents/$file?ref=$at", "application/vnd.github.raw+json")])) else { return .None }
+        if got.get_cloned(0) is .Some(opt) && opt is .Some(body) {
+            return core.read_manifest(body)
+        }
+    }
+    .None
 }
 
 /// Reads one file at `commit` from the raw file host, which does not count against the API limit. That host is
@@ -147,10 +166,45 @@ priv fn fetch_file(cfg: GitHubConfig, repo: str, commit: str, path: str) -> Opti
 /// `None` when a file could not be read, so that the next sync tries again.
 priv fn fetch_skills(cfg: GitHubConfig, repo: str, commit: str, paths: Vec<str>) -> Option<Vec<core.AgentSkill>> needs { http.Client } {
     let out: Vec<core.AgentSkill> = []
+    if paths.len() <= 1 {
+        for path in paths {
+            let .Some(file) = fetch_file(cfg, repo, commit, path) else { return .None }
+            let .Some(text) = file else { continue }
+            if core.read_skill_name(text) is .Some(name) { core.add_skill(mut out, repo, core.AgentSkill { name, path: path.clone() }) }
+        }
+        return .Some(out)
+    }
+    let reqs: Vec<http.ClientRequest> = []
     for path in paths {
-        let .Some(file) = fetch_file(cfg, repo, commit, path) else { return .None }
-        let .Some(text) = file else { continue }
-        if core.read_skill_name(text) is .Some(name) { core.add_skill(mut out, repo, core.AgentSkill { name, path: path.clone() }) }
+        let built = try http.ClientRequest.get("https://raw.githubusercontent.com/$repo/$commit/$path").with_header("Accept-Encoding", "identity")
+        let .Ok(req) = built else { return .None }
+        reqs.push(move req)
+    }
+    let replies = http.Client.execute_all(reqs.view_of(), 4)
+    let misses: Vec<str> = []
+    for i in 0..replies.len() {
+        let path = paths[i]
+        match replies[i] {
+            .Ok(resp) => {
+                if resp.status == 200 {
+                    let text = std.text.from_utf8_lossy(resp.body.view_of())
+                    if core.read_skill_name(text) is .Some(name) { core.add_skill(mut out, repo, core.AgentSkill { name, path: path.clone() }) }
+                } else if resp.status != 404 {
+                    misses.push(path.clone())
+                }
+            }
+            .Err(_) => misses.push(path.clone()),
+        }
+    }
+    if !misses.is_empty() {
+        let wanted: Vec<(str, str)> = []
+        for path in misses { wanted.push(("/repos/$repo/contents/$path?ref=$commit", "application/vnd.github.raw+json")) }
+        let .Ok(got) = (try gh_get_together(cfg, wanted)) else { return .None }
+        for i in 0..misses.len() {
+            let .Some(opt) = got.get_cloned(i) else { return .None }
+            let .Some(text) = opt else { return .None }
+            if core.read_skill_name(text) is .Some(name) { core.add_skill(mut out, repo, core.AgentSkill { name, path: misses[i].clone() }) }
+        }
     }
     .Some(out)
 }
@@ -224,10 +278,21 @@ pub fn discover_blood_repos(cfg: GitHubConfig, now_epoch: i64) -> Discovery need
     out
 }
 
+/// Discovers Blood repositories created from `since_epoch` to `now_epoch`.
+pub fn discover_blood_repos_since(cfg: GitHubConfig, since_epoch: i64, now_epoch: i64) -> Discovery needs { http.Client } fails { NetError } {
+    if cfg.token is .Some(tok) && !tok.is_empty() {
+        let out = discover_since(cfg, tok, since_epoch, now_epoch)
+        if out.repos.is_empty() && !out.notes.is_empty() { fail .Http { message: out.notes[0].clone() } }
+        add_manifest_hits(cfg, now_epoch, mut out)
+        return out
+    }
+    discover_blood_repos(cfg, now_epoch)?
+}
+
 /// Manifest search finds repositories that no topic or README gives away. GitHub allows few code searches a
 /// minute, so each sync reads one of the ten pages it gives, in turn.
 priv fn add_manifest_hits(cfg: GitHubConfig, now_epoch: i64, mut out: Discovery) needs { http.Client } {
-    let page = 1 + (now_epoch / SECS_PER_HOUR) % 10
+    let page = 1 + (now_epoch / (2 * SECS_PER_HOUR)) % 10
     let code_res = try gh_get(cfg, "/search/code?q=filename:package.blood+path:/+NOT+repo:anomalyco/blood&per_page=100&page=$page")
     let .Ok((status, body, _, _)) = code_res else { return }
     if status != 200 { return }
@@ -336,7 +401,9 @@ pub fn scan_tree_json(tbody: str) -> TreeScan {
     scan.sha256_repo = scan.tree_sha.len() == 64
     let .Some(entries) = tv.get_view("tree") else { return scan }
     let licensed_folders: Vec<str> = []
+    let licensed_set: Set<str> = Set.new()
     let package_folders: Vec<str> = []
+    let package_set: Set<str> = Set.new()
     if !entries.is_array() { return scan }
     for i in 0..entries.len() {
         let .Some(entry) = entries.at_view(i) else { continue }
@@ -357,11 +424,20 @@ pub fn scan_tree_json(tbody: str) -> TreeScan {
             scan.blood_bytes += size
         }
         if (path == "SKILL.md" || path.ends_with("/SKILL.md")) && size <= core.SKILL_LARGEST { scan.skill_files.push(path.clone()) }
-        if license_folder(path) is .Some(folder) { if !licensed_folders.contains(folder) { licensed_folders.push(folder) } }
+        if license_folder(path) is .Some(folder) {
+            if !licensed_set.contains(folder) {
+                licensed_set.insert(folder.clone())
+                licensed_folders.push(folder)
+            }
+        }
         if core.is_media_path(path) { scan.media_paths.push(path.clone()) }
         if path == "package.blood" || path.ends_with("/package.blood") {
             scan.has_pkg = true
-            if path != "package.blood" { package_folders.push(path[0..path.len() - 14].clone()) }
+            if path != "package.blood" {
+                let folder = path[0..path.len() - 14].clone()
+                if !package_set.contains(folder) { package_set.insert(folder.clone()) }
+                package_folders.push(folder)
+            }
             if path == "package.blood" { scan.has_root_pkg = true }
         }
         if path == "workspace.blood" || path.ends_with("/workspace.blood") {
@@ -370,7 +446,7 @@ pub fn scan_tree_json(tbody: str) -> TreeScan {
     }
     // A package with its own license is still the project's own. Anything else was copied in.
     let copied: Vec<str> = []
-    for folder in licensed_folders { if !package_folders.contains(folder) { copied.push(folder.clone()) } }
+    for folder in licensed_folders { if !package_set.contains(folder) { copied.push(folder.clone()) } }
     scan.copied_folders = copied
     scan.package_folders = package_folders
     scan
@@ -540,6 +616,8 @@ pub fn fetch_repos_graphql(cfg: GitHubConfig, full_names: Vec<str>) -> Map<str, 
     for full in full_names {
         if split_full_name(full) is .Some(pair) { valid.push(pair) }
     }
+    let chunks: Vec<Vec<(str, str)>> = []
+    let reqs: Vec<http.ClientRequest> = []
     let at = 0u64
     while at < valid.len() {
         let end = if at + 20 < valid.len() { at + 20 } else { valid.len() }
@@ -556,8 +634,15 @@ pub fn fetch_repos_graphql(cfg: GitHubConfig, full_names: Vec<str>) -> Map<str, 
         } catch {
             _ => fail .Http { message: "Invalid header building GitHub GraphQL request" }
         }
-        let resp = try { http.Client.execute(built)? } catch {
-            err => fail .Http { message: "GitHub GraphQL request failed: ${err.describe()}" }
+        chunks.push(move chunk)
+        reqs.push(move built)
+        at = end
+    }
+    let replies = http.Client.execute_all(reqs.view_of(), 3)
+    for c in 0..replies.len() {
+        let resp = match replies[c] {
+            .Ok(r) => r,
+            .Err(err) => fail .Http { message: "GitHub GraphQL request failed: ${err.describe()}" },
         }
         let (status, body, _, _) = gh_reply("/graphql", resp)?
         if status != 200 {
@@ -566,7 +651,9 @@ pub fn fetch_repos_graphql(cfg: GitHubConfig, full_names: Vec<str>) -> Map<str, 
         let root = try { std.json.Value.parse(body)? } catch {
             _ => fail .Parse { message: "Malformed JSON from GitHub GraphQL" }
         }
+        check_graphql_errors(root)?
         if root.get_view("data") is .Some(data) && data.is_object() {
+            let chunk = chunks[c]
             for i in 0..chunk.len() {
                 if data.get_view("r$i") is .Some(node) {
                     if parse_graphql_snapshot(node) is .Some(snap) {
@@ -577,7 +664,6 @@ pub fn fetch_repos_graphql(cfg: GitHubConfig, full_names: Vec<str>) -> Map<str, 
                 }
             }
         }
-        at = end
     }
     out
 }
@@ -602,7 +688,7 @@ priv fn is_ignored_package_folder(folder: str) -> bool {
 
 /// Finds the single library package in a repository with no root `package.blood`, leaving out programs and supporting folders.
 priv fn resolve_subfolder_manifest(
-    canonical: str, default_branch: str, latest_release: str, package_folders: Vec<str>,
+    cfg: GitHubConfig, canonical: str, default_branch: str, latest_release: str, package_folders: Vec<str>,
 ) -> (core.Manifest, str, str) needs { http.Client } {
     let candidates: Vec<str> = []
     for folder in package_folders {
@@ -616,7 +702,7 @@ priv fn resolve_subfolder_manifest(
     let found_count = 0u64
     for folder in candidates {
         if !core.is_safe_path(folder) { continue }
-        let .Some(m) = fetch_manifest(canonical, default_branch, folder) else { continue }
+        let .Some(m) = fetch_manifest(cfg, canonical, default_branch, folder) else { continue }
         if m.runs { continue }
         found_count += 1
         if found_count > 1 { return (core.Manifest {}, "", "") }
@@ -625,7 +711,7 @@ priv fn resolve_subfolder_manifest(
     }
     if found_count != 1 { return (core.Manifest {}, "", "") }
     if !latest_release.is_empty() {
-        if fetch_manifest(canonical, latest_release, found_folder) is .Some(rel) && !rel.runs {
+        if fetch_manifest(cfg, canonical, latest_release, found_folder) is .Some(rel) && !rel.runs {
             return (rel, "tag=$latest_release", found_folder)
         }
     }
@@ -633,7 +719,7 @@ priv fn resolve_subfolder_manifest(
 }
 
 priv fn resolve_manifest(
-    canonical: str, default_branch: str, latest_release: str, has_pkg: bool, has_root_pkg: bool,
+    cfg: GitHubConfig, canonical: str, default_branch: str, latest_release: str, has_pkg: bool, has_root_pkg: bool,
     package_folders: Vec<str>, truncated: bool, sha256_repo: bool,
 ) -> (core.Manifest, str, str) needs { http.Client } {
     let manifest = core.Manifest {}
@@ -641,15 +727,15 @@ priv fn resolve_manifest(
     let package_path = ""
     if has_pkg || truncated {
         if has_root_pkg || truncated {
-            if !latest_release.is_empty() && fetch_manifest(canonical, latest_release, "") is .Some(m) {
+            if !latest_release.is_empty() && fetch_manifest(cfg, canonical, latest_release, "") is .Some(m) {
                 manifest = m
                 package_ref = "tag=$latest_release"
-            } else if fetch_manifest(canonical, default_branch, "") is .Some(m) {
+            } else if fetch_manifest(cfg, canonical, default_branch, "") is .Some(m) {
                 manifest = m
                 package_ref = "branch=$default_branch"
             }
         } else {
-            let (m, ref_str, folder) = resolve_subfolder_manifest(canonical, default_branch, latest_release, package_folders)
+            let (m, ref_str, folder) = resolve_subfolder_manifest(cfg, canonical, default_branch, latest_release, package_folders)
             manifest = m
             package_ref = ref_str
             package_path = folder
@@ -758,13 +844,12 @@ priv fn finish_project(
     p
 }
 
-/// True when nothing that `old`'s scan depended on has changed. The manifest is read at the newest release or
-/// the default branch, and the pictures and tags come partly from the description.
+/// True when nothing that `old`'s tree scan depended on has changed. Description-only changes
+/// refresh visual tags without re-fetching `/git/trees`.
 priv fn can_reuse_scan(old: core.Project, snap: RepoSnapshot) -> bool {
     old.last_synced_epoch > 0 && !snap.tree_sha.is_empty() && old.tree_sha == snap.tree_sha
         && old.scan_rules == SCAN_RULES && old.full_name == snap.full_name
         && old.default_branch == snap.default_branch && old.latest_release == snap.latest_release
-        && old.description == snap.description
         // A package without a source may only mean that its manifest could not be read last time.
         && !(old.has_package_blood && old.package_ref.is_empty())
 }
@@ -798,11 +883,35 @@ pub fn enrich_repo_from_snapshot(
     if existing is .Some(old) && can_reuse_scan(old, snap) {
         // The same files, so the skills are just as true at the newer commit.
         if !core.is_commit(snap.commit_sha) { snap.commit_sha = old.skills_commit.clone() }
+        let visuals = if old.description == snap.description {
+            old.visuals.clone()
+        } else {
+            let next_vis = core.read_visuals(snap.full_name, snap.description, snap.readme, [])
+            next_vis.image_count = old.visuals.image_count
+            next_vis.animation_count = old.visuals.animation_count
+            if next_vis.preview_url.is_empty() && !old.visuals.preview_url.is_empty() {
+                next_vis.preview_url = old.visuals.preview_url.clone()
+                next_vis.preview_alt = old.visuals.preview_alt.clone()
+                next_vis.preview_moves = old.visuals.preview_moves
+            } else if next_vis.preview_url == old.visuals.preview_url {
+                next_vis.preview_moves = old.visuals.preview_moves
+            } else if preview_is_moving_webp(next_vis.preview_url) {
+                next_vis.mark_moving()
+            }
+            if next_vis.preview_moves || next_vis.animation_count > 0 {
+                if next_vis.motion.is_empty() || next_vis.motion[0] != "animated demo" {
+                    let tags: Vec<str> = ["animated demo"]
+                    for t in next_vis.motion { tags.push(t.clone()) }
+                    next_vis.motion = tags
+                }
+            }
+            next_vis
+        }
         return finish_project(
             move snap, existing, old.blood_files, old.blood_bytes, old.vendored_blood_files,
             old.skipped_cache_files, old.tree_sha, old.has_package_blood,
             old.package_name, old.package_ref, old.package_path, old.package_runs,
-            old.has_workspace_blood, old.tree_truncated, old.visuals, old.agent_skills, now_epoch,
+            old.has_workspace_blood, old.tree_truncated, visuals, old.agent_skills, now_epoch,
         )
     }
     let tree_ref = if !snap.tree_sha.is_empty() { snap.tree_sha.clone() } else { snap.default_branch.clone() }
@@ -821,7 +930,7 @@ pub fn enrich_repo_from_snapshot(
     }
     let tree_sha = if unread || snap.tree_sha.is_empty() { scan.tree_sha.clone() } else { snap.tree_sha.clone() }
     let (manifest, package_ref, package_path) = resolve_manifest(
-        snap.full_name, snap.default_branch, snap.latest_release,
+        cfg, snap.full_name, snap.default_branch, snap.latest_release,
         scan.has_pkg, scan.has_root_pkg, scan.package_folders, scan.truncated, scan.sha256_repo,
     )
     let visuals = core.read_visuals(snap.full_name, snap.description, snap.readme, scan.media_paths)
@@ -887,7 +996,7 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
         }
     }
     let (manifest, package_ref, package_path) = resolve_manifest(
-        canonical, default_branch, latest_release,
+        cfg, canonical, default_branch, latest_release,
         scan.has_pkg, scan.has_root_pkg, scan.package_folders, scan.truncated, scan.sha256_repo,
     )
     let description = core.json_line(v, "description")
@@ -941,16 +1050,51 @@ priv fn fetch_total_count(cfg: GitHubConfig, path_and_query: str) -> Option<u64>
     }
 }
 
+priv fn parse_total_count(body: Option<str>) -> Option<u64> {
+    let .Some(text) = body else { return .None }
+    let parsed = try std.json.Value.parse(text)
+    let .Ok(v) = parsed else { return .None }
+    match v.get_view("total_count") {
+        .Some(c) => c.as_u64(),
+        .None => .None,
+    }
+}
+
 /// Captures a live GitHub census comparing Blood adoption against regular baseline languages.
 pub fn fetch_blood_census(cfg: GitHubConfig, projects: Vec<core.Project>, now_epoch: i64, now_iso: str) -> core.BloodShareSnapshot
     needs { http.Client } {
     let partial = false
     let note = ""
 
-    let blood_topic_repos = fetch_total_count(cfg, "/search/repositories?q=topic:blood-lang&per_page=1") ?? {
-        partial = true
-        note = "topic:blood-lang count unavailable"
-        0u64
+    let queries: Vec<(str, str)> = [
+        ("Python", "Python"),
+        ("JavaScript", "JavaScript"),
+        ("TypeScript", "TypeScript"),
+        ("Java", "Java"),
+        ("Go", "Go"),
+        ("Rust", "Rust"),
+        ("C", "C"),
+        ("C++", "C%2B%2B"),
+    ]
+    let repo_reqs: Vec<(str, str)> = [("/search/repositories?q=topic:blood-lang&per_page=1", JSON_ACCEPT)]
+    for (_, qname) in queries {
+        repo_reqs.push(("/search/repositories?q=language:$qname&per_page=1", JSON_ACCEPT))
+    }
+    let repo_bodies: Vec<Option<str>> = match (try gh_get_together(cfg, repo_reqs)) {
+        .Ok(got) => got,
+        .Err(_) => [],
+    }
+    let blood_topic_repos = match repo_bodies.get_cloned(0) {
+        .Some(body) => parse_total_count(body) ?? {
+            partial = true
+            note = "topic:blood-lang count unavailable"
+            0u64
+        },
+        .None => {
+            partial = true
+            note = "topic:blood-lang count unavailable"
+            0u64
+        }
     }
     let blood_manifests = 0u64
     let blood_files = 0u64
@@ -977,19 +1121,14 @@ pub fn fetch_blood_census(cfg: GitHubConfig, projects: Vec<core.Project>, now_ep
         note.push("set GITHUB_TOKEN for code search file counts")
     }
 
-    let queries: Vec<(str, str)> = [
-        ("Python", "Python"),
-        ("JavaScript", "JavaScript"),
-        ("TypeScript", "TypeScript"),
-        ("Java", "Java"),
-        ("Go", "Go"),
-        ("Rust", "Rust"),
-        ("C", "C"),
-        ("C++", "C%2B%2B"),
-    ]
     let regs: Vec<core.LanguageCensusEntry> = []
-    for (display, qname) in queries {
-        match fetch_total_count(cfg, "/search/repositories?q=language:$qname&per_page=1") {
+    for i in 0..queries.len() {
+        let display = queries[i].0
+        let count: Option<u64> = match repo_bodies.get_cloned(i + 1) {
+            .Some(body) => parse_total_count(body),
+            .None => .None,
+        }
+        match count {
             .Some(n) => regs.push(core.LanguageCensusEntry { language: display.clone(), repo_count: n }),
             .None => {
                 partial = true

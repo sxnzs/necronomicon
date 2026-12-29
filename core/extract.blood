@@ -164,10 +164,9 @@ priv fn scan_discord_message(msg: std.json.Value, guild_id: str, channel_id: str
     scan_prefix(combined, "github:", .Some(dm), mut out, mut seen)
 }
 
-/// Extracts GitHub repos and Discord provenance from either a Discord Bot API message array
-/// or a DiscordChatExporter JSON object (`{"guild": ..., "channel": ..., "messages": [...]}`).
-pub fn extract_from_discord_json(json_text: str, default_guild_id: str, default_channel_id: str) -> Vec<ExtractedMention> fails { std.json.Bad } {
-    let root = std.json.Value.parse(json_text)?
+/// Extracts GitHub repos and Discord provenance from a parsed Discord JSON value: either a Bot API
+/// message array or a DiscordChatExporter JSON object (`{"guild": ..., "channel": ..., "messages": [...]}`).
+pub fn extract_from_discord_value(root: std.json.Value, default_guild_id: str, default_channel_id: str) -> Vec<ExtractedMention> {
     let out: Vec<ExtractedMention> = []
     if root.is_array() {
         for i in 0..root.len() {
@@ -195,6 +194,13 @@ pub fn extract_from_discord_json(json_text: str, default_guild_id: str, default_
         }
     }
     out
+}
+
+/// Extracts GitHub repos and Discord provenance from either a Discord Bot API message array
+/// or a DiscordChatExporter JSON object (`{"guild": ..., "channel": ..., "messages": [...]}`).
+pub fn extract_from_discord_json(json_text: str, default_guild_id: str, default_channel_id: str) -> Vec<ExtractedMention> fails { std.json.Bad } {
+    let root = std.json.Value.parse(json_text)?
+    extract_from_discord_value(root, default_guild_id, default_channel_id)
 }
 
 /// Extracts GitHub repos from text or Discord JSON, auto-detecting JSON format.

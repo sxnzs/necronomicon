@@ -169,9 +169,7 @@ priv fn read_messages(cfg: DiscordConfig, token: str, channel_id: str, query: st
     if written >= 5 && blank == written {
         fail .Http { message: "Discord hides the text of messages: turn on Message Content for the bot in Discord's developer portal" }
     }
-    page.mentions = try { core.extract_from_discord_json(body, cfg.guild_id, channel_id)? } catch {
-        std.json.Bad { .. } => fail .Parse { message: "Malformed Discord message payload" },
-    }
+    page.mentions = core.extract_from_discord_value(arr, cfg.guild_id, channel_id)
     page
 }
 

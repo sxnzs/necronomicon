@@ -11,7 +11,11 @@ pub struct SyncOptions {
     pub run_census: bool = true,
     pub force_census: bool = false,
     pub max_repos: u64 = 50,
-    pub census_ttl_secs: i64 = 21_600,
+    pub census_ttl_secs: i64 = 43_200,
+    /// How often to run a full GitHub discovery sweep instead of an incremental window.
+    pub full_discovery_ttl_secs: i64 = 86_400,
+    /// How often to refresh the list of packages shipped with Blood itself.
+    pub shipped_ttl_secs: i64 = 86_400,
 }
 
 /// Summary of one sync pass.
@@ -90,6 +94,85 @@ priv fn set_cursor(mut state: core.GrimoireState, channel_id: str, message_id: s
     state.discord_cursors.push(core.ChannelCursor { channel_id: channel_id.clone(), message_id: message_id.clone() })
 }
 
+priv fn build_project_index(projects: Vec<core.Project>) -> (Map<str, u64>, Map<str, u64>) {
+    let by_key: Map<str, u64> = Map.new()
+    let by_former: Map<str, u64> = Map.new()
+    for i in 0..projects.len() {
+        let p = projects[i]
+        by_key.insert(p.key(), i)
+        for old in p.former_names {
+            if !by_former.contains(old) { by_former.insert(old.clone(), i) }
+        }
+    }
+    (by_key, by_former)
+}
+
+priv fn merge_candidate_indexed(
+    mut projects: Vec<core.Project>,
+    mut by_key: Map<str, u64>,
+    by_former: Map<str, u64>,
+    owner: str,
+    name: str,
+    source: str,
+    mention: Option<core.DiscordMention>,
+    now_epoch: i64,
+) -> bool {
+    let key = core.ascii_lower("$owner/$name")
+    let target = by_key.get_cloned(key)
+    if target.is_none() && (source == "discord" || source == "manual") {
+        target = by_former.get_cloned(key)
+    }
+    if target is .Some(i) {
+        core.add_unique_str(mut projects[i].sources, source)
+        if mention is .Some(dm) {
+            let dup = false
+            for known in mut projects[i].discord_mentions {
+                if !dm.message_id.is_empty() && known.message_id == dm.message_id {
+                    known.reactions = dm.reactions
+                    dup = true
+                }
+            }
+            if !dup {
+                projects[i].discord_mentions.push(dm.clone())
+            }
+        }
+        return false
+    }
+    let created = core.Project.candidate(owner, name, source, now_epoch)
+    if mention is .Some(dm) {
+        created.discord_mentions.push(dm.clone())
+    }
+    by_key.insert(key, projects.len())
+    projects.push(move created)
+    true
+}
+
+priv fn combine_discovery_queue(fresh: Vec<(str, str)>, queued: Vec<core.DiscoveryItem>) -> Vec<core.DiscoveryItem> {
+    let out: Vec<core.DiscoveryItem> = []
+    let at: Map<str, u64> = Map.new()
+    for (full, src) in fresh {
+        let key = core.ascii_lower(full)
+        match at.get_cloned(key) {
+            .Some(i) => if src == "github-topic" { out[i].source = src.clone() },
+            .None => {
+                at.insert(key, out.len())
+                out.push(core.DiscoveryItem { full_name: full.clone(), source: src.clone() })
+            }
+        }
+    }
+    for item in queued {
+        let key = core.ascii_lower(item.full_name)
+        match at.get_cloned(key) {
+            .Some(i) => if item.source == "github-topic" { out[i].source = item.source.clone() },
+            .None => {
+                at.insert(key, out.len())
+                out.push(item.clone())
+            }
+        }
+    }
+    out
+}
+
 /// Runs one complete hybrid sync pass and mutates `state` in place.
 pub fn sync_grimoire(
     mut state: core.GrimoireState,
@@ -100,6 +183,7 @@ pub fn sync_grimoire(
     now_iso: str,
 ) -> SyncReport needs { http.Client } {
     let report = SyncReport {}
+    let (by_key, by_former) = build_project_index(state.projects)
 
     // 1. Discord showcase channel poll
     if opts.run_discord && dc_cfg.bot_token.is_some() {
@@ -115,7 +199,7 @@ pub fn sync_grimoire(
                     set_cursor(mut state, channel_id, res.newest_message_id)
                     if res.behind { report.skipped_errors.push("discord channel $channel_id: more messages wait for the next sync") }
                     for em in res.mentions {
-                        if merge_candidate(mut state.projects, em.owner, em.name, "discord", em.mention, now_epoch) {
+                        if merge_candidate_indexed(mut state.projects, mut by_key, by_former, em.owner, em.name, "discord", em.mention, now_epoch) {
                             report.discord_repos += 1
                         }
                     }
@@ -125,34 +209,59 @@ pub fn sync_grimoire(
         }
     }
 
-    // 2. GitHub discovery
+    // 2. GitHub discovery (incremental between full sweeps when a token is set)
     if opts.run_github_discovery {
-        let disc_res = try discover_blood_repos(gh_cfg, now_epoch)
+        let has_token = gh_cfg.token is .Some(tok) && !tok.is_empty()
+        let is_incremental = has_token
+            && state.last_full_discovery_epoch > 0
+            && now_epoch >= state.last_full_discovery_epoch
+            && (now_epoch - state.last_full_discovery_epoch) < opts.full_discovery_ttl_secs
+        let disc_res = if is_incremental {
+            let since = if state.last_discovery_epoch > 3600 { state.last_discovery_epoch - 3600 } else { 0 }
+            try discover_blood_repos_since(gh_cfg, since, now_epoch)
+        } else {
+            try discover_blood_repos(gh_cfg, now_epoch)
+        }
+        let fresh_repos: Vec<(str, str)> = []
         match disc_res {
             .Ok(found) => {
                 for note in found.notes { report.skipped_errors.push(note.clone()) }
-                for (full, src) in found.repos {
-                    // Cap new entries per pass, so each sync adds the next batch of the ecosystem.
-                    let at_cap = opts.max_repos > 0 && report.discovered_repos >= opts.max_repos
-                    if at_cap && core.find_project(state.projects, full).is_none() {
-                        report.waiting_repos += 1
-                        continue
-                    }
-                    if split_owner_repo(full) is .Some((owner, name)) {
-                        if merge_candidate(mut state.projects, owner, name, src, .None, now_epoch) {
-                            report.discovered_repos += 1
-                        }
-                    }
+                fresh_repos = found.repos
+                if !found.partial {
+                    state.last_discovery_epoch = now_epoch
+                    if !is_incremental { state.last_full_discovery_epoch = now_epoch }
                 }
             }
             .Err(e) => report.skipped_errors.push("discovery: ${e.describe()}"),
         }
+        let prev_queue = std.mem.take(mut state.discovery_queue)
+        let combined = combine_discovery_queue(fresh_repos, prev_queue)
+        let next_queue: Vec<core.DiscoveryItem> = []
+        for item in move combined {
+            let key = core.ascii_lower(item.full_name)
+            // Cap new entries per pass, saving excess repos for the next sync.
+            let at_cap = opts.max_repos > 0 && report.discovered_repos >= opts.max_repos
+            if at_cap && !by_key.contains(key) {
+                next_queue.push(move item)
+                continue
+            }
+            if split_owner_repo(item.full_name) is .Some((owner, name)) {
+                if merge_candidate_indexed(mut state.projects, mut by_key, by_former, owner, name, item.source, .None, now_epoch) {
+                    report.discovered_repos += 1
+                }
+            }
+        }
+        report.waiting_repos = next_queue.len()
+        state.discovery_queue = move next_queue
     }
 
-    if opts.run_github_discovery {
+    if opts.run_github_discovery && (state.shipped.is_empty() || (now_epoch - state.last_shipped_epoch) >= opts.shipped_ttl_secs) {
         // An old list is better than none, so a failure keeps it.
         match try fetch_shipped(gh_cfg) {
-            .Ok(found) => state.shipped = found,
+            .Ok(found) => {
+                state.shipped = found
+                state.last_shipped_epoch = now_epoch
+            }
             .Err(e) => report.skipped_errors.push("blood packages: ${e.describe()}"),
         }
     }
@@ -171,12 +280,27 @@ pub fn sync_grimoire(
     let selected: Vec<str> = []
     for k in 0..cap { selected.push(state.projects[order[k]].full_name.clone()) }
     let snapshots: Map<str, RepoSnapshot> = Map.new()
+    let graphql_failed = false
     if gh_cfg.token is .Some(tok) && !tok.is_empty() && !selected.is_empty() {
         match try fetch_repos_graphql(gh_cfg, selected) {
             .Ok(found) => snapshots = found,
-            .Err(e) => report.skipped_errors.push("graphql prefetch: ${e.describe()}"),
+            .Err(e) => {
+                if e is .RateLimited { .. } {
+                    report.skipped_errors.push("graphql prefetch: ${e.describe()}")
+                    graphql_failed = true
+                } else {
+                    match try fetch_repos_graphql(gh_cfg, selected) {
+                        .Ok(found) => snapshots = found,
+                        .Err(e2) => {
+                            report.skipped_errors.push("graphql prefetch: ${e2.describe()}")
+                            graphql_failed = true
+                        }
+                    }
+                }
+            }
         }
     }
+    if graphql_failed { cap = 0 }
     for k in 0..cap {
         let idx = order[k]
         let full = state.projects[idx].full_name.clone()
@@ -199,9 +323,7 @@ pub fn sync_grimoire(
             .Err(e) => {
                 report.skipped_errors.push("$full: ${e.describe()}")
                 if e is .RateLimited { .. } { break }
-                for p in mut state.projects {
-                    if p.full_name == full { p.note_failure(e is .Missing { .. }, now_epoch) }
-                }
+                state.projects[idx].note_failure(e is .Missing { .. }, now_epoch)
             }
         }
     }

@@ -97,3 +97,14 @@ test "older forum posts are found on the later pages of the archive" {
         assert got.mentions[1].full_name == "a/old"
     }
 }
+
+test "extract_from_discord_value matches extract_from_discord_json without double-parse" {
+    let body = "[${message(42, "Check https://github.com/a/one and https://github.com/b/two")}]"
+    let from_text = core.extract_from_discord_json(body, "1", "7")?
+    let parsed = std.json.Value.parse(body)?
+    let from_val = core.extract_from_discord_value(parsed, "1", "7")
+    assert from_val.len() == from_text.len()
+    assert from_val.len() == 2
+    assert from_val[0].full_name == from_text[0].full_name
+    assert from_val[1].full_name == from_text[1].full_name
+}
