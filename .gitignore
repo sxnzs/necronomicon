@@ -5,3 +5,7 @@ exports/
 *.tmp
 _site/
 __pycache__/
+.env*
+.dev.vars*
+*.pem
+*.key

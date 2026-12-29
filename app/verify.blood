@@ -23,13 +23,65 @@ const REQUIRED_FILES: [str; 7] = [
     "grimoire.json",
 ]
 
-const CREDENTIAL_MARKERS: [str; 5] = [
+const CREDENTIAL_MARKERS: [str; 11] = [
     "ghp_",
+    "gho_",
+    "ghs_",
     "github_pat_",
+    "sk-ant-",
+    "sk-proj-",
+    "AIza",
+    "AKIA",
     "CLOUDFLARE_API_TOKEN",
     "DISCORD_BOT_TOKEN=",
     "GITHUB_TOKEN=",
 ]
+
+const PRIVATE_KEY_MARKER: str = "BEGIN PRIVATE KEY"
+
+/// Token prefixes whose shaped values are unmistakable credentials anywhere, even in a project's own words.
+const TOKEN_PREFIXES: [str; 8] = [
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "github_pat_",
+    "sk-ant-",
+    "sk-proj-",
+    "AIza",
+    "AKIA",
+]
+
+/// Fewest characters that must follow each prefix for it to look like a real credential.
+const TOKEN_MIN: [u64; 8] = [20, 20, 20, 20, 16, 16, 20, 16]
+
+priv fn is_token_char(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+priv fn has_secret_token(text: str, prefix: str, min_suffix: u64) -> bool {
+    let at = 0u64
+    let plen = prefix.len()
+    loop {
+        let found: Option<u64> = try text.find_from(prefix, at)
+        let .Some(i) = found else { return false }
+        let start = i + plen
+        let j = start
+        while j < text.len() && is_token_char(text.byte(j)) { j += 1 }
+        if j - start >= min_suffix { return true }
+        at = start
+    }
+    false
+}
+
+/// Credential-shaped text that is safe to look for in third-party fields too: project descriptions may name a
+/// marker such as `ghp_` or `GITHUB_TOKEN=`, but not carry a real-looking key.
+priv fn find_secret_in_third_party(text: str) -> Option<str> {
+    for i in 0..TOKEN_PREFIXES.len() {
+        if has_secret_token(text, TOKEN_PREFIXES[i], TOKEN_MIN[i]) { return .Some(TOKEN_PREFIXES[i]) }
+    }
+    if text.contains(PRIVATE_KEY_MARKER) { return .Some(PRIVATE_KEY_MARKER) }
+    .None
+}
 
 priv fn is_checked_extension(path: str) -> bool {
     path.ends_with(".html") || path.ends_with(".md") || path.ends_with(".txt")
@@ -83,7 +135,7 @@ priv fn contains_tailnet_host(text: str) -> bool {
 }
 
 /// False for the files that carry other people's project names and descriptions. Their words may name any
-/// path, host or token, and must not stop the site from being published.
+/// path, host or token marker, so those files skip path checks and only fail on credential-shaped values.
 priv fn is_first_party(rel_path: str) -> bool {
     rel_path != "index.html" && rel_path != "GRIMOIRE.md" && rel_path != "grimoire.json"
 }
@@ -104,6 +156,11 @@ priv fn find_hygiene_issue(rel_path: str, text: str) -> Option<str> {
                 return .Some("credential marker ($marker)")
             }
         }
+        if text.contains(PRIVATE_KEY_MARKER) {
+            return .Some("credential marker ($PRIVATE_KEY_MARKER)")
+        }
+    } else if find_secret_in_third_party(text) is .Some(marker) {
+        return .Some("credential marker ($marker)")
     }
     .None
 }

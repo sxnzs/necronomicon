@@ -26,6 +26,48 @@ priv fn clean_summary(desc: str, max_len: u64) -> str {
     "${t[0..cut]}..."
 }
 
+/// Escapes third-party text so it cannot form HTML tags, Markdown links, code spans or table pipes.
+priv fn md_escape(s: str) -> str {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let first = n
+    for i in 0..n {
+        let b = bytes[i]
+        if b == '&' || b == '<' || b == '>' || b == '"' || b == '\'' || b == '\\' || b == '[' || b == ']' || b == '(' || b == ')' || b == '`' || b == '|' {
+            first = i
+            break
+        }
+    }
+    if first == n { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(n + 16)
+    if first > 0 { out.push_bytes(bytes[0..first]) }
+    for i in first..n {
+        let b = bytes[i]
+        let esc = match b {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            '\\' => "&#92;",
+            '[' => "&#91;",
+            ']' => "&#93;",
+            '(' => "&#40;",
+            ')' => "&#41;",
+            '`' => "&#96;",
+            '|' => "&#124;",
+            _ => { out.push_byte(b); continue; }
+        }
+        out.push_str(esc)
+    }
+    out.into_str_lossy()
+}
+
+/// A one-line third-party summary safe to print inside Markdown or HTML.
+priv fn md_summary(desc: str, max_len: u64) -> str {
+    md_escape(clean_summary(desc, max_len))
+}
+
 priv fn push_share_markdown(mut out: str, state: GrimoireState) {
     out.push("## Blood vs. Regular Languages (GitHub Adoption Pulse)\n\n")
     let .Some(s) = state.latest_share else {
@@ -59,7 +101,7 @@ priv fn push_share_markdown(mut out: str, state: GrimoireState) {
             } else {
                 "-"
             }
-            out.push("| ${e.language} | ${format_u64_commas(e.repo_count)} | $mult |\n")
+            out.push("| ${md_escape(clean_summary(e.language, 64))} | ${format_u64_commas(e.repo_count)} | $mult |\n")
         }
         out.push("\n")
     }
@@ -86,7 +128,7 @@ pub fn render_grimoire_md(state: GrimoireState) -> str {
         out.push("| Project | Chapter | Lore Tier | Stars (Delta) | Blood % | Summary |\n")
         out.push("| --- | --- | --- | ---: | ---: | --- |\n")
         for p in rising {
-            out.push("| [${p.full_name}](${p.html_url}) | ${p.category.slug()} | ${p.lore_rank.label()} | ${format_stars_cell(p)} | ${format_fixed(p.blood_ratio * 100.0, 1)}% | ${clean_summary(p.description, 80)} |\n")
+            out.push("| [${md_escape(p.full_name)}](${md_escape(p.html_url)}) | ${p.category.slug()} | ${p.lore_rank.label()} | ${format_stars_cell(p)} | ${format_fixed(p.blood_ratio * 100.0, 1)}% | ${md_summary(p.description, 80)} |\n")
         }
         out.push("\n")
     }
@@ -97,8 +139,8 @@ pub fn render_grimoire_md(state: GrimoireState) -> str {
         out.push("| Project | Stars | Reactions | Look | Motion | Preview |\n")
         out.push("| --- | ---: | ---: | --- | --- | --- |\n")
         for p in beloved {
-            let preview = if p.visuals.preview_url.is_empty() { "-" } else { "[image](${p.visuals.preview_url})" }
-            out.push("| [${p.full_name}](${p.html_url}) | ${format_u64_commas(p.stars)} | ${p.reactions()} | ${clean_summary(join_tags(p.visuals.look), 80)} | ${clean_summary(join_tags(p.visuals.motion), 80)} | $preview |\n")
+            let preview = if p.visuals.preview_url.is_empty() { "-" } else { "[image](${md_escape(p.visuals.preview_url)})" }
+            out.push("| [${md_escape(p.full_name)}](${md_escape(p.html_url)}) | ${format_u64_commas(p.stars)} | ${p.reactions()} | ${md_summary(join_tags(p.visuals.look), 80)} | ${md_summary(join_tags(p.visuals.motion), 80)} | $preview |\n")
         }
         out.push("\n")
     }
@@ -116,7 +158,7 @@ pub fn render_grimoire_md(state: GrimoireState) -> str {
         out.push("| ---: | --- | --- | ---: | ---: | ---: | --- | --- |\n")
         for i in 0..items.len() {
             let p = items[i]
-            out.push("| ${i + 1} | [${p.full_name}](${p.html_url}) | ${p.lore_rank.label()} | ${format_fixed(p.score, 1)} | ${format_stars_cell(p)} | ${format_fixed(p.blood_ratio * 100.0, 1)}% | ${p.purity.label()} | ${clean_summary(p.description, 72)} |\n")
+            out.push("| ${i + 1} | [${md_escape(p.full_name)}](${md_escape(p.html_url)}) | ${p.lore_rank.label()} | ${format_fixed(p.score, 1)} | ${format_stars_cell(p)} | ${format_fixed(p.blood_ratio * 100.0, 1)}% | ${p.purity.label()} | ${md_summary(p.description, 72)} |\n")
         }
         out.push("\n")
     }
