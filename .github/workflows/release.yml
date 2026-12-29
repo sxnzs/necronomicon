@@ -12,6 +12,7 @@ on:
 permissions:
   contents: read
 
+# Tag releases never cancel in progress so an active publication is not aborted mid-flight.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -99,7 +100,43 @@ jobs:
       - name: Pack
         run: |
           set -euo pipefail
-          if [ "$RUNNER_OS" = Windows ]; then 7z a -bso0 "$FOLDER.zip" "$FOLDER"; else tar -czf "$FOLDER.tar.gz" "$FOLDER"; fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            archive="$FOLDER.zip"
+            7z a -bso0 "$archive" "$FOLDER"
+          else
+            archive="$FOLDER.tar.gz"
+            tar -czf "$archive" "$FOLDER"
+          fi
+          echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
+
+      - name: Smoke-test packaged archive
+        run: |
+          set -euo pipefail
+          exe=$([ "$RUNNER_OS" = Windows ] && echo .exe || true)
+          extract_dir="$RUNNER_TEMP/necronomicon-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          if [ "$RUNNER_OS" = Windows ]; then
+            extract_out=$(cygpath -w "$extract_dir")
+            7z x -bso0 "-o$extract_out" "$ARCHIVE"
+          else
+            tar -xzf "$ARCHIVE" -C "$extract_dir"
+          fi
+          extracted_bin="$extract_dir/$FOLDER/necronomicon$exe"
+          test -s "$extracted_bin"
+          version_out=$("$extracted_bin" --version)
+          echo "$version_out"
+          case "$version_out" in
+            "necronomicon "*) ;;
+            *) echo "::error::Unexpected --version output: $version_out"; exit 1 ;;
+          esac
+          help_out=$("$extracted_bin" help)
+          help_line=${help_out%%$'\n'*}
+          echo "$help_line"
+          case "$help_line" in
+            "necronomicon "*) ;;
+            *) echo "::error::Unexpected help output: $help_line"; exit 1 ;;
+          esac
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -183,17 +220,42 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           cd files
-          tar -xzf necronomicon-linux-x86_64.tar.gz
-          version=$(./necronomicon-linux-x86_64/necronomicon --help | sed -n '1s/^necronomicon \([^ ]*\).*/\1/p')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME, but the program says it is v$version. Change VERSION in core/model.blood first."
+          archives=(
+            necronomicon-linux-x86_64.tar.gz
+            necronomicon-linux-arm64.tar.gz
+            necronomicon-macos-arm64.tar.gz
+            necronomicon-windows-x86_64.zip
+          )
+          for archive in "${archives[@]}"; do
+            if [ ! -s "$archive" ]; then
+              echo "::error::Expected release archive is missing or empty: $archive"
+              exit 1
+            fi
+          done
+          verify_dir=$(mktemp -d)
+          trap 'rm -rf "$verify_dir"' EXIT
+          tar -xzf necronomicon-linux-x86_64.tar.gz -C "$verify_dir"
+          version_out=$("$verify_dir/necronomicon-linux-x86_64/necronomicon" --version)
+          version=${version_out#necronomicon }
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::The tag is $TAG, but the program says it is v$version. Change VERSION in core/model.blood first."
             exit 1
           fi
-          sha256sum necronomicon-*.tar.gz necronomicon-*.zip | tee SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes necronomicon-*.tar.gz necronomicon-*.zip SHA256SUMS.txt
+          sha256sum "${archives[@]}" | tee SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          expected_count=$((${#archives[@]} + 1))
+          gh release create "$TAG" --draft --verify-tag --generate-notes "${archives[@]}" SHA256SUMS.txt
+          actual_count=$(gh release view "$TAG" --json assets -q '.assets | length')
+          echo "Draft release $TAG has $actual_count/$expected_count assets"
+          if [ "$actual_count" -ne "$expected_count" ]; then
+            echo "::error::Draft release $TAG has $actual_count assets, expected $expected_count"
+            exit 1
+          fi
+          gh release edit "$TAG" --draft=false
 
       - name: Publish the Docker image for both processors
         env:
