@@ -160,3 +160,53 @@ test "project text is one plain line wherever it comes from" {
     let shown = "${render_project_detail(back.projects[0])}${render_beloved_table(back.projects)}${render_rank_table(back.projects, "x")}"
     assert !shown.contains("\u{1b}") && !shown.contains("\n  Add: something")
 }
+
+test "markdown exports neutralize hostile links, images, HTML and pipes" {
+    let hostile = "![x](https://e.test) [go](https://e.test) <b>hi</b> `c` | p"
+    let p = Project.candidate("mallory", "evil", "manual", 1_700_000_000)
+    p.last_synced_epoch = 1_700_000_000
+    p.stars = 5
+    p.description = hostile
+    p.visuals.look = ["[l](https://e.test)"]
+    p.visuals.motion = ["<script>x</script>"]
+    p.visuals.preview_url = "https://e.test/a)b"
+    let state = GrimoireState { last_sync_epoch: 1_700_000_000, last_sync_at: "2026-12-23T18:00:00Z" }
+    state.projects.push(p)
+    rank_projects(mut state.projects, 1_700_000_000)
+    state.latest_share = .Some(compute_share_snapshot(
+        state.projects,
+        1,
+        1,
+        1,
+        [LanguageCensusEntry { language: "Rust [x](https://e.test) <i>", repo_count: 10 }],
+        1_700_000_000,
+        "2026-12-23T18:00:00Z",
+        false,
+        "",
+    ))
+
+    let md = render_grimoire_md(state)
+    assert !md.contains("![x](")
+    assert !md.contains("[go](")
+    assert !md.contains("[l](")
+    assert !md.contains("<b>hi</b>")
+    assert !md.contains("<script>")
+    assert !md.contains("<i>")
+    assert !md.contains("`c`")
+    assert !md.contains("a)b")
+    assert md.contains("!&#91;x&#93;&#40;https://e.test&#41;")
+    assert md.contains("&#91;go&#93;&#40;https://e.test&#41;")
+    assert md.contains("&lt;b&gt;hi&lt;/b&gt;")
+    assert md.contains("&#96;c&#96;")
+    assert md.contains("&lt;script&gt;x&lt;/script&gt;")
+    assert md.contains("https://e.test/a&#41;b")
+
+    let found = Found { items: state.projects.clone(), total: 1 }
+    let tool_list = render_tool_list(found, "Search")
+    assert !tool_list.contains("![x](") && !tool_list.contains("[go](") && !tool_list.contains("<b>") && !tool_list.contains("`c`")
+    assert tool_list.contains("&lt;b&gt;hi&lt;/b&gt;") && tool_list.contains("&#91;go&#93;&#40;https://e.test&#41;")
+
+    let cmp = render_comparison(state.projects)
+    assert !cmp.contains("![x](") && !cmp.contains("[go](") && !cmp.contains("<b>") && !cmp.contains("`c`")
+    assert cmp.contains("&lt;b&gt;hi&lt;/b&gt;") && cmp.contains("&#91;go&#93;&#40;https://e.test&#41;")
+}

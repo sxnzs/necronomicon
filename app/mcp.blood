@@ -39,14 +39,22 @@ pub struct McpHeaders {
     pub name: Option<str> = .None,
 }
 
+priv fn is_valid_id(v: view std.json.Value) -> bool {
+    v.as_str().is_some() || v.as_i64().is_some() || v.as_u64().is_some() || v.as_f64().is_some()
+}
+
 priv fn write_id(mut w: std.json.Writer, id: Option<view std.json.Value>) {
     w.key("id")
     match id {
         .Some(v) => {
             if v.as_i64() is .Some(n) {
                 w.i64(n)
+            } else if v.as_u64() is .Some(n) {
+                w.u64(n)
             } else if v.as_str() is .Some(s) {
                 w.str(s)
+            } else if v.as_f64().is_some() {
+                try { w.raw(v.encode())? } catch { std.json.Bad { .. } => w.null() }
             } else {
                 w.null()
             }
@@ -464,9 +472,19 @@ pub fn answer_mcp(text: str, ix: Index, headers: Option<McpHeaders>) -> Option<M
     let .Ok(req) = (try std.json.Value.parse(text)) else {
         return .Some(error_reply(400, .None, ERR_PARSE, "Parse error: the message is not valid JSON."))
     }
+    if !req.is_object() { return .Some(error_reply(400, .None, ERR_INVALID_REQUEST, "Invalid request: send one JSON-RPC 2.0 object with a method, such as {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}. Batches are not supported.")) }
+    let id: Option<view std.json.Value> = match req.get_view("id") {
+        .Some(v) => {
+            if !is_valid_id(v) { return .Some(error_reply(400, .None, ERR_INVALID_REQUEST, "Invalid request: id must be a string or number.")) }
+            .Some(v)
+        }
+        .None => .None,
+    }
+    if core.json_str(req, "jsonrpc", "") != "2.0" {
+        return .Some(error_reply(400, id, ERR_INVALID_REQUEST, "Invalid request: jsonrpc must be \"2.0\"."))
+    }
     let method = core.json_str(req, "method", "")
-    if !req.is_object() || method.is_empty() { return .Some(error_reply(400, .None, ERR_INVALID_REQUEST, "Invalid request: send one JSON-RPC 2.0 object with a method, such as {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}. Batches are not supported.")) }
-    let id = req.get_view("id")
+    if method.is_empty() { return .Some(error_reply(400, id, ERR_INVALID_REQUEST, "Invalid request: send one JSON-RPC 2.0 object with a method, such as {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}. Batches are not supported.")) }
     if id.is_none() || method.starts_with("notifications/") { return .None }
     let none = std.json.Value.from_u64(0)
     let params = req.get_view("params") ?? none

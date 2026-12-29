@@ -290,6 +290,48 @@ test "mcp refuses unknown versions, malformed messages and foreign origins" {
     assert answer_mcp_post(cfg, .Some("https://sxnzs.github.io"), McpHeaders {}, list).status == 200
 }
 
+test "mcp validates jsonrpc version and id type while preserving valid ids" {
+    let cfg = sample_config()
+    for bad in [
+        r#"{"id":1,"method":"ping"}"#,
+        r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#,
+        r#"{"jsonrpc":2.0,"id":1,"method":"ping"}"#,
+        r#"{"jsonrpc":null,"id":1,"method":"ping"}"#,
+        r#"{"method":"notifications/initialized"}"#,
+    ] {
+        let r = answer_mcp_post(cfg, .None, McpHeaders {}, bad)
+        assert r.status == 400
+        assert body_of(r).contains("-32600")
+    }
+    for bad_id in [
+        r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":true,"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":false,"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":[],"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":{},"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":null,"method":"notifications/initialized"}"#,
+    ] {
+        let r = answer_mcp_post(cfg, .None, McpHeaders {}, bad_id)
+        assert r.status == 400
+        let body = body_of(r)
+        assert body.contains("-32600")
+        assert body.contains("\"id\":null")
+    }
+    for (req, want_id) in [
+        (r#"{"jsonrpc":"2.0","id":"abc","method":"ping"}"#, r#""id":"abc""#),
+        (r#"{"jsonrpc":"2.0","id":42,"method":"ping"}"#, r#""id":42"#),
+        (r#"{"jsonrpc":"2.0","id":-7,"method":"ping"}"#, r#""id":-7"#),
+        (r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#, r#""id":1.5"#),
+    ] {
+        let r = answer_mcp_post(cfg, .None, McpHeaders {}, req)
+        assert r.status == 200
+        assert body_of(r).contains(want_id)
+    }
+    let bad_ver_with_id = answer_mcp_post(cfg, .None, McpHeaders {}, r#"{"jsonrpc":"1.0","id":"keep","method":"ping"}"#)
+    assert bad_ver_with_id.status == 400
+    assert body_of(bad_ver_with_id).contains(r#""id":"keep""#)
+}
+
 test "mcp still serves clients that open with initialize" {
     let cfg = sample_config()
     let hello = answer_mcp_post(cfg, .None, McpHeaders {}, r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)

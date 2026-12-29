@@ -60,22 +60,6 @@ priv fn words_of(text: str) -> Vec<str> {
     out
 }
 
-priv fn push_words_into(mut out: Vec<str>, text: str) {
-    if text.is_empty() { return }
-    let low = ascii_lower(text)
-    let bytes: [u8] = low
-    let n = bytes.len()
-    let from = 0u64
-    for i in 0..n + 1 {
-        if i < n {
-            let b = bytes[i]
-            if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '#' || b >= 128 { continue }
-        }
-        if i > from { out.push(low[from..i].clone()) }
-        from = i + 1
-    }
-}
-
 priv fn is_stop_word(w: str) -> bool {
     match w {
         "a" | "an" | "the" | "for" | "to" | "of" | "in" | "with" | "and" | "or" | "that" | "blood" => true,
@@ -101,27 +85,39 @@ priv fn stem_of(word: str) -> str {
     word.clone()
 }
 
-/// 3 when a word of `field` is `word`, 2 when one starts with its stem, 1 when one merely holds it.
-priv fn closeness(field: Vec<str>, word: str, stem: str) -> u64 {
-    let best = 0u64
-    for f in field {
-        if f == word { return 3 }
-        if word.len() >= 3 && f.starts_with(stem) {
-            best = 2
-        } else if best == 0 && ((word.len() >= 3 && f.contains(word)) || (word.len() == 2 && f.ends_with(word))) {
-            best = 1
+/// Case-insensitive ASCII substring check without allocating.
+priv fn lower_contains_bytes(hay: [u8], needle: [u8]) -> bool {
+    let nlen = needle.len()
+    if nlen == 0 { return true }
+    let hlen = hay.len()
+    if hlen < nlen { return false }
+    let n0 = needle[0]
+    let limit = hlen - nlen + 1
+    let i = 0u64
+    while i < limit {
+        if lower_byte(hay[i]) == n0 {
+            let ok = for j in 1..nlen {
+                if lower_byte(hay[i + j]) != needle[j] { break false }
+            } else { true }
+            if ok { return true }
         }
+        i += 1
     }
-    best
+    false
 }
 
-/// A byte of a lowercased word, as `words_of` sees it.
-priv fn search_word_byte(b: u8) -> bool {
-    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '+' || b == '#' || b >= 128
-}
-
-priv fn low_byte(b: u8) -> u8 {
-    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+/// Fast zero-alloc check whether `p` contains `needle` (already lowercase) in any searchable field.
+priv fn project_contains_ci(p: Project, needle: [u8]) -> bool {
+    if lower_contains_bytes(p.full_name, needle) { return true }
+    if lower_contains_bytes(p.description, needle) { return true }
+    for t in p.topics {
+        if lower_contains_bytes(t, needle) { return true }
+    }
+    for s in p.agent_skills {
+        if lower_contains_bytes(s.name, needle) { return true }
+    }
+    if lower_contains_bytes(p.category.slug(), needle) { return true }
+    lower_contains_bytes(p.category.title(), needle)
 }
 
 /// How close one token `bytes[start..end]` is to `word`, without allocating a lowercased token.
@@ -131,29 +127,29 @@ priv fn token_score(bytes: [u8], start: u64, end: u64, word: str, stem: str) -> 
     let slen = stem.len()
     let wb: [u8] = word
     let sb: [u8] = stem
-    let first = low_byte(bytes[start])
+    let first = lower_byte(bytes[start])
     if wlen >= 3 {
         // A stem is a prefix of its word, so a token shorter than the stem can match neither it nor the word.
         if tlen < slen { return 0 }
         if tlen == wlen && first != wb[0] { return 0 }
         if tlen == wlen {
             let same = for j in 1..wlen {
-                if low_byte(bytes[start + j]) != wb[j] { break false }
+                if lower_byte(bytes[start + j]) != wb[j] { break false }
             } else { true }
             if same { return 3 }
         }
         if first == sb[0] {
             let pref = for j in 1..slen {
-                if low_byte(bytes[start + j]) != sb[j] { break false }
+                if lower_byte(bytes[start + j]) != sb[j] { break false }
             } else { true }
             if pref { return 2 }
         }
         if tlen >= wlen {
             let last_p = tlen - wlen
             for p in 1..last_p + 1 {
-                if low_byte(bytes[start + p]) != wb[0] { continue }
+                if lower_byte(bytes[start + p]) != wb[0] { continue }
                 let ok = for j in 1..wlen {
-                    if low_byte(bytes[start + p + j]) != wb[j] { break false }
+                    if lower_byte(bytes[start + p + j]) != wb[j] { break false }
                 } else { true }
                 if ok { return 1 }
             }
@@ -162,48 +158,194 @@ priv fn token_score(bytes: [u8], start: u64, end: u64, word: str, stem: str) -> 
     }
     if tlen == wlen {
         let same = for j in 0..wlen {
-            if low_byte(bytes[start + j]) != wb[j] { break false }
+            if lower_byte(bytes[start + j]) != wb[j] { break false }
         } else { true }
         if same { return 3 }
     }
     if wlen == 2 && tlen >= 2 {
-        if low_byte(bytes[end - 2]) == wb[0] && low_byte(bytes[end - 1]) == wb[1] { return 1 }
+        if lower_byte(bytes[end - 2]) == wb[0] && lower_byte(bytes[end - 1]) == wb[1] { return 1 }
     }
     0
 }
 
-/// Raises each word's best closeness across the tokens of `text`.
-priv fn scan_field(text: str, words: Vec<(str, str)>, mut best: Vec<u64>) {
+/// Raises each word's best closeness across the tokens of `text`, stopping early when all hit 3.
+priv fn scan_field(text: str, words: Vec<(str, str)>, mut best: Vec<u64>, mut maxed: u64) {
+    let nw = words.len()
+    if text.is_empty() || maxed == nw { return }
     let bytes: [u8] = text
     let n = bytes.len()
     let i = 0u64
     while i < n {
-        if !search_word_byte(bytes[i]) { i += 1; continue }
+        while i < n && !is_search_word_byte(bytes[i]) { i += 1 }
+        if i >= n { break }
         let start = i
-        while i < n && search_word_byte(bytes[i]) { i += 1 }
-        for k in 0..words.len() {
-            if best[k] == 3 { continue }
+        while i < n && is_search_word_byte(bytes[i]) { i += 1 }
+        for k in 0..nw {
+            let prev = best[k]
+            if prev == 3 { continue }
             let got = token_score(bytes, start, i, words[k].0, words[k].1)
-            if got > best[k] { best[k] = got }
+            if got > prev {
+                best[k] = got
+                if got == 3 {
+                    maxed += 1
+                    if maxed == nw { return }
+                }
+            }
         }
     }
 }
 
-/// How well `p` fits each word on its own, 0 for a word it lacks. Names count most, then topics and description.
-priv fn word_fits(p: Project, words: Vec<(str, str)>) -> Vec<u64> {
-    let name = words_of(p.full_name)
-    let about = words_of(p.description)
-    let kind: Vec<str> = []
-    push_words_into(mut kind, p.category.slug())
-    push_words_into(mut kind, p.category.title())
-    let topics: Vec<str> = []
-    for t in p.topics { push_words_into(mut topics, t) }
-    for s in p.agent_skills { push_words_into(mut topics, s.name) }
-    let out = Vec.with_capacity<u64>(words.len())
-    for (word, stem) in words {
-        out.push(4 * closeness(name, word, stem) + 3 * closeness(topics, word, stem) + 2 * closeness(about, word, stem) + closeness(kind, word, stem))
+/// True when any token in `text` matches `(word, stem)` at all (closeness > 0).
+priv fn field_hits_word(text: str, word: str, stem: str) -> bool {
+    if text.is_empty() { return false }
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let i = 0u64
+    while i < n {
+        while i < n && !is_search_word_byte(bytes[i]) { i += 1 }
+        if i >= n { break }
+        let start = i
+        while i < n && is_search_word_byte(bytes[i]) { i += 1 }
+        if token_score(bytes, start, i, word, stem) > 0 { return true }
     }
-    out
+    false
+}
+
+/// Zero-alloc check whether any searchable field of `p` matches `(word, stem)`.
+priv fn project_hits_word(p: Project, word: str, stem: str) -> bool {
+    let sb: [u8] = stem
+    if !project_contains_ci(p, sb) { return false }
+    if field_hits_word(p.full_name, word, stem) { return true }
+    for t in p.topics {
+        if field_hits_word(t, word, stem) { return true }
+    }
+    for sk in p.agent_skills {
+        if field_hits_word(sk.name, word, stem) { return true }
+    }
+    field_hits_word(p.description, word, stem) || field_hits_word(p.category.slug(), word, stem) || field_hits_word(p.category.title(), word, stem)
+}
+
+/// How well `p` fits each word on its own, 0 for a word it lacks, reusing caller buffers.
+priv fn word_fits_into(p: Project, words: Vec<(str, str)>, mut out: Vec<u64>, mut name_b: Vec<u64>, mut topics_b: Vec<u64>, mut about_b: Vec<u64>, mut kind_b: Vec<u64>) {
+    let nw = words.len()
+    out.clear()
+    name_b.clear()
+    topics_b.clear()
+    about_b.clear()
+    kind_b.clear()
+    for _ in 0..nw {
+        out.push(0)
+        name_b.push(0)
+        topics_b.push(0)
+        about_b.push(0)
+        kind_b.push(0)
+    }
+    let maxed = 0u64
+    scan_field(p.full_name, words, mut name_b, mut maxed)
+    maxed = 0
+    for t in p.topics {
+        scan_field(t, words, mut topics_b, mut maxed)
+        if maxed == nw { break }
+    }
+    if maxed < nw {
+        for s in p.agent_skills {
+            scan_field(s.name, words, mut topics_b, mut maxed)
+            if maxed == nw { break }
+        }
+    }
+    maxed = 0
+    scan_field(p.description, words, mut about_b, mut maxed)
+    maxed = 0
+    scan_field(p.category.slug(), words, mut kind_b, mut maxed)
+    scan_field(p.category.title(), words, mut kind_b, mut maxed)
+    for k in 0..nw {
+        out[k] = 4 * name_b[k] + 3 * topics_b[k] + 2 * about_b[k] + kind_b[k]
+    }
+}
+
+/// How well `p` fits every word, or 0 when one is missing. Reuses caller buffers, zero allocations.
+priv fn relevance_into(p: Project, words: Vec<(str, str)>, mut name_b: Vec<u64>, mut topics_b: Vec<u64>, mut about_b: Vec<u64>, mut kind_b: Vec<u64>) -> u64 {
+    let nw = words.len()
+    for k in 0..nw {
+        let sb: [u8] = words[k].1
+        if !project_contains_ci(p, sb) { return 0 }
+    }
+    for k in 0..nw {
+        name_b[k] = 0
+        topics_b[k] = 0
+        about_b[k] = 0
+        kind_b[k] = 0
+    }
+    let maxed = 0u64
+    scan_field(p.full_name, words, mut name_b, mut maxed)
+    maxed = 0
+    for t in p.topics {
+        scan_field(t, words, mut topics_b, mut maxed)
+        if maxed == nw { break }
+    }
+    if maxed < nw {
+        for sk in p.agent_skills {
+            scan_field(sk.name, words, mut topics_b, mut maxed)
+            if maxed == nw { break }
+        }
+    }
+    maxed = 0
+    scan_field(p.description, words, mut about_b, mut maxed)
+    maxed = 0
+    scan_field(p.category.slug(), words, mut kind_b, mut maxed)
+    scan_field(p.category.title(), words, mut kind_b, mut maxed)
+    let points = 0u64
+    for k in 0..nw {
+        let got = 4 * name_b[k] + 3 * topics_b[k] + 2 * about_b[k] + kind_b[k]
+        if got == 0 { return 0 }
+        points += got
+    }
+    points
+}
+
+/// Counts matches without sorting or cloning matched projects.
+priv fn count_matches(projects: Vec<Project>, s: Search) -> u64 {
+    let words = stemmed_words(s.query)
+    let exact = ascii_lower(std.text.trim(s.query))
+    if words.is_empty() && !exact.is_empty() { return 0 }
+    let nw = words.len()
+    let name_b: Vec<u64> = Vec.with_capacity(nw)
+    let topics_b: Vec<u64> = Vec.with_capacity(nw)
+    let about_b: Vec<u64> = Vec.with_capacity(nw)
+    let kind_b: Vec<u64> = Vec.with_capacity(nw)
+    for _ in 0..nw {
+        name_b.push(0)
+        topics_b.push(0)
+        about_b.push(0)
+        kind_b.push(0)
+    }
+    let count = 0u64
+    for i in 0..projects.len() {
+        let p = projects[i]
+        if !passes(p, s) { continue }
+        if nw == 0 || relevance_into(p, words, mut name_b, mut topics_b, mut about_b, mut kind_b) > 0 {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Counts unfiltered matches for each query word in a single pass over `projects`.
+priv fn count_words_unfiltered(projects: Vec<Project>, words: Vec<(str, str)>) -> Vec<u64> {
+    let nw = words.len()
+    let counts = Vec.with_capacity<u64>(nw)
+    for _ in 0..nw { counts.push(0) }
+    if nw == 0 { return counts }
+    for i in 0..projects.len() {
+        let p = projects[i]
+        if p.is_gone() { continue }
+        for k in 0..nw {
+            if project_hits_word(p, words[k].0, words[k].1) {
+                counts[k] += 1
+            }
+        }
+    }
+    counts
 }
 
 priv fn stemmed_words(query: str) -> Vec<(str, str)> {
@@ -218,14 +360,23 @@ priv fn partial_matches(projects: Vec<Project>, s: Search, most: u64) -> Vec<Pro
     let words = stemmed_words(s.query)
     let out: Vec<Project> = []
     if words.len() < 2 || most == 0 { return out }
+    let nw = words.len()
     let fits: Vec<(u64, Vec<u64>)> = []
-    let holders: Vec<u64> = []
-    for _ in words { holders.push(0) }
+    let holders: Vec<u64> = Vec.with_capacity(nw)
+    let name_b: Vec<u64> = Vec.with_capacity(nw)
+    let topics_b: Vec<u64> = Vec.with_capacity(nw)
+    let about_b: Vec<u64> = Vec.with_capacity(nw)
+    let kind_b: Vec<u64> = Vec.with_capacity(nw)
+    let fit_buf: Vec<u64> = Vec.with_capacity(nw)
+    for _ in 0..nw { holders.push(0) }
     for i in 0..projects.len() {
-        if !passes(projects[i], s) { continue }
-        let fit = word_fits(projects[i], words)
-        for k in 0..fit.len() { if fit[k] > 0 { holders[k] += 1 } }
-        fits.push((i, fit))
+        let p = projects[i]
+        if !passes(p, s) { continue }
+        word_fits_into(p, words, mut fit_buf, mut name_b, mut topics_b, mut about_b, mut kind_b)
+        for k in 0..nw {
+            if fit_buf[k] > 0 { holders[k] += 1 }
+        }
+        fits.push((i, fit_buf.clone()))
     }
     let ranked: Vec<(f64, u64)> = []
     for (i, fit) in fits {
@@ -287,27 +438,7 @@ pub fn find_page(projects: Vec<Project>, s: Search) -> Found {
             hits.push((0, i))
             continue
         }
-        for k in 0..wn {
-            name_best[k] = 0
-            topics_best[k] = 0
-            about_best[k] = 0
-            kind_best[k] = 0
-        }
-        scan_field(p.full_name, words, mut name_best)
-        for t in p.topics { scan_field(t, words, mut topics_best) }
-        for sk in p.agent_skills { scan_field(sk.name, words, mut topics_best) }
-        scan_field(p.description, words, mut about_best)
-        scan_field(p.category.slug(), words, mut kind_best)
-        scan_field(p.category.title(), words, mut kind_best)
-        let points = 0u64
-        for k in 0..wn {
-            let got = 4 * name_best[k] + 3 * topics_best[k] + 2 * about_best[k] + kind_best[k]
-            if got == 0 {
-                points = 0
-                break
-            }
-            points += got
-        }
+        let points = relevance_into(p, words, mut name_best, mut topics_best, mut about_best, mut kind_best)
         if points == 0 { continue }
         if ascii_eq_ignore_case(p.name, exact) || ascii_eq_ignore_case(p.full_name, exact) { points += 1000 }
         // Nobody should start with a project its owner has closed.
@@ -551,11 +682,15 @@ priv fn may_be_slip(word: str, w: str) -> bool {
 
 /// The query with its mistyped words put right, or empty when no word needs it, and a question about the others.
 priv fn meant_query(projects: Vec<Project>, known: Vec<str>, query: str) -> (str, str) {
+    let words = stemmed_words(query)
+    if words.is_empty() { return ("", "") }
+    let counts = count_words_unfiltered(projects, words)
     let out: Vec<str> = []
     let changed = false
     let ask = ""
-    for w in query_words(query) {
-        if find_page(projects, Search { query: w.clone(), limit: 1 }).total == 0 {
+    for k in 0..words.len() {
+        let w = words[k].0.clone()
+        if counts[k] == 0 {
             match meant_word(projects, known, w) {
                 .Some(.Sure(m)) => {
                     out.push(m)
@@ -566,7 +701,7 @@ priv fn meant_query(projects: Vec<Project>, known: Vec<str>, query: str) -> (str
                 .None => {}
             }
         }
-        out.push(w.clone())
+        out.push(w)
     }
     (if changed { std.text.join(out, " ") } else { "" }, ask)
 }
@@ -615,7 +750,7 @@ priv fn with_partial(projects: Vec<Project>, s: Search) -> Found {
             }
             if !found.items.is_empty() {
                 found.hint = if full == 0 {
-                    let unfiltered = find_page(projects, Search { query: s.query.clone(), limit: 1 }).total
+                    let unfiltered = count_matches(projects, Search { query: s.query.clone(), limit: 1 })
                     if unfiltered > 0 { "${why_nothing(projects, s)} These have only some of the words." } else { "No project has every word, so these have only some of them, closest first.${word_counts(projects, s.query)}" }
                 } else {
                     "Only ${if full == 1 { "the first match has" } else { "matches 1 to $full have" }} every word. The rest have some of them."
@@ -641,10 +776,11 @@ priv fn names_a_project(projects: Vec<Project>, query: str) -> bool {
 
 /// " Matches for each word alone, without filters: json: 3. ...", or nothing for a single word.
 priv fn word_counts(projects: Vec<Project>, query: str) -> str {
-    let words = query_words(query)
+    let words = stemmed_words(query)
     if words.len() < 2 { return "" }
+    let counts = count_words_unfiltered(projects, words)
     let out = " Matches for each word alone, without filters:"
-    for w in words { out.push(" $w: ${find_page(projects, Search { query: w.clone(), limit: 1 }).total}.") }
+    for k in 0..words.len() { out.push(" ${words[k].0}: ${counts[k]}.") }
     out
 }
 
@@ -684,13 +820,13 @@ pub fn why_nothing(projects: Vec<Project>, s: Search) -> str {
     }
     let notes = ""
     for (name, without) in tries {
-        let n = find_page(projects, without).total
+        let n = count_matches(projects, without)
         if n > 0 { notes.push(" Without $name: $n.") }
     }
     if !notes.is_empty() { return "Nothing matches with every filter on. Matches with one filter dropped:$notes" }
     let words = query_words(s.query)
     if tries.len() > 1 && words.len() > 1 {
-        let n = find_page(projects, Search { query: s.query.clone(), limit: 1 }).total
+        let n = count_matches(projects, Search { query: s.query.clone(), limit: 1 })
         if n > 0 { return "Nothing matches with every filter on, and dropping any one is not enough. Without filters: $n." }
     }
     if words.len() > 1 { return "No project has every word.${word_counts(projects, s.query)}" }
