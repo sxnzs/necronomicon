@@ -115,6 +115,80 @@ priv fn closeness(field: Vec<str>, word: str, stem: str) -> u64 {
     best
 }
 
+/// A byte of a lowercased word, as `words_of` sees it.
+priv fn search_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '+' || b == '#' || b >= 128
+}
+
+priv fn low_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+/// How close one token `bytes[start..end]` is to `word`, without allocating a lowercased token.
+priv fn token_score(bytes: [u8], start: u64, end: u64, word: str, stem: str) -> u64 {
+    let tlen = end - start
+    let wlen = word.len()
+    let slen = stem.len()
+    let wb: [u8] = word
+    let sb: [u8] = stem
+    let first = low_byte(bytes[start])
+    if wlen >= 3 {
+        // A stem is a prefix of its word, so a token shorter than the stem can match neither it nor the word.
+        if tlen < slen { return 0 }
+        if tlen == wlen && first != wb[0] { return 0 }
+        if tlen == wlen {
+            let same = for j in 1..wlen {
+                if low_byte(bytes[start + j]) != wb[j] { break false }
+            } else { true }
+            if same { return 3 }
+        }
+        if first == sb[0] {
+            let pref = for j in 1..slen {
+                if low_byte(bytes[start + j]) != sb[j] { break false }
+            } else { true }
+            if pref { return 2 }
+        }
+        if tlen >= wlen {
+            let last_p = tlen - wlen
+            for p in 1..last_p + 1 {
+                if low_byte(bytes[start + p]) != wb[0] { continue }
+                let ok = for j in 1..wlen {
+                    if low_byte(bytes[start + p + j]) != wb[j] { break false }
+                } else { true }
+                if ok { return 1 }
+            }
+        }
+        return 0
+    }
+    if tlen == wlen {
+        let same = for j in 0..wlen {
+            if low_byte(bytes[start + j]) != wb[j] { break false }
+        } else { true }
+        if same { return 3 }
+    }
+    if wlen == 2 && tlen >= 2 {
+        if low_byte(bytes[end - 2]) == wb[0] && low_byte(bytes[end - 1]) == wb[1] { return 1 }
+    }
+    0
+}
+
+/// Raises each word's best closeness across the tokens of `text`.
+priv fn scan_field(text: str, words: Vec<(str, str)>, mut best: Vec<u64>) {
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let i = 0u64
+    while i < n {
+        if !search_word_byte(bytes[i]) { i += 1; continue }
+        let start = i
+        while i < n && search_word_byte(bytes[i]) { i += 1 }
+        for k in 0..words.len() {
+            if best[k] == 3 { continue }
+            let got = token_score(bytes, start, i, words[k].0, words[k].1)
+            if got > best[k] { best[k] = got }
+        }
+    }
+}
+
 /// How well `p` fits each word on its own, 0 for a word it lacks. Names count most, then topics and description.
 priv fn word_fits(p: Project, words: Vec<(str, str)>) -> Vec<u64> {
     let name = words_of(p.full_name)
@@ -130,25 +204,6 @@ priv fn word_fits(p: Project, words: Vec<(str, str)>) -> Vec<u64> {
         out.push(4 * closeness(name, word, stem) + 3 * closeness(topics, word, stem) + 2 * closeness(about, word, stem) + closeness(kind, word, stem))
     }
     out
-}
-
-/// How well `p` fits every word, or 0 when one is missing.
-priv fn relevance(p: Project, words: Vec<(str, str)>) -> u64 {
-    let name = words_of(p.full_name)
-    let about = words_of(p.description)
-    let kind: Vec<str> = []
-    push_words_into(mut kind, p.category.slug())
-    push_words_into(mut kind, p.category.title())
-    let topics: Vec<str> = []
-    for t in p.topics { push_words_into(mut topics, t) }
-    for s in p.agent_skills { push_words_into(mut topics, s.name) }
-    let total = 0u64
-    for (word, stem) in words {
-        let got = 4 * closeness(name, word, stem) + 3 * closeness(topics, word, stem) + 2 * closeness(about, word, stem) + closeness(kind, word, stem)
-        if got == 0 { return 0 }
-        total += got
-    }
-    total
 }
 
 priv fn stemmed_words(query: str) -> Vec<(str, str)> {
@@ -214,6 +269,17 @@ pub fn find_page(projects: Vec<Project>, s: Search) -> Found {
     // A query of nothing but punctuation matches nothing.
     if words.is_empty() && !exact.is_empty() { return Found { items: [], total: 0, offset: s.offset } }
     let hits: Vec<(u64, u64)> = []
+    let wn = words.len()
+    let name_best: Vec<u64> = []
+    let topics_best: Vec<u64> = []
+    let about_best: Vec<u64> = []
+    let kind_best: Vec<u64> = []
+    for _ in 0..wn {
+        name_best.push(0)
+        topics_best.push(0)
+        about_best.push(0)
+        kind_best.push(0)
+    }
     for i in 0..projects.len() {
         let p = projects[i]
         if !passes(p, s) { continue }
@@ -221,7 +287,27 @@ pub fn find_page(projects: Vec<Project>, s: Search) -> Found {
             hits.push((0, i))
             continue
         }
-        let points = relevance(p, words)
+        for k in 0..wn {
+            name_best[k] = 0
+            topics_best[k] = 0
+            about_best[k] = 0
+            kind_best[k] = 0
+        }
+        scan_field(p.full_name, words, mut name_best)
+        for t in p.topics { scan_field(t, words, mut topics_best) }
+        for sk in p.agent_skills { scan_field(sk.name, words, mut topics_best) }
+        scan_field(p.description, words, mut about_best)
+        scan_field(p.category.slug(), words, mut kind_best)
+        scan_field(p.category.title(), words, mut kind_best)
+        let points = 0u64
+        for k in 0..wn {
+            let got = 4 * name_best[k] + 3 * topics_best[k] + 2 * about_best[k] + kind_best[k]
+            if got == 0 {
+                points = 0
+                break
+            }
+            points += got
+        }
         if points == 0 { continue }
         if ascii_eq_ignore_case(p.name, exact) || ascii_eq_ignore_case(p.full_name, exact) { points += 1000 }
         // Nobody should start with a project its owner has closed.
@@ -244,31 +330,148 @@ pub fn find_page(projects: Vec<Project>, s: Search) -> Found {
     Found { items: out, total: hits.len(), offset: s.offset }
 }
 
-/// Every word a project's name, description or topics hold that is plain enough for a file name.
-pub fn index_words(projects: Vec<Project>) -> Vec<str> {
-    let out: Vec<str> = []
-    let seen: Map<str, bool> = Map.new()
-    let raw: Vec<str> = []
-    for p in projects {
-        raw.clear()
-        push_words_into(mut raw, p.full_name)
-        push_words_into(mut raw, p.description)
-        for t in p.topics { push_words_into(mut raw, t) }
-        let kept_any = false
-        for w in raw {
-            if !is_stop_word(w) {
-                kept_any = true
-                if is_plain_word(w) && !seen.contains(w) {
-                    seen.insert(w.clone(), true)
-                    out.push(w.clone())
-                }
+priv fn lower_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+priv fn is_search_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '+' || b == '#' || b >= 128
+}
+
+priv fn stop_word_id(bytes: [u8]) -> i64 {
+    let n = bytes.len()
+    if n == 1 {
+        if lower_byte(bytes[0]) == 'a' { return 0 }
+        return -1
+    }
+    if n == 2 {
+        let b0 = lower_byte(bytes[0])
+        let b1 = lower_byte(bytes[1])
+        if b0 == 'a' && b1 == 'n' { return 1 }
+        if b0 == 't' && b1 == 'o' { return 2 }
+        if b0 == 'o' && b1 == 'f' { return 3 }
+        if b0 == 'i' && b1 == 'n' { return 4 }
+        if b0 == 'o' && b1 == 'r' { return 5 }
+        return -1
+    }
+    if n == 3 {
+        let b0 = lower_byte(bytes[0])
+        let b1 = lower_byte(bytes[1])
+        let b2 = lower_byte(bytes[2])
+        if b0 == 't' && b1 == 'h' && b2 == 'e' { return 6 }
+        if b0 == 'f' && b1 == 'o' && b2 == 'r' { return 7 }
+        if b0 == 'a' && b1 == 'n' && b2 == 'd' { return 8 }
+        return -1
+    }
+    if n == 4 {
+        let b0 = lower_byte(bytes[0])
+        let b1 = lower_byte(bytes[1])
+        let b2 = lower_byte(bytes[2])
+        let b3 = lower_byte(bytes[3])
+        if b0 == 'w' && b1 == 'i' && b2 == 't' && b3 == 'h' { return 9 }
+        if b0 == 't' && b1 == 'h' && b2 == 'a' && b3 == 't' { return 10 }
+        return -1
+    }
+    if n == 5 {
+        if lower_byte(bytes[0]) == 'b' && lower_byte(bytes[1]) == 'l' && lower_byte(bytes[2]) == 'o' && lower_byte(bytes[3]) == 'o' && lower_byte(bytes[4]) == 'd' { return 11 }
+    }
+    -1
+}
+
+priv fn stop_word_str(id: u8) -> str {
+    match id {
+        1 => "an",
+        2 => "to",
+        3 => "of",
+        4 => "in",
+        5 => "or",
+        6 => "the",
+        7 => "for",
+        8 => "and",
+        9 => "with",
+        10 => "that",
+        _ => "blood",
+    }
+}
+
+priv fn scan_index_text(text: str, mut seen: Set<str>, mut out: Vec<str>, mut scratch: std.bytes.Bytes, mut kept_any: bool, mut stop_fallback: Vec<u8>) {
+    let bytes: [u8] = text
+    let n = bytes.len()
+    let i = 0u64
+    while i < n {
+        while i < n && !is_search_word_byte(bytes[i]) { i += 1 }
+        if i >= n { break }
+        let from = i
+        let plain = true
+        let has_upper = false
+        while i < n {
+            let b = bytes[i]
+            if b >= 'a' && b <= 'z' {
+                i += 1
+            } else if b >= 'A' && b <= 'Z' {
+                has_upper = true
+                i += 1
+            } else if b >= '0' && b <= '9' {
+                i += 1
+            } else if b == '+' || b == '#' || b >= 128 {
+                plain = false
+                i += 1
+            } else {
+                break
             }
         }
+        let wlen = i - from
+        let wbytes = bytes[from..i]
+        let sid = if wlen <= 5 { stop_word_id(wbytes) } else { -1 }
+        if sid >= 0 {
+            if !kept_any && sid > 0 {
+                stop_fallback.push(sid.to_u8())
+            }
+            continue
+        }
+        kept_any = true
+        if !plain || wlen < 2 || wlen > 40 { continue }
+        if !has_upper {
+            if !seen.contains_bytes(wbytes) {
+                let s = text[from..i].clone()
+                seen.insert(s.clone())
+                out.push(s)
+            }
+        } else {
+            scratch.clear()
+            for j in from..i {
+                scratch.push_byte(lower_byte(bytes[j]))
+            }
+            if !seen.contains_bytes(scratch.view_of()) {
+                let s_opt: Option<str> = try scratch.to_str_ascii()
+                let s = s_opt ?? text[from..i].clone()
+                seen.insert(s.clone())
+                out.push(s)
+            }
+        }
+    }
+}
+
+/// Every word a project's name, description or topics hold that is plain enough for a file name.
+pub fn index_words(projects: Vec<Project>) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(256)
+    let seen: Set<str> = Set.with_capacity(256)
+    let scratch = std.bytes.Bytes.with_capacity(48)
+    let stop_fallback: Vec<u8> = []
+    for p in projects {
+        let kept_any = false
+        stop_fallback.clear()
+        scan_index_text(p.full_name, mut seen, mut out, mut scratch, mut kept_any, mut stop_fallback)
+        scan_index_text(p.description, mut seen, mut out, mut scratch, mut kept_any, mut stop_fallback)
+        for t in p.topics {
+            scan_index_text(t, mut seen, mut out, mut scratch, mut kept_any, mut stop_fallback)
+        }
         if !kept_any {
-            for w in raw {
-                if is_plain_word(w) && !seen.contains(w) {
-                    seen.insert(w.clone(), true)
-                    out.push(w.clone())
+            for sid in stop_fallback {
+                let w = stop_word_str(sid)
+                if !seen.contains_str(w) {
+                    seen.insert(w.clone())
+                    out.push(w)
                 }
             }
         }
@@ -432,7 +635,7 @@ priv fn with_partial(projects: Vec<Project>, s: Search) -> Found {
 /// True when the query is a project's own name, which needs no lookalikes behind it.
 priv fn names_a_project(projects: Vec<Project>, query: str) -> bool {
     let id = repo_id(query)
-    for p in projects { if !p.is_gone() && (ascii_lower(p.name) == id || ascii_lower(p.full_name) == id) { return true } }
+    for p in projects { if !p.is_gone() && (ascii_eq_ignore_case(p.name, id) || ascii_eq_ignore_case(p.full_name, id)) { return true } }
     false
 }
 

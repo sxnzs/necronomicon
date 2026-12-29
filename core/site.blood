@@ -10,6 +10,9 @@ const SPINE_NAME: u64 = 14
 const NO_FILTER_MATCH_TEXT: str = "No book matches. Try another chapter or filter."
 const NO_MATCH_TEXT: str = "No book matches. Try fewer words, or look in every chapter."
 
+/// Bitmask for HTML-escaped ASCII bytes: `"` (34), `&` (38), `'` (39), `<` (60), `>` (62).
+const HTML_ESC_MASK: u64 = (1u64 << 34) | (1u64 << 38) | (1u64 << 39) | (1u64 << 60) | (1u64 << 62)
+
 /// What a static or live page asks of the library. The defaults render the whole index.
 pub struct SiteQuery {
     pub query: str = "",
@@ -29,23 +32,25 @@ pub fn html_escape(s: str) -> str {
     let first = n
     for i in 0..n {
         let b = bytes[i]
-        if b == '&' || b == '<' || b == '>' || b == '"' || b == '\'' {
+        if b < 64 && ((HTML_ESC_MASK >> b) & 1) != 0 {
             first = i
             break
         }
     }
     if first == n { return s.clone() }
-    let out = std.bytes.Bytes.with_capacity(n + 16)
-    let start = 0u64
+    let cap = if n <= 128 { n + n } else { n + (n >> 2) + 64 }
+    let out = std.bytes.Bytes.with_capacity(cap)
+    if first > 0 { out.push_bytes(bytes[0..first]) }
+    let start = first
     for i in first..n {
         let b = bytes[i]
+        if b >= 64 || ((HTML_ESC_MASK >> b) & 1) == 0 { continue }
         let esc = match b {
             '&' => "&amp;",
             '<' => "&lt;",
             '>' => "&gt;",
             '"' => "&quot;",
-            '\'' => "&#39;",
-            _ => continue,
+            _ => "&#39;",
         }
         if i > start { out.push_bytes(bytes[start..i]) }
         out.push_str(esc)
@@ -55,170 +60,482 @@ pub fn html_escape(s: str) -> str {
     out.into_str_lossy()
 }
 
+/// Escapes text for HTML directly into `out` with zero intermediate allocations.
+fn push_html_escape(mut out: std.bytes.Bytes, s: str) {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    let first = n
+    for i in 0..n {
+        let b = bytes[i]
+        if b < 64 && ((HTML_ESC_MASK >> b) & 1) != 0 {
+            first = i
+            break
+        }
+    }
+    if first == n {
+        out.push_bytes(bytes)
+        return
+    }
+    if first > 0 { out.push_bytes(bytes[0..first]) }
+    let start = first
+    for i in first..n {
+        let b = bytes[i]
+        if b >= 64 || ((HTML_ESC_MASK >> b) & 1) == 0 { continue }
+        let esc = match b {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            _ => "&#39;",
+        }
+        if i > start { out.push_bytes(bytes[start..i]) }
+        out.push_str(esc)
+        start = i + 1
+    }
+    if start < n { out.push_bytes(bytes[start..n]) }
+}
+
+/// Formats `n` with comma thousands separators directly into `out`.
+fn push_u64_commas(mut out: std.bytes.Bytes, n: u64) {
+    if n < 1_000 {
+        out.push_u64(n)
+        return
+    }
+    let buf: [u8; 32] = [0; 32]
+    let pos = 32u64
+    let v = n
+    let digits = 0u64
+    while v > 0 {
+        if digits > 0 && digits % 3 == 0 {
+            pos -= 1
+            buf[pos] = ','
+        }
+        pos -= 1
+        buf[pos] = '0' + (v % 10).to_u8()
+        v /= 10
+        digits += 1
+    }
+    out.push_bytes(buf[pos..32])
+}
+
+/// Formats `v` with fixed decimal places directly into `out`, matching `format_fixed`.
+fn push_fixed(mut out: std.bytes.Bytes, v: f64, decimals: u64) {
+    if std.f64.is_nan(v) {
+        out.push_byte('0')
+        return
+    }
+    let neg = v < 0.0
+    let abs_v = if neg { -v } else { v }
+    let scale = match decimals {
+        0 => 1u64,
+        1 => 10u64,
+        2 => 100u64,
+        3 => 1_000u64,
+        _ => {
+            let s = 1u64
+            for _ in 0..decimals { s = s * 10 }
+            s
+        },
+    }
+    let scaled_f = std.f64.round(abs_v * scale.to_f64())
+    let scaled = if scaled_f < 0.0 { 0u64 } else { scaled_f.to_u64() }
+    if neg && scaled > 0 { out.push_byte('-') }
+    if decimals == 0 {
+        out.push_u64(scaled)
+        return
+    }
+    out.push_u64(scaled / scale)
+    out.push_byte('.')
+    let frac = scaled % scale
+    if decimals == 1 {
+        out.push_byte('0' + frac.to_u8())
+    } else if decimals == 2 {
+        out.push_byte('0' + (frac / 10).to_u8())
+        out.push_byte('0' + (frac % 10).to_u8())
+    } else if decimals == 3 {
+        out.push_byte('0' + (frac / 100).to_u8())
+        out.push_byte('0' + ((frac / 10) % 10).to_u8())
+        out.push_byte('0' + (frac % 10).to_u8())
+    } else {
+        let frac_s = ""
+        std.text.push_u64(mut frac_s, frac)
+        if frac_s.len() < decimals {
+            for _ in 0..(decimals - frac_s.len()) { out.push_byte('0') }
+        }
+        out.push_str(frac_s)
+    }
+}
+
 fn plural(n: u64, one: str, many: str) -> str {
     "${format_u64_commas(n)} ${if n == 1 { one } else { many }}"
 }
 
-fn project_link(p: Project) -> str {
-    html_escape("https://github.com/${p.full_name}")
+fn push_plural(mut out: std.bytes.Bytes, n: u64, one: str, many: str) {
+    push_u64_commas(mut out, n)
+    out.push_byte(' ')
+    out.push_str(if n == 1 { one } else { many })
 }
 
-/// Turns `2026-12-24T01:38:22.88Z` into `2026-12-24 01:38 UTC`.
-fn short_time(iso: str) -> str {
-    if iso.len() < 16 { return iso.clone() }
-    "${iso[0..10]} ${iso[11..16]} UTC"
+fn push_project_link(mut out: std.bytes.Bytes, p: Project) {
+    out.push_str("https://github.com/")
+    push_html_escape(mut out, p.full_name)
 }
 
-fn push_head(mut out: str) {
-    out.push("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
-    out.push("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-    out.push("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; script-src 'none'; connect-src 'self'; font-src 'self'; img-src 'self' data: https://github.com https://*.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com https://opengraph.githubassets.com; base-uri 'none'; form-action 'self'\">\n")
-    out.push("<title>Necronomicon: the most loved projects written in Blood</title>\n")
-    out.push("<meta name=\"description\" content=\"A living index of projects written in the Blood language, ranked by how much people love them.\">\n")
-    out.push("<meta name=\"theme-color\" content=\"#0d0910\">\n<link rel=\"canonical\" href=\"$SITE_URL\">\n")
-    out.push("<meta property=\"og:title\" content=\"Necronomicon\">\n<meta property=\"og:description\" content=\"The most loved projects written in Blood, how they look, and how they move.\">\n<meta property=\"og:url\" content=\"$SITE_URL\">\n")
-    out.push("<link rel=\"icon\" href=\"favicon.svg\">\n<link rel=\"alternate\" type=\"text/plain\" title=\"llms.txt\" href=\"llms.txt\">\n<link rel=\"preload\" href=\"fonts/jacquard-24.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\n")
-    out.push("<link rel=\"stylesheet\" href=\"style.css\">\n</head>\n")
+/// Turns `2026-12-24T01:38:22.88Z` into `2026-12-24 01:38 UTC`, escaped directly into `out`.
+fn push_short_time(mut out: std.bytes.Bytes, iso: str) {
+    if iso.len() < 16 {
+        push_html_escape(mut out, iso)
+        return
+    }
+    push_html_escape(mut out, iso[0..10])
+    out.push_byte(' ')
+    push_html_escape(mut out, iso[11..16])
+    out.push_str(" UTC")
+}
+
+/// Trims ASCII whitespace returning `(lo, hi)` byte bounds without allocating.
+/// Returns `(0, n)` with `fallback = true` when a non-ASCII edge byte requires `std.text.trim`.
+fn trimmed_bounds(desc: str) -> (u64, u64, bool) {
+    let bytes: [u8] = desc
+    let n = bytes.len()
+    let lo = 0u64
+    while lo < n {
+        let b = bytes[lo]
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11 || b == 12 {
+            lo += 1
+        } else if b >= 128 {
+            return (0, n, true)
+        } else {
+            break
+        }
+    }
+    let hi = n
+    while hi > lo {
+        let b = bytes[hi - 1]
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11 || b == 12 {
+            hi -= 1
+        } else if b >= 128 {
+            return (0, n, true)
+        } else {
+            break
+        }
+    }
+    (lo, hi, false)
+}
+
+/// Replaces `\n`, `\r` with `' '`, `|` with `'/'`, and HTML-escapes in a single pass.
+fn push_clean_bytes_escaped(mut out: std.bytes.Bytes, bytes: [u8]) {
+    let n = bytes.len()
+    let start = 0u64
+    for i in 0..n {
+        let b = bytes[i]
+        let rep = match b {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            '\n' | '\r' => " ",
+            '|' => "/",
+            _ => continue,
+        }
+        if i > start { out.push_bytes(bytes[start..i]) }
+        out.push_str(rep)
+        start = i + 1
+    }
+    if start < n { out.push_bytes(bytes[start..n]) }
+}
+
+/// Writes `html_escape(clean_summary(desc, max_len))` directly into `out` without allocating for ASCII edges.
+fn push_clean_summary_range_escaped(mut out: std.bytes.Bytes, desc: str, lo: u64, hi: u64, max_len: u64) {
+    let tlen = hi - lo
+    if tlen == 0 {
+        out.push_byte('-')
+        return
+    }
+    let bytes: [u8] = desc
+    if tlen <= max_len {
+        push_clean_bytes_escaped(mut out, bytes[lo..hi])
+        return
+    }
+    let cut = desc.floor_char_boundary(lo + max_len)
+    if cut < lo { cut = lo }
+    push_clean_bytes_escaped(mut out, bytes[lo..cut])
+    out.push_str("...")
+}
+
+/// Writes `html_escape(clean_summary(desc, max_len))` using `std.text.trim` fallback when needed.
+fn push_clean_summary_unicode_escaped(mut out: std.bytes.Bytes, trimmed: str, max_len: u64) {
+    push_clean_summary_range_escaped(mut out, trimmed, 0, trimmed.len(), max_len)
+}
+
+/// Returns whether `path` matches `core/skills.blood`'s `is_plain_path` without allocating.
+fn is_plain_skill_path(path: str) -> bool {
+    let bytes: [u8] = path
+    let n = bytes.len()
+    if n == 0 || n > 200 { return false }
+    let seg_start = 0u64
+    for i in 0..n + 1 {
+        if i < n && bytes[i] != '/' {
+            let b = bytes[i]
+            let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+            if !ok { return false }
+            continue
+        }
+        let seg_len = i - seg_start
+        if seg_len == 0 { return false }
+        if seg_len == 1 && bytes[seg_start] == '.' { return false }
+        if seg_len == 2 && bytes[seg_start] == '.' && bytes[seg_start + 1] == '.' { return false }
+        seg_start = i + 1
+    }
+    true
+}
+
+fn push_head(mut out: std.bytes.Bytes) {
+    out.push_str("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'self'; script-src 'none'; connect-src 'self'; font-src 'self'; img-src 'self' data: https://github.com https://*.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com https://opengraph.githubassets.com; base-uri 'none'; form-action 'self'\">\n<title>Necronomicon: the most loved projects written in Blood</title>\n<meta name=\"description\" content=\"A living index of projects written in the Blood language, ranked by how much people love them.\">\n<meta name=\"theme-color\" content=\"#0d0910\">\n<link rel=\"canonical\" href=\"https://sxnzs.github.io/necronomicon/\">\n<meta property=\"og:title\" content=\"Necronomicon\">\n<meta property=\"og:description\" content=\"The most loved projects written in Blood, how they look, and how they move.\">\n<meta property=\"og:url\" content=\"https://sxnzs.github.io/necronomicon/\">\n<link rel=\"icon\" href=\"favicon.svg\">\n<link rel=\"alternate\" type=\"text/plain\" title=\"llms.txt\" href=\"llms.txt\">\n<link rel=\"preload\" href=\"fonts/jacquard-24.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\n<link rel=\"stylesheet\" href=\"style.css\">\n</head>\n")
+}
+
+fn category_index(c: Category) -> u64 {
+    match c {
+        .Daemons => 0,
+        .Spells => 1,
+        .Charms => 2,
+        .Gates => 3,
+        .Relics => 4,
+        .Tomes => 5,
+    }
 }
 
 /// Buckets live projects by category index (`Category.all()` order) once so site rendering never re-scans or clones projects.
 fn bucket_by_category(projects: Vec<Project>) -> Vec<Vec<u64>> {
-    let cats = Category.all()
-    let buckets: Vec<Vec<u64>> = []
-    for _ in cats { buckets.push([]) }
+    let buckets: Vec<Vec<u64>> = [[], [], [], [], [], []]
     for i in 0..projects.len() {
         let p = projects[i]
         if p.is_gone() { continue }
-        for ci in 0..cats.len() {
-            if p.category == cats[ci] {
-                buckets[ci].push(i)
-                break
-            }
-        }
+        buckets[category_index(p.category)].push(i)
     }
     buckets
 }
 
 fn buckets_for(state: GrimoireState, order: Vec<u64>) -> Vec<Vec<u64>> {
-    let cats = Category.all()
-    let buckets: Vec<Vec<u64>> = []
-    for _ in cats { buckets.push([]) }
+    let buckets: Vec<Vec<u64>> = [[], [], [], [], [], []]
     for idx in order {
-        let p = state.projects[idx]
-        for ci in 0..cats.len() {
-            if p.category == cats[ci] {
-                buckets[ci].push(idx)
-                break
-            }
-        }
+        buckets[category_index(state.projects[idx].category)].push(idx)
     }
     buckets
 }
 
 /// A chapter's name in the hero, linked to where that chapter is in one of the views.
-fn push_door(mut out: str, class: str, target: str, title: str, count: u64) {
-    out.push("<a class=\"$class\" href=\"#$target\"><b>${html_escape(title)}</b> <span>${plural(count, "project", "projects")}</span></a>")
+fn push_door(mut out: std.bytes.Bytes, class: str, target: str, title: str, count: u64) {
+    out.push_str("<a class=\"")
+    out.push_str(class)
+    out.push_str("\" href=\"#")
+    out.push_str(target)
+    out.push_str("\"><b>")
+    push_html_escape(mut out, title)
+    out.push_str("</b> <span>")
+    push_plural(mut out, count, "project", "projects")
+    out.push_str("</span></a>")
 }
 
 /// `shown` holds the chapters as the library renders them, which a live search can leave without some.
-fn push_hero(mut out: str, state: GrimoireState, buckets: Vec<Vec<u64>>, shown: Vec<Vec<u64>>) {
-    out.push("<header class=\"hero\" id=\"top\">\n<div class=\"vault\">\n")
-    out.push("<p class=\"doors\"><a class=\"button small\" href=\"api/\">Connect your agent</a></p>\n<div class=\"hero-text\">\n")
-    out.push("<h1>Necronomicon</h1>\n<p class=\"lead\">A living index of projects written in <a href=\"https://blood-lang.org\">Blood</a>.</p>\n")
-    out.push("<p class=\"synced\">${plural(state.projects.len(), "project", "projects")} · Updated <time datetime=\"${html_escape(state.last_sync_at)}\">${html_escape(short_time(state.last_sync_at))}</time></p>\n</div>\n</div>\n")
-    out.push("<nav class=\"chapters\" aria-label=\"Chapters\">\n")
+fn push_hero(mut out: std.bytes.Bytes, state: GrimoireState, buckets: Vec<Vec<u64>>, shown: Vec<Vec<u64>>) {
+    out.push_str("<header class=\"hero\" id=\"top\">\n<div class=\"vault\">\n<p class=\"doors\"><a class=\"button small\" href=\"api/\">Connect your agent</a></p>\n<div class=\"hero-text\">\n<h1>Necronomicon</h1>\n<p class=\"lead\">A living index of projects written in <a href=\"https://blood-lang.org\">Blood</a>.</p>\n<p class=\"synced\">")
+    push_plural(mut out, state.projects.len(), "project", "projects")
+    out.push_str(" · Updated <time datetime=\"")
+    push_html_escape(mut out, state.last_sync_at)
+    out.push_str("\">")
+    push_short_time(mut out, state.last_sync_at)
+    out.push_str("</time></p>\n</div>\n</div>\n<nav class=\"chapters\" aria-label=\"Chapters\">\n")
     let cats = Category.all()
     for ci in 0..cats.len() {
         let c = cats[ci]
+        let slug = c.slug()
+        let title = c.title()
         let count = buckets[ci].len()
         // CSS hangs the chapter's drawing from `core/swarm.blood` in the window, half its insects in each flock.
-        out.push("<div class=\"door\" data-chapter=\"${c.slug()}\"><span class=\"nest\" aria-hidden=\"true\"><span class=\"flock\"></span><span class=\"flock\"></span></span>")
+        out.push_str("<div class=\"door\" data-chapter=\"")
+        out.push_str(slug)
+        out.push_str("\"><span class=\"nest\" aria-hidden=\"true\"><span class=\"flock\"></span><span class=\"flock\"></span></span>")
         // Each view keeps the chapter somewhere else, and a link to a hidden place goes nowhere. CSS shows the one that works.
         if !shown[ci].is_empty() {
-            push_door(mut out, "to-shelf", "shelf-${c.slug()}", c.title(), count)
-            push_door(mut out, "to-chapter", c.slug(), c.title(), count)
-            push_door(mut out, "to-library", "library", c.title(), count)
+            out.push_str("<a class=\"to-shelf\" href=\"#shelf-")
+            out.push_str(slug)
+            out.push_str("\"><b>")
+            push_html_escape(mut out, title)
+            out.push_str("</b> <span>")
+            push_plural(mut out, count, "project", "projects")
+            out.push_str("</span></a>")
+            push_door(mut out, "to-chapter", slug, title, count)
+            push_door(mut out, "to-library", "library", title, count)
         } else {
-            push_door(mut out, "to-empty", "library", c.title(), count)
+            push_door(mut out, "to-empty", "library", title, count)
         }
-        out.push("</div>\n")
+        out.push_str("</div>\n")
     }
-    out.push("</nav>\n</header>\n")
+    out.push_str("</nav>\n</header>\n")
 }
 
 /// The cover GitHub draws for every repository. The day of the last push is part of the address, so a
 /// cached cover renews with the project.
-fn cover_url(p: Project) -> str {
-    let day = if p.pushed_at.len() < 10 { "1" } else { "${p.pushed_at[0..10]}" }
-    "https://opengraph.githubassets.com/$day/${p.full_name}"
+fn push_cover_url(mut out: std.bytes.Bytes, p: Project) {
+    out.push_str("https://opengraph.githubassets.com/")
+    if p.pushed_at.len() < 10 {
+        out.push_byte('1')
+    } else {
+        push_html_escape(mut out, p.pushed_at[0..10])
+    }
+    out.push_byte('/')
+    push_html_escape(mut out, p.full_name)
+}
+
+fn ends_with_svg_ci(s: str) -> bool {
+    let bytes: [u8] = s
+    let n = bytes.len()
+    if n < 4 { return false }
+    let b0 = bytes[n - 4]
+    let b1 = if bytes[n - 3] >= 'A' && bytes[n - 3] <= 'Z' { bytes[n - 3] + 32 } else { bytes[n - 3] }
+    let b2 = if bytes[n - 2] >= 'A' && bytes[n - 2] <= 'Z' { bytes[n - 2] + 32 } else { bytes[n - 2] }
+    let b3 = if bytes[n - 1] >= 'A' && bytes[n - 1] <= 'Z' { bytes[n - 1] + 32 } else { bytes[n - 1] }
+    b0 == '.' && b1 == 's' && b2 == 'v' && b3 == 'g'
 }
 
 /// The project's own preview, or its GitHub cover when it has none. Its insect waits behind, for a picture
 /// that is late or gone.
-fn push_picture(mut out: str, p: Project) {
+fn push_picture(mut out: std.bytes.Bytes, p: Project) {
     let v = p.visuals
     if v.preview_url.is_empty() {
         // The cover only repeats the name and description beside it, so it needs no words of its own.
-        out.push("<span class=\"picture cover\">${specimen_svg(p.full_name)}<picture><img src=\"${html_escape(cover_url(p))}\" alt=\"\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></picture></span>")
+        out.push_str("<span class=\"picture cover\">")
+        push_specimen_svg(mut out, p.full_name)
+        out.push_str("<picture><img src=\"")
+        push_cover_url(mut out, p)
+        out.push_str("\" alt=\"\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></picture></span>")
         return
     }
-    let alt = if v.preview_alt.is_empty() { "Preview of ${p.name}" } else { v.preview_alt }
-    let whole = ascii_lower(v.preview_url).ends_with(".svg")
+    let whole = ends_with_svg_ci(v.preview_url)
     // The words are on the picture inside the frame, so list mode hides them with it. A picture without its own
     // takes no room if it fails, so its insect shows.
-    out.push("<span class=\"picture${if whole { " whole" } else { "" }}\">${specimen_svg(p.full_name)}<span role=\"img\" aria-label=\"${html_escape(alt)}\"><picture>")
+    out.push_str(if whole { "<span class=\"picture whole\">" } else { "<span class=\"picture\">" })
+    push_specimen_svg(mut out, p.full_name)
+    out.push_str("<span role=\"img\" aria-label=\"")
+    if v.preview_alt.is_empty() {
+        out.push_str("Preview of ")
+        push_html_escape(mut out, p.name)
+    } else {
+        push_html_escape(mut out, v.preview_alt)
+    }
+    out.push_str("\"><picture>")
     if v.preview_moves {
         // A still image for people who ask for reduced motion.
-        out.push("<source media=\"(prefers-reduced-motion: reduce)\" srcset=\"still.svg\">")
+        out.push_str("<source media=\"(prefers-reduced-motion: reduce)\" srcset=\"still.svg\">")
     }
-    out.push("<img src=\"${html_escape(v.preview_url)}\" alt=\"\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></picture></span></span>")
+    out.push_str("<img src=\"")
+    push_html_escape(mut out, v.preview_url)
+    out.push_str("\" alt=\"\" loading=\"lazy\" decoding=\"async\" referrerpolicy=\"no-referrer\"></picture></span></span>")
 }
 
 /// One framed picture on the wall. The large and wide frames show the description; CSS hides it on the rest.
-fn push_plate(mut out: str, p: Project) {
-    out.push("<li class=\"plate ${p.category.slug()}${if p.name.len() > SPINE_NAME { " long" } else { "" }}\"><a href=\"${project_link(p)}\">")
+fn push_plate(mut out: std.bytes.Bytes, p: Project) {
+    out.push_str("<li class=\"plate ")
+    out.push_str(p.category.slug())
+    if p.name.len() > SPINE_NAME { out.push_str(" long") }
+    out.push_str("\"><a href=\"")
+    push_project_link(mut out, p)
+    out.push_str("\">")
     push_picture(mut out, p)
-    out.push("<div class=\"caption\"><h3>${html_escape(p.name)}</h3>\n")
-    out.push("<p class=\"love\">${plural(p.stars, "star", "stars")}")
-    if p.reactions() > 0 { out.push(" and ${plural(p.reactions(), "reaction", "reactions")}") }
-    out.push(" <span class=\"quiet\">by ${html_escape(p.owner)}</span></p>\n")
-    let about = clean_summary(p.description, 110)
+    out.push_str("<div class=\"caption\"><h3>")
+    push_html_escape(mut out, p.name)
+    out.push_str("</h3>\n<p class=\"love\">")
+    push_plural(mut out, p.stars, "star", "stars")
+    let reacts = p.reactions()
+    if reacts > 0 {
+        out.push_str(" and ")
+        push_plural(mut out, reacts, "reaction", "reactions")
+    }
+    out.push_str(" <span class=\"quiet\">by ")
+    push_html_escape(mut out, p.owner)
+    out.push_str("</span></p>\n")
+    let (lo, hi, fallback) = trimmed_bounds(p.description)
     // Some projects have only a dash for a description.
-    if about.len() > 1 { out.push("<p class=\"about\">${html_escape(about)}</p>\n") }
-    out.push("</div></a></li>\n")
+    if fallback {
+        let trimmed = std.text.trim(p.description)
+        if trimmed.len() > 1 {
+            out.push_str("<p class=\"about\">")
+            push_clean_summary_unicode_escaped(mut out, trimmed, 110)
+            out.push_str("</p>\n")
+        }
+    } else if hi - lo > 1 {
+        out.push_str("<p class=\"about\">")
+        push_clean_summary_range_escaped(mut out, p.description, lo, hi, 110)
+        out.push_str("</p>\n")
+    }
+    out.push_str("</div></a></li>\n")
 }
 
 /// Pictures on the wall: six slides of six.
 const WALL_PLATES: u64 = 36
 
-fn push_beloved(mut out: str, state: GrimoireState, live: bool) {
-    out.push("<section id=\"beloved\">\n<h2>The most loved</h2>\n<ol class=\"plates\">\n")
-    let shown = 0u64
-    for p in beloved_projects(state.projects, 0) {
-        if p.visuals.preview_url.is_empty() || p.category == .Tomes { continue }
-        push_plate(mut out, p)
-        shown += 1
-        if shown == WALL_PLATES { break }
+@derive(Copy)
+struct BelovedRow {
+    idx: u64,
+    love: u64,
+    score: f64,
+}
+
+fn push_beloved(mut out: std.bytes.Bytes, state: GrimoireState, live: bool) {
+    out.push_str("<section id=\"beloved\">\n<h2>The most loved</h2>\n<ol class=\"plates\">\n")
+    let rows: Vec<BelovedRow> = []
+    let projects = state.projects
+    for i in 0..projects.len() {
+        let p = projects[i]
+        if p.visuals.preview_url.is_empty() || p.category == .Tomes || p.is_gone() { continue }
+        let love = p.love()
+        if love == 0 || !p.belongs() { continue }
+        rows.push(BelovedRow { idx: i, love, score: p.score })
     }
-    out.push("</ol>\n<p class=\"ways\"><a class=\"enter\" href=\"#library\">${if live { "Search" } else { "Browse" }} all ${plural(state.projects.len(), "project", "projects")}</a></p>\n</section>\n")
+    rows.sort_by(|a: BelovedRow, b: BelovedRow| {
+        if a.love > b.love { return .Less }
+        if a.love < b.love { return .Greater }
+        if a.score > b.score { return .Less }
+        if a.score < b.score { return .Greater }
+        std.text.cmp(projects[a.idx].full_name, projects[b.idx].full_name)
+    })
+    let limit = if rows.len() < WALL_PLATES { rows.len() } else { WALL_PLATES }
+    for i in 0..limit {
+        push_plate(mut out, projects[rows[i].idx])
+    }
+    out.push_str("</ol>\n<p class=\"ways\"><a class=\"enter\" href=\"#library\">")
+    out.push_str(if live { "Search" } else { "Browse" })
+    out.push_str(" all ")
+    push_plural(mut out, projects.len(), "project", "projects")
+    out.push_str("</a></p>\n</section>\n")
 }
 
 /// Book height from 1 to 5: the more a project is loved, the taller its book.
-fn book_size(love: u64) -> u64 {
-    if love >= 20 { return 5 }
-    if love >= 10 { return 4 }
-    if love >= 3 { return 3 }
-    if love >= 1 { return 2 }
-    1
+fn book_size(love: u64) -> str {
+    if love >= 20 { return "5" }
+    if love >= 10 { return "4" }
+    if love >= 3 { return "3" }
+    if love >= 1 { return "2" }
+    "1"
 }
 
-fn push_view(mut out: str, name: str, title: str, view: str) {
-    out.push("<label class=\"view-$name\"><input type=\"radio\" name=\"view\" value=\"$name\"${if name == view { " checked" } else { "" }}><span>$title</span></label>")
+fn push_view(mut out: std.bytes.Bytes, name: str, title: str, view: str) {
+    out.push_str("<label class=\"view-")
+    out.push_str(name)
+    out.push_str("\"><input type=\"radio\" name=\"view\" value=\"")
+    out.push_str(name)
+    out.push_str("\"")
+    if name == view { out.push_str(" checked") }
+    out.push_str("><span>")
+    out.push_str(title)
+    out.push_str("</span></label>")
 }
 
 /// How many of `items` each setting of the two checkboxes leaves: any, Agent skill, Mostly Blood, both.
-fn site_tallies(state: GrimoireState, items: Vec<u64>) -> Vec<u64> {
-    let out: Vec<u64> = [0, 0, 0, 0]
+fn site_tallies(state: GrimoireState, items: Vec<u64>) -> [u64; 4] {
+    let out: [u64; 4] = [0, 0, 0, 0]
     for idx in items {
         let p = state.projects[idx]
         let mostly = site_mostly(p)
@@ -233,43 +550,66 @@ fn site_tallies(state: GrimoireState, items: Vec<u64>) -> Vec<u64> {
 
 /// The checkbox setting that tally `i` counts, as the classes CSS shows it by.
 fn tally_class(i: u64) -> str {
-    "m${i / 2} s${i % 2}"
+    match i {
+        0 => "m0 s0",
+        1 => "m0 s1",
+        2 => "m1 s0",
+        _ => "m1 s1",
+    }
 }
 
 /// Every count the filters can ask for, written ahead. CSS shows the one that is true.
-fn push_tallies(mut out: str, tallies: Vec<u64>, words: bool) {
-    for i in 0..tallies.len() {
+fn push_tallies(mut out: std.bytes.Bytes, tallies: [u64; 4], words: bool) {
+    for i in 0..4 {
         let n = tallies[i]
-        out.push("<span class=\"${tally_class(i)}\">${if words { plural(n, "project", "projects") } else { "$n" }}</span>")
+        out.push_str("<span class=\"")
+        out.push_str(tally_class(i))
+        out.push_str("\">")
+        if words { push_plural(mut out, n, "project", "projects") } else { out.push_u64(n) }
+        out.push_str("</span>")
     }
 }
 
 /// The count beside the filters, for every chapter and both checkboxes.
-fn push_found(mut out: str, cats: Vec<Category>, tallies: Vec<Vec<u64>>) {
-    out.push("<b id=\"found\" class=\"found\" role=\"status\">")
+fn push_found(mut out: std.bytes.Bytes, cats: Vec<Category>, tallies: Vec<[u64; 4]>) {
+    out.push_str("<b id=\"found\" class=\"found\" role=\"status\">")
     for ti in 0..tallies.len() {
         let slug = if ti == 0 { "all" } else { cats[ti - 1].slug() }
-        for i in 0..tallies[ti].len() {
-            out.push("<span class=\"pick $slug ${tally_class(i)}\">${plural(tallies[ti][i], "project", "projects")}</span>")
+        for i in 0..4 {
+            out.push_str("<span class=\"pick ")
+            out.push_str(slug)
+            out.push_byte(' ')
+            out.push_str(tally_class(i))
+            out.push_str("\">")
+            push_plural(mut out, tallies[ti][i], "project", "projects")
+            out.push_str("</span>")
         }
     }
-    out.push("</b>")
+    out.push_str("</b>")
 }
 
-fn push_ribbon(mut out: str, slug: str, title: str, tallies: Vec<u64>, chapter: str) {
-    out.push("<label class=\"$slug\"><input type=\"radio\" name=\"chapter\" value=\"$slug\"${if slug == chapter { " checked" } else { "" }}><span>${html_escape(title)} <span class=\"count\">")
+fn push_ribbon(mut out: std.bytes.Bytes, slug: str, title: str, tallies: [u64; 4], chapter: str) {
+    out.push_str("<label class=\"")
+    out.push_str(slug)
+    out.push_str("\"><input type=\"radio\" name=\"chapter\" value=\"")
+    out.push_str(slug)
+    out.push_str("\"")
+    if slug == chapter { out.push_str(" checked") }
+    out.push_str("><span>")
+    push_html_escape(mut out, title)
+    out.push_str(" <span class=\"count\">")
     push_tallies(mut out, tallies, false)
-    out.push("</span></span></label>\n")
+    out.push_str("</span></span></label>\n")
 }
 
-fn push_ribbons(mut out: str, cats: Vec<Category>, tallies: Vec<Vec<u64>>, chapter: str) {
-    out.push("<fieldset class=\"ribbons\"><legend class=\"unseen\">Chapter</legend>\n")
+fn push_ribbons(mut out: std.bytes.Bytes, cats: Vec<Category>, tallies: Vec<[u64; 4]>, chapter: str) {
+    out.push_str("<fieldset class=\"ribbons\"><legend class=\"unseen\">Chapter</legend>\n")
     push_ribbon(mut out, "all", "All", tallies[0], chapter)
     for ci in 0..cats.len() {
         let c = cats[ci]
         push_ribbon(mut out, c.slug(), c.title(), tallies[ci + 1], chapter)
     }
-    out.push("</fieldset>\n")
+    out.push_str("</fieldset>\n")
 }
 
 fn site_view_name(view: str) -> str {
@@ -287,7 +627,12 @@ fn site_mostly(p: Project) -> bool {
 }
 
 fn site_has_skill(p: Project) -> bool {
-    !listed_skills(p).is_empty()
+    if p.agent_skills.is_empty() { return false }
+    if !is_commit(p.skills_commit) || !is_safe_segment(p.owner) || !is_safe_segment(p.name) { return false }
+    for s in p.agent_skills {
+        if is_skill_name(s.name) && is_plain_skill_path(s.path) { return true }
+    }
+    false
 }
 
 fn site_filter_active(sq: SiteQuery) -> bool {
@@ -300,150 +645,268 @@ fn site_any_active(sq: SiteQuery) -> bool {
 
 /// The search beam, carved into the cabinet. Static pages show the pure-CSS controls and send search to the agent page;
 /// a live server renders a GET form that submits to Blood's own search.
-priv fn push_finder(mut out: str, tallies: Vec<Vec<u64>>, sq: SiteQuery, view: str, no_match: bool, active: bool) {
+priv fn push_finder(mut out: std.bytes.Bytes, tallies: Vec<[u64; 4]>, sq: SiteQuery, view: str, no_match: bool, active: bool) {
     let scope = if sq.scope == "name" || sq.scope == "about" { sq.scope.clone() } else { "all" }
     let sort = if sq.sort == "love" || sq.sort == "new" { sq.sort.clone() } else { "best" }
     let chapter = site_chapter_slug(sq.chapter)
     let cats = Category.all()
-    out.push("<div class=\"finder\" role=\"search\">\n")
+    out.push_str("<div class=\"finder\" role=\"search\">\n")
     if sq.live {
-        out.push("<form class=\"beam\" method=\"get\" action=\"/#library\">\n<div class=\"beam-row\">\n")
-        out.push("<div class=\"slot\"><label class=\"unseen\" for=\"q\">Search by name or description</label><input id=\"q\" name=\"q\" type=\"search\" value=\"${html_escape(sq.query)}\" placeholder=\"Search the library\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" enterkeyhint=\"search\"><button type=\"submit\" class=\"button small\">Search</button>")
-        if active { out.push("<a class=\"clear\" href=\"/#library\">Clear</a>") }
-        out.push("</div>\n")
-        out.push("<div class=\"picks\"><select id=\"scope\" name=\"in\" aria-label=\"Search in\">")
-        out.push("<option value=\"all\"${if scope == "all" { " selected" } else { "" }}>Name and description</option>")
-        out.push("<option value=\"name\"${if scope == "name" { " selected" } else { "" }}>Name only</option>")
-        out.push("<option value=\"about\"${if scope == "about" { " selected" } else { "" }}>Description only</option></select>")
-        out.push("<select id=\"order\" name=\"sort\" aria-label=\"Order\">")
-        out.push("<option value=\"best\"${if sort == "best" { " selected" } else { "" }}>Best first</option>")
-        out.push("<option value=\"love\"${if sort == "love" { " selected" } else { "" }}>Most loved</option>")
-        out.push("<option value=\"new\"${if sort == "new" { " selected" } else { "" }}>Last updated</option></select>")
-        out.push("<label class=\"mostly\"><input id=\"mostly-blood\" name=\"blood\" type=\"checkbox\" value=\"1\"${if sq.mostly_blood { " checked" } else { "" }}><span>Mostly Blood</span></label>")
-        out.push("<label class=\"mostly\"><input id=\"has-skill\" name=\"skill\" type=\"checkbox\" value=\"1\"${if sq.has_skill { " checked" } else { "" }}><span>Agent skill</span></label>")
+        out.push_str("<form class=\"beam\" method=\"get\" action=\"/#library\">\n<div class=\"beam-row\">\n<div class=\"slot\"><label class=\"unseen\" for=\"q\">Search by name or description</label><input id=\"q\" name=\"q\" type=\"search\" value=\"")
+        push_html_escape(mut out, sq.query)
+        out.push_str("\" placeholder=\"Search the library\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" enterkeyhint=\"search\"><button type=\"submit\" class=\"button small\">Search</button>")
+        if active { out.push_str("<a class=\"clear\" href=\"/#library\">Clear</a>") }
+        out.push_str("</div>\n<div class=\"picks\"><select id=\"scope\" name=\"in\" aria-label=\"Search in\">")
+        out.push_str(if scope == "all" { "<option value=\"all\" selected>Name and description</option>" } else { "<option value=\"all\">Name and description</option>" })
+        out.push_str(if scope == "name" { "<option value=\"name\" selected>Name only</option>" } else { "<option value=\"name\">Name only</option>" })
+        out.push_str(if scope == "about" { "<option value=\"about\" selected>Description only</option></select>" } else { "<option value=\"about\">Description only</option></select>" })
+        out.push_str("<select id=\"order\" name=\"sort\" aria-label=\"Order\">")
+        out.push_str(if sort == "best" { "<option value=\"best\" selected>Best first</option>" } else { "<option value=\"best\">Best first</option>" })
+        out.push_str(if sort == "love" { "<option value=\"love\" selected>Most loved</option>" } else { "<option value=\"love\">Most loved</option>" })
+        out.push_str(if sort == "new" { "<option value=\"new\" selected>Last updated</option></select>" } else { "<option value=\"new\">Last updated</option></select>" })
+        out.push_str("<label class=\"mostly\"><input id=\"mostly-blood\" name=\"blood\" type=\"checkbox\" value=\"1\"")
+        if sq.mostly_blood { out.push_str(" checked") }
+        out.push_str("><span>Mostly Blood</span></label><label class=\"mostly\"><input id=\"has-skill\" name=\"skill\" type=\"checkbox\" value=\"1\"")
+        if sq.has_skill { out.push_str(" checked") }
+        out.push_str("><span>Agent skill</span></label>")
         push_found(mut out, cats, tallies)
-        out.push("</div>\n")
-        out.push("<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
+        out.push_str("</div>\n<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
         push_view(mut out, "library", "Library", view)
         push_view(mut out, "chapters", "Chapters", view)
         push_view(mut out, "list", "List", view)
-        out.push("</fieldset>\n</div>\n")
+        out.push_str("</fieldset>\n</div>\n")
         push_ribbons(mut out, cats, tallies, chapter)
-        out.push("</form>\n")
+        out.push_str("</form>\n")
     } else {
-        out.push("<div class=\"beam\">\n<div class=\"beam-row\">\n")
-        out.push("<div class=\"slot static\"><a class=\"button small\" href=\"api/\">Search with your agent</a></div>\n")
-        out.push("<div class=\"picks\"><label class=\"mostly\"><input id=\"mostly-blood\" type=\"checkbox\"${if sq.mostly_blood { " checked" } else { "" }}><span>Mostly Blood</span></label>")
-        out.push("<label class=\"mostly\"><input id=\"has-skill\" type=\"checkbox\"${if sq.has_skill { " checked" } else { "" }}><span>Agent skill</span></label>")
+        out.push_str("<div class=\"beam\">\n<div class=\"beam-row\">\n<div class=\"slot static\"><a class=\"button small\" href=\"api/\">Search with your agent</a></div>\n<div class=\"picks\"><label class=\"mostly\"><input id=\"mostly-blood\" type=\"checkbox\"")
+        if sq.mostly_blood { out.push_str(" checked") }
+        out.push_str("><span>Mostly Blood</span></label><label class=\"mostly\"><input id=\"has-skill\" type=\"checkbox\"")
+        if sq.has_skill { out.push_str(" checked") }
+        out.push_str("><span>Agent skill</span></label>")
         push_found(mut out, cats, tallies)
-        out.push("</div>\n")
-        out.push("<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
+        out.push_str("</div>\n<fieldset class=\"views\"><legend class=\"unseen\">View</legend>")
         push_view(mut out, "library", "Library", view)
         push_view(mut out, "chapters", "Chapters", view)
         push_view(mut out, "list", "List", view)
-        out.push("</fieldset>\n</div>\n")
+        out.push_str("</fieldset>\n</div>\n")
         push_ribbons(mut out, cats, tallies, chapter)
-        out.push("</div>\n")
+        out.push_str("</div>\n")
     }
     if no_match {
-        out.push("<p id=\"no-match\" role=\"status\">$NO_MATCH_TEXT</p>\n")
+        out.push_str("<p id=\"no-match\" role=\"status\">")
+        out.push_str(NO_MATCH_TEXT)
+        out.push_str("</p>\n")
     } else {
         for ti in 0..tallies.len() {
             let slug = if ti == 0 { "all" } else { cats[ti - 1].slug() }
-            for i in 0..tallies[ti].len() {
-                if tallies[ti][i] == 0 { out.push("<p class=\"pick none $slug ${tally_class(i)}\">$NO_FILTER_MATCH_TEXT</p>\n") }
+            for i in 0..4 {
+                if tallies[ti][i] == 0 {
+                    out.push_str("<p class=\"pick none ")
+                    out.push_str(slug)
+                    out.push_byte(' ')
+                    out.push_str(tally_class(i))
+                    out.push_str("\">")
+                    out.push_str(NO_FILTER_MATCH_TEXT)
+                    out.push_str("</p>\n")
+                }
             }
         }
     }
-    out.push("</div>\n")
+    out.push_str("</div>\n")
 }
 
 /// One cabinet with three views of every project: spines on shelves, a page of cards for each chapter, and
 /// a flat ledger built from the same chapter cards by CSS.
-priv fn push_library(mut out: str, state: GrimoireState, buckets: Vec<Vec<u64>>, sq: SiteQuery, view: str, order: Vec<u64>, no_match: bool, active: bool, terms: Vec<str>, skip_empty: bool) {
-    out.push("<section id=\"library\">\n<h2>The library</h2>\n")
-    out.push("<div class=\"case\">\n")
-    let tallies: Vec<Vec<u64>> = [site_tallies(state, order)]
-    for items in buckets { tallies.push(site_tallies(state, items)) }
+priv fn push_library(mut out: std.bytes.Bytes, state: GrimoireState, buckets: Vec<Vec<u64>>, sq: SiteQuery, view: str, no_match: bool, active: bool, terms: Vec<str>, skip_empty: bool) {
+    out.push_str("<section id=\"library\">\n<h2>The library</h2>\n<div class=\"case\">\n")
+    let tallies: Vec<[u64; 4]> = [[0, 0, 0, 0]]
+    let all_t: [u64; 4] = [0, 0, 0, 0]
+    for items in buckets {
+        let t = site_tallies(state, items)
+        all_t[0] += t[0]
+        all_t[1] += t[1]
+        all_t[2] += t[2]
+        all_t[3] += t[3]
+        tallies.push(t)
+    }
+    tallies[0] = all_t
     push_finder(mut out, tallies, sq, view, no_match, active)
-    out.push("<ul class=\"shelves\" aria-label=\"Books\">\n")
+    out.push_str("<ul class=\"shelves\" aria-label=\"Books\">\n")
     let cats = Category.all()
     for ci in 0..cats.len() {
         let c = cats[ci]
+        let slug = c.slug()
         let items = buckets[ci]
         if items.is_empty() { continue }
-        out.push("<li class=\"placard ${c.slug()}\" id=\"shelf-${c.slug()}\" data-chapter=\"${c.slug()}\"><span class=\"jar\">${specimen_svg(c.lore_name())}<b>${html_escape(c.title())}</b></span></li>\n")
+        out.push_str("<li class=\"placard ")
+        out.push_str(slug)
+        out.push_str("\" id=\"shelf-")
+        out.push_str(slug)
+        out.push_str("\" data-chapter=\"")
+        out.push_str(slug)
+        out.push_str("\"><span class=\"jar\">")
+        push_specimen_svg(mut out, c.lore_name())
+        out.push_str("<b>")
+        push_html_escape(mut out, c.title())
+        out.push_str("</b></span></li>\n")
         for idx in items {
             let p = state.projects[idx]
             let cloth = (p.name.len() + p.owner.len() * 3) % 4
             let mostly = if site_mostly(p) { "1" } else { "0" }
             let skill = if site_has_skill(p) { "1" } else { "0" }
-            let title = html_escape(site_book_title(p))
-            out.push("<li class=\"book ${c.slug()} size${book_size(p.love())} cloth$cloth${if p.name.len() > SPINE_NAME { " long" } else { "" }}\" data-mostly=\"$mostly\" data-skill=\"$skill\"><a href=\"${project_link(p)}\" tabindex=\"-1\" title=\"$title\"><span>${html_escape(p.name)}</span></a></li>\n")
+            out.push_str("<li class=\"book ")
+            out.push_str(slug)
+            out.push_str(" size")
+            out.push_str(book_size(p.love()))
+            out.push_str(" cloth")
+            out.push_byte('0' + cloth.to_u8())
+            if p.name.len() > SPINE_NAME { out.push_str(" long") }
+            out.push_str("\" data-mostly=\"")
+            out.push_str(mostly)
+            out.push_str("\" data-skill=\"")
+            out.push_str(skill)
+            out.push_str("\"><a href=\"")
+            push_project_link(mut out, p)
+            out.push_str("\" tabindex=\"-1\" title=\"")
+            push_book_title(mut out, p)
+            out.push_str("\"><span>")
+            push_html_escape(mut out, p.name)
+            out.push_str("</span></a></li>\n")
         }
     }
-    out.push("<li class=\"prop skull\" aria-hidden=\"true\"></li>\n<li class=\"prop candles\" aria-hidden=\"true\"></li>\n</ul>\n")
+    out.push_str("<li class=\"prop skull\" aria-hidden=\"true\"></li>\n<li class=\"prop candles\" aria-hidden=\"true\"></li>\n</ul>\n")
     push_chapters(mut out, state, buckets, tallies, terms, skip_empty)
-    out.push("</div>\n</section>\n")
+    out.push_str("</div>\n</section>\n")
 }
 
-fn push_tile(mut out: str, p: Project, terms: Vec<str>) {
-    let facts: Vec<str> = []
-    if p.stars > 0 { facts.push(plural(p.stars, "star", "stars")) }
-    if p.purity != .Unmeasured { facts.push("${format_fixed(p.blood_ratio * 100.0, 0)}% Blood") }
-    if p.vendored_blood_files > 0 { facts.push("${p.vendored_blood_files} vendored") }
+fn push_tile(mut out: std.bytes.Bytes, p: Project, terms: Vec<str>) {
     let mostly = if site_mostly(p) { "1" } else { "0" }
-    let skills = listed_skills(p)
+    let has_skills = !p.agent_skills.is_empty()
+    let skills: Vec<(str, str)> = if has_skills { listed_skills(p) } else { [] }
     let has_skill = if skills.is_empty() { "0" } else { "1" }
-    out.push("<li class=\"tile ${p.category.slug()}\" data-mostly=\"$mostly\" data-skill=\"$has_skill\">")
-    out.push("<a href=\"${project_link(p)}\">")
+    out.push_str("<li class=\"tile ")
+    out.push_str(p.category.slug())
+    out.push_str("\" data-mostly=\"")
+    out.push_str(mostly)
+    out.push_str("\" data-skill=\"")
+    out.push_str(has_skill)
+    out.push_str("\"><a href=\"")
+    push_project_link(mut out, p)
+    out.push_str("\">")
     push_picture(mut out, p)
-    out.push("<b>${site_mark_text(p.name, terms)}</b></a><span class=\"quiet\">${html_escape(p.owner)}</span>")
-    if !p.description.is_empty() { out.push("<p>${site_mark_text(clean_summary(p.description, TILE_SUMMARY), terms)}</p>") }
-    if !facts.is_empty() { out.push("<p class=\"love\">${join_tags(facts)}</p>") }
+    out.push_str("<b>")
+    push_site_mark_text(mut out, p.name, terms)
+    out.push_str("</b></a><span class=\"quiet\">")
+    push_html_escape(mut out, p.owner)
+    out.push_str("</span>")
+    if !p.description.is_empty() {
+        out.push_str("<p>")
+        if terms.is_empty() {
+            let (lo, hi, fallback) = trimmed_bounds(p.description)
+            if fallback {
+                push_clean_summary_unicode_escaped(mut out, std.text.trim(p.description), TILE_SUMMARY)
+            } else {
+                push_clean_summary_range_escaped(mut out, p.description, lo, hi, TILE_SUMMARY)
+            }
+        } else {
+            push_site_mark_text(mut out, clean_summary(p.description, TILE_SUMMARY), terms)
+        }
+        out.push_str("</p>")
+    }
+    let has_fact = p.stars > 0 || p.purity != .Unmeasured || p.vendored_blood_files > 0
+    if has_fact {
+        out.push_str("<p class=\"love\">")
+        let sep = false
+        if p.stars > 0 {
+            push_plural(mut out, p.stars, "star", "stars")
+            sep = true
+        }
+        if p.purity != .Unmeasured {
+            if sep { out.push_str(", ") }
+            push_fixed(mut out, p.blood_ratio * 100.0, 0)
+            out.push_str("% Blood")
+            sep = true
+        }
+        if p.vendored_blood_files > 0 {
+            if sep { out.push_str(", ") }
+            out.push_u64(p.vendored_blood_files)
+            out.push_str(" vendored")
+        }
+        out.push_str("</p>")
+    }
     if !skills.is_empty() {
         let (skill_name, skill_url) = skills[0].clone()
-        out.push("<p class=\"skill-note\"><a class=\"skill-link\" href=\"${html_escape(skill_url)}\" title=\"${html_escape(skill_name)}: unreviewed third-party agent skill — read before using\">Agent skill (unreviewed)</a></p>")
+        out.push_str("<p class=\"skill-note\"><a class=\"skill-link\" href=\"")
+        push_html_escape(mut out, skill_url)
+        out.push_str("\" title=\"")
+        push_html_escape(mut out, skill_name)
+        out.push_str(": unreviewed third-party agent skill — read before using\">Agent skill (unreviewed)</a></p>")
     }
-    out.push("</li>\n")
+    out.push_str("</li>\n")
 }
 
-fn push_chapters(mut out: str, state: GrimoireState, buckets: Vec<Vec<u64>>, tallies: Vec<Vec<u64>>, terms: Vec<str>, skip_empty: bool) {
-    out.push("<div id=\"index\">\n")
+fn push_chapters(mut out: std.bytes.Bytes, state: GrimoireState, buckets: Vec<Vec<u64>>, tallies: Vec<[u64; 4]>, terms: Vec<str>, skip_empty: bool) {
+    out.push_str("<div id=\"index\">\n")
     let cats = Category.all()
     for ci in 0..cats.len() {
         let c = cats[ci]
+        let slug = c.slug()
+        let lore = c.lore_name()
         let items = buckets[ci]
         if skip_empty && items.is_empty() { continue }
-        out.push("<section class=\"chapter ${c.slug()}\" id=\"${c.slug()}\">\n<div class=\"chapter-head\">${specimen_svg(c.lore_name())}<div><h2>${html_escape(c.title())}</h2>\n<p class=\"lore-name\">${html_escape(c.lore_name())}</p></div><p class=\"tally\">")
+        out.push_str("<section class=\"chapter ")
+        out.push_str(slug)
+        out.push_str("\" id=\"")
+        out.push_str(slug)
+        out.push_str("\">\n<div class=\"chapter-head\">")
+        push_specimen_svg(mut out, lore)
+        out.push_str("<div><h2>")
+        push_html_escape(mut out, c.title())
+        out.push_str("</h2>\n<p class=\"lore-name\">")
+        push_html_escape(mut out, lore)
+        out.push_str("</p></div><p class=\"tally\">")
         push_tallies(mut out, tallies[ci + 1], true)
-        out.push("</p></div>\n")
+        out.push_str("</p></div>\n")
         if items.is_empty() {
-            out.push("<p>Nothing here yet.</p>\n</section>\n")
+            out.push_str("<p>Nothing here yet.</p>\n</section>\n")
             continue
         }
-        out.push("<ul class=\"tiles\">\n")
+        out.push_str("<ul class=\"tiles\">\n")
         for idx in items { push_tile(mut out, state.projects[idx], terms) }
-        out.push("</ul>\n</section>\n")
+        out.push_str("</ul>\n</section>\n")
     }
-    out.push("</div>\n")
+    out.push_str("</div>\n")
 }
 
 /// One vial on the shelf, `part` of `whole` full. Its liquid is drawn in the glass that `site/vial.svg` lays
 /// over it, between 62, the shoulder, and 181, the floor. What is too little to stand in the glass wets its floor.
-fn push_vial(mut out: str, class: str, part: u64, whole: u64, name: str) {
+fn push_vial(mut out: std.bytes.Bytes, class: str, part: u64, whole: u64, name: str) {
     let top = 181.0 - 119.0 * part.to_f64() / whole.to_f64()
-    let y = format_fixed(if top > 178.0 { 179.0 } else { top }, 1)
-    out.push("<li class=\"$class\"><span class=\"vial\"><svg viewBox=\"0 0 80 200\" aria-hidden=\"true\"><path class=\"glass\" d=\"M30 34V46C30 54 14 54 14 66V178Q14 184 20 184H60Q66 184 66 178V66C66 54 50 54 50 46V34Z\"/>")
+    let y = if top > 178.0 { 179.0 } else { top }
+    out.push_str("<li class=\"")
+    out.push_str(class)
+    out.push_str("\"><span class=\"vial\"><svg viewBox=\"0 0 80 200\" aria-hidden=\"true\"><path class=\"glass\" d=\"M30 34V46C30 54 14 54 14 66V178Q14 184 20 184H60Q66 184 66 178V66C66 54 50 54 50 46V34Z\"/>")
     // The drop falls behind the liquid, so it is gone once it reaches the surface.
-    if class == "ours" { out.push("<path class=\"drop\" d=\"M40 38C43 46 47 51 47 57A7 7 0 0 1 33 57C33 51 37 46 40 38Z\"/>") }
-    if top <= 178.0 { out.push("<path class=\"liquid\" d=\"M17 ${y}V178Q17 181 20 181H60Q63 181 63 178V${y}Z\"/>") }
-    out.push("<ellipse class=\"top\" cx=\"40\" cy=\"$y\" rx=\"23\" ry=\"3\"/></svg></span><b>${html_escape(name)}</b> <span class=\"count\">${format_u64_commas(part)}</span></li>\n")
+    if class == "ours" { out.push_str("<path class=\"drop\" d=\"M40 38C43 46 47 51 47 57A7 7 0 0 1 33 57C33 51 37 46 40 38Z\"/>") }
+    if top <= 178.0 {
+        out.push_str("<path class=\"liquid\" d=\"M17 ")
+        push_fixed(mut out, y, 1)
+        out.push_str("V178Q17 181 20 181H60Q63 181 63 178V")
+        push_fixed(mut out, y, 1)
+        out.push_str("Z\"/>")
+    }
+    out.push_str("<ellipse class=\"top\" cx=\"40\" cy=\"")
+    push_fixed(mut out, y, 1)
+    out.push_str("\" rx=\"23\" ry=\"3\"/></svg></span><b>")
+    push_html_escape(mut out, name)
+    out.push_str("</b> <span class=\"count\">")
+    push_u64_commas(mut out, part)
+    out.push_str("</span></li>\n")
 }
 
 /// Vials on one scale, where the most used language fills its glass. The others count repositories on GitHub.
 /// Blood, in the middle, counts the projects in this index, so its vial fills as the index grows.
-fn push_share(mut out: str, state: GrimoireState) {
+fn push_share(mut out: std.bytes.Bytes, state: GrimoireState) {
     let .Some(s) = state.latest_share else { return }
     let langs = s.regular_languages.clone()
     langs.sort_by(|a: LanguageCensusEntry, b: LanguageCensusEntry| {
@@ -454,39 +917,50 @@ fn push_share(mut out: str, state: GrimoireState) {
     if langs.is_empty() || langs[0].repo_count == 0 { return }
     let ours = state.projects.len()
     let most = if ours > langs[0].repo_count { ours } else { langs[0].repo_count }
-    out.push("<section id=\"share\">\n<h2>Filling the vial</h2>\n<ul class=\"vials\">\n")
+    out.push_str("<section id=\"share\">\n<h2>Filling the vial</h2>\n<ul class=\"vials\">\n")
     let middle = langs.len() / 2
     let i = 0u64
     for e in langs {
         if i == middle { push_vial(mut out, "ours", ours, most, "Blood") }
-        push_vial(mut out, "tone${i % 8}", e.repo_count, most, e.language)
+        let tone = match i % 8 {
+            0 => "tone0",
+            1 => "tone1",
+            2 => "tone2",
+            3 => "tone3",
+            4 => "tone4",
+            5 => "tone5",
+            6 => "tone6",
+            _ => "tone7",
+        }
+        push_vial(mut out, tone, e.repo_count, most, e.language)
         i += 1
     }
-    out.push("</ul>\n</section>\n")
-}
-
-fn push_way(mut out: str, href: str, name: str, about: str) {
-    out.push("<li><a href=\"$href\"><b>$name</b> <span>$about</span></a></li>\n")
+    out.push_str("</ul>\n</section>\n")
 }
 
 /// The altar at the end of the page: the index for agents, three ways to take part, and the small print.
-fn push_footer(mut out: str) {
-    out.push("<footer>\n<div class=\"altar\" id=\"agents\">\n<h2>Give it to your agent</h2>\n")
-    out.push("<p>Your agent can search the index, compare libraries and find the command that adds one. Install it once, add it to your agent, and ask.</p>\n")
-    out.push("<p class=\"doors\"><a class=\"button main\" href=\"api/\">Connect your agent</a></p>\n<ul>\n")
-    push_way(mut out, "$REPO_URL/issues/new?template=add-project.yml", "Add a project", "Tell us what is missing")
-    push_way(mut out, "$REPO_URL/blob/main/CONTRIBUTING.md", "Help build it", "Read how to contribute")
-    push_way(mut out, REPO_URL, "Source code", "See it on GitHub")
-    out.push("</ul>\n<p class=\"fine\">Chapters are chosen by reading each project's own words, so a few books stand on the wrong shelf. Names, pictures and descriptions belong to their authors. Agents can start at <a href=\"llms.txt\">llms.txt</a>.</p>\n")
-    out.push("<details class=\"methodology\"><summary>How projects are counted</summary><p>Projects are discovered from GitHub (<code>topic:blood-lang</code>, <code>filename:package.blood</code>, and <code>seeds.txt</code>) and the Blood Discord showcase. Blood share sums regular <code>.blood</code> bytes in each default branch's Git tree against GitHub's language counts, skipping caches (<code>.blood/</code>, <code>node_modules/</code>, <code>target/</code>, <code>.git/</code>) and excluding <code>vendor/</code> and <code>third_party/</code> files from <code>blood_bytes</code>. Mostly Blood shows projects with at least 50% Blood bytes. Agent skill shows projects that ship a <code>SKILL.md</code> for people to install, at the root or in a <code>skills</code> folder near it. Skills for working on the project itself, tests, examples and copies of Blood's own skill are left out. Each link goes to the commit the skill was found in; third-party skills are unreviewed.</p></details>\n</div>\n</footer>\n")
+fn push_footer(mut out: std.bytes.Bytes) {
+    out.push_str("<footer>\n<div class=\"altar\" id=\"agents\">\n<h2>Give it to your agent</h2>\n<p>Your agent can search the index, compare libraries and find the command that adds one. Install it once, add it to your agent, and ask.</p>\n<p class=\"doors\"><a class=\"button main\" href=\"api/\">Connect your agent</a></p>\n<ul>\n<li><a href=\"https://github.com/sxnzs/necronomicon/issues/new?template=add-project.yml\"><b>Add a project</b> <span>Tell us what is missing</span></a></li>\n<li><a href=\"https://github.com/sxnzs/necronomicon/blob/main/CONTRIBUTING.md\"><b>Help build it</b> <span>Read how to contribute</span></a></li>\n<li><a href=\"https://github.com/sxnzs/necronomicon\"><b>Source code</b> <span>See it on GitHub</span></a></li>\n</ul>\n<p class=\"fine\">Chapters are chosen by reading each project's own words, so a few books stand on the wrong shelf. Names, pictures and descriptions belong to their authors. Agents can start at <a href=\"llms.txt\">llms.txt</a>.</p>\n<details class=\"methodology\"><summary>How projects are counted</summary><p>Projects are discovered from GitHub (<code>topic:blood-lang</code>, <code>filename:package.blood</code>, and <code>seeds.txt</code>) and the Blood Discord showcase. Blood share sums regular <code>.blood</code> bytes in each default branch's Git tree against GitHub's language counts, skipping caches (<code>.blood/</code>, <code>node_modules/</code>, <code>target/</code>, <code>.git/</code>) and excluding <code>vendor/</code> and <code>third_party/</code> files from <code>blood_bytes</code>. Mostly Blood shows projects with at least 50% Blood bytes. Agent skill shows projects that ship a <code>SKILL.md</code> for people to install, at the root or in a <code>skills</code> folder near it. Skills for working on the project itself, tests, examples and copies of Blood's own skill are left out. Each link goes to the commit the skill was found in; third-party skills are unreviewed.</p></details>\n</div>\n</footer>\n")
 }
 
 /// A project's spine tooltip, shown natively by the browser with no script.
-fn site_book_title(p: Project) -> str {
-    let stars = plural(p.stars, "star", "stars")
-    let about = clean_summary(p.description, 100)
-    if about == "-" { return "${p.name} by ${p.owner} — $stars" }
-    "${p.name} by ${p.owner} — $stars, $about"
+fn push_book_title(mut out: std.bytes.Bytes, p: Project) {
+    push_html_escape(mut out, p.name)
+    out.push_str(" by ")
+    push_html_escape(mut out, p.owner)
+    out.push_str(" — ")
+    push_plural(mut out, p.stars, "star", "stars")
+    let (lo, hi, fallback) = trimmed_bounds(p.description)
+    if fallback {
+        let trimmed = std.text.trim(p.description)
+        if !trimmed.is_empty() && trimmed != "-" {
+            out.push_str(", ")
+            push_clean_summary_unicode_escaped(mut out, trimmed, 100)
+        }
+    } else if hi > lo && !(hi - lo == 1 && p.description.byte(lo) == '-') {
+        out.push_str(", ")
+        push_clean_summary_range_escaped(mut out, p.description, lo, hi, 100)
+    }
 }
 
 fn site_word_byte(b: u8) -> bool {
@@ -543,12 +1017,14 @@ fn site_query_stems(query: str) -> Vec<str> {
     out
 }
 
-/// Escapes `text` and wraps every token whose stem matches a query stem in `<mark>`.
-fn site_mark_text(text: str, stems: Vec<str>) -> str {
-    if stems.is_empty() { return html_escape(text) }
+/// Escapes `text` and wraps every token whose stem matches a query stem in `<mark>`, writing directly into `out`.
+fn push_site_mark_text(mut out: std.bytes.Bytes, text: str, stems: Vec<str>) {
+    if stems.is_empty() {
+        push_html_escape(mut out, text)
+        return
+    }
     let bytes: [u8] = text
     let n = bytes.len()
-    let out = ""
     let i = 0u64
     while i < n {
         if site_word_byte(bytes[i]) {
@@ -557,17 +1033,18 @@ fn site_mark_text(text: str, stems: Vec<str>) -> str {
             let word = text[start..i].clone()
             let stem = site_stem(ascii_lower(word))
             if stems.contains(stem) {
-                out.push("<mark>${html_escape(word)}</mark>")
+                out.push_str("<mark>")
+                push_html_escape(mut out, word)
+                out.push_str("</mark>")
             } else {
-                out.push(html_escape(word))
+                push_html_escape(mut out, word)
             }
         } else {
             let start = i
             while i < n && !site_word_byte(bytes[i]) { i += 1 }
-            out.push(html_escape(text[start..i].clone()))
+            push_html_escape(mut out, text[start..i].clone())
         }
     }
-    out
 }
 
 fn site_add_tokens(mut bag: Map<str, f64>, text: str, weight: f64) -> f64 {
@@ -657,8 +1134,8 @@ fn site_select(state: GrimoireState, sq: SiteQuery) -> (Vec<u64>, Vec<str>) {
     let scope = if sq.scope == "name" || sq.scope == "about" { sq.scope.clone() } else { "all" }
     let n = state.projects.len()
     let scores: Vec<f64> = []
-    for _ in 0..n { scores.push(0.0) }
     if has_query && !stems.is_empty() && n > 0 {
+        for _ in 0..n { scores.push(0.0) }
         let bags: Vec<Map<str, f64>> = []
         let lens: Vec<f64> = []
         let df: Map<str, u64> = Map.new()
@@ -689,6 +1166,7 @@ fn site_select(state: GrimoireState, sq: SiteQuery) -> (Vec<u64>, Vec<str>) {
         }
     }
     let want_chapter: Option<Category> = if sq.chapter == "all" { .None } else { Category.parse(sq.chapter) }
+    let need_pushed = sq.sort == "new"
     let rows: Vec<SiteRow> = []
     for i in 0..n {
         let p = state.projects[i]
@@ -696,9 +1174,9 @@ fn site_select(state: GrimoireState, sq: SiteQuery) -> (Vec<u64>, Vec<str>) {
         if want_chapter is .Some(c) && p.category != c { continue }
         if sq.mostly_blood && !site_mostly(p) { continue }
         if sq.has_skill && !site_has_skill(p) { continue }
-        let score = scores[i]
+        let score = if scores.is_empty() { 0.0 } else { scores[i] }
         if has_query && score <= 0.0 { continue }
-        rows.push(SiteRow { idx: i, score, love: p.love(), pushed: p.pushed_at.clone() })
+        rows.push(SiteRow { idx: i, score, love: p.love(), pushed: if need_pushed { p.pushed_at.clone() } else { "" } })
     }
     if sq.sort == "love" {
         rows.sort_by(site_cmp_love)
@@ -706,8 +1184,6 @@ fn site_select(state: GrimoireState, sq: SiteQuery) -> (Vec<u64>, Vec<str>) {
         rows.sort_by(site_cmp_new)
     } else if has_query {
         rows.sort_by(site_cmp_best_query)
-    } else {
-        rows.sort_by(site_cmp_best)
     }
     let order: Vec<u64> = []
     for r in rows { order.push(r.idx) }
@@ -722,24 +1198,33 @@ pub fn render_site_html(state: GrimoireState) -> str {
 /// Renders the complete `index.html` for a query, filters and view chosen by the caller.
 pub fn render_site_html_with(state: GrimoireState, sq: SiteQuery) -> str {
     let full_buckets = bucket_by_category(state.projects)
-    let (order, terms) = site_select(state, sq)
-    let buckets = buckets_for(state, order)
-    let view = site_effective_view(sq)
     let active = site_filter_active(sq)
-    let no_match = sq.live && active && order.is_empty()
-    let skip_empty = active || !terms.is_empty()
-    let out = ""
+    let fast_default = !active && sq.sort != "love" && sq.sort != "new"
+    let view = site_effective_view(sq)
+    let out = std.bytes.Bytes.with_capacity(16_384 + state.projects.len() * 1_600)
     push_head(mut out)
-    out.push("<body>\n<a class=\"skip\" href=\"#beloved\">Skip to the projects</a>\n")
-    push_hero(mut out, state, full_buckets, buckets)
-    out.push("<main>\n")
-    push_beloved(mut out, state, sq.live)
-    push_library(mut out, state, buckets, sq, view, order, no_match, site_any_active(sq), terms, skip_empty)
+    out.push_str("<body>\n<a class=\"skip\" href=\"#beloved\">Skip to the projects</a>\n")
+    if fast_default {
+        push_hero(mut out, state, full_buckets, full_buckets)
+        out.push_str("<main>\n")
+        push_beloved(mut out, state, sq.live)
+        let empty_terms: Vec<str> = []
+        push_library(mut out, state, full_buckets, sq, view, false, site_any_active(sq), empty_terms, false)
+    } else {
+        let (order, terms) = site_select(state, sq)
+        let buckets = buckets_for(state, order)
+        let no_match = sq.live && active && order.is_empty()
+        let skip_empty = active || !terms.is_empty()
+        push_hero(mut out, state, full_buckets, buckets)
+        out.push_str("<main>\n")
+        push_beloved(mut out, state, sq.live)
+        push_library(mut out, state, buckets, sq, view, no_match, site_any_active(sq), terms, skip_empty)
+    }
     push_share(mut out, state)
-    out.push("</main>\n")
+    out.push_str("</main>\n")
     push_footer(mut out)
-    out.push("</body>\n</html>\n")
-    out
+    out.push_str("</body>\n</html>\n")
+    out.into_str_lossy()
 }
 
 fn site_effective_view(sq: SiteQuery) -> str {
