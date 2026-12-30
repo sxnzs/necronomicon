@@ -1,7 +1,7 @@
 // Core data model, formatting helpers, and explicit JSON codecs for Necronomicon.
 namespace core
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 pub const DEFAULT_DISCORD_GUILD_ID: str = "1585068616708128942"
 pub const DEFAULT_DISCORD_CHANNEL_ID: str = "1585125223873908777"
 /// The server's main channel, polled beside the showcase for project links and reactions.

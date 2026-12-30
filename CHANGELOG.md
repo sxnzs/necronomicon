@@ -4,6 +4,8 @@ Changes that people who use Necronomicon will notice. The format follows [Keep a
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
 We invited [Traves](https://github.com/Traves-Theberge) to join Necronomicon as a maintainer. Thanks, Traves, for building the website's search, the MCP setup page, and the Docker image.
 
 ### Added
@@ -18,6 +20,10 @@ We invited [Traves](https://github.com/Traves-Theberge) to join Necronomicon as 
 - Mistype a word in a search from an agent or the terminal and still find what you meant. The answer says what it searched for.
 - Run a built-in pure-Blood smoke check of MCP and the website with `necronomicon smoke BIN SITE_DIR`, replacing `.github/scripts/smoke.py`.
 - Add a project's single non-root library package with a `--path=...` `blood pkg add` command ([#29](https://github.com/sxnzs/necronomicon/issues/29)).
+- Read the published index from the terminal with `--remote`, without running `sync` first: `search`, `inspect`, `rank`, `beloved`, `new`, and `share` now take it, as `mcp` and `serve` did ([#34](https://github.com/sxnzs/necronomicon/issues/34)).
+- Get help after a typo in the terminal: `inspect`, commands, and options suggest the closest name, and `rank --category` says what each chapter holds ([#31](https://github.com/sxnzs/necronomicon/issues/31)).
+- Search the published website from a box above the library, still with no JavaScript. The words you type go to the project's search server, hosted by Cloudflare.
+- Write the index as one binary file for a search server with `necronomicon pack --out FILE`.
 
 ### Changed
 
@@ -28,7 +34,7 @@ We invited [Traves](https://github.com/Traves-Theberge) to join Necronomicon as 
 - Optimize core search, site rendering, string helpers, and benchmarks.
 - Find many more Blood projects on GitHub: every repository with the `blood-lang` topic, and those with the `blood` topic or a README about Blood that hold a `package.blood` or `workspace.blood`. Before, a sync read only the first 200 of the topic.
 - Refresh the website every two hours instead of six.
-- List a repository that was only linked in Discord's main channel when it is mostly Blood.
+- List a repository that was only linked in Discord's main channel when it is at least 40% Blood.
 - Show the closest projects when none has every word of a search, and say so. Before, such a search found nothing.
 - Sort projects into chapters by what they say they are, so a game that runs in the browser is a game, and an experimental client is a client.
 - Refuse unknown options, wrong numbers, and extra words on the command line instead of ignoring them. `--no-github` now makes no request to GitHub at all.
@@ -49,6 +55,8 @@ We invited [Traves](https://github.com/Traves-Theberge) to join Necronomicon as 
 - Show names and descriptions from projects as one plain line, without control characters.
 - Name the filter that hides the matches when a search finds nothing.
 - Keep a project's last count on the website when GitHub fails to send its file list, instead of showing no Blood.
+- Skip GitHub addresses that are not repositories, such as gists, `docs.github.com`, and `github.com/apps`, when reading a text or Discord ([#33](https://github.com/sxnzs/necronomicon/issues/33)).
+- Escape names and descriptions from projects in `GRIMOIRE.md` and in the answers to agents, so they cannot add links or HTML.
 
 ## [0.1.0] - 2026-12-25
 
@@ -61,5 +69,6 @@ The first release.
 - Connect an AI agent over MCP, with eight tools and a guide that teaches agents to use them. Traves also made the setup page, the Docker image, and the downloads for Linux, Mac, and Windows ([#3](https://github.com/sxnzs/necronomicon/pull/3)).
 - Start from about 1,000 projects in `seeds.txt`. Most come from [shuv](https://github.com/shuv1337), who shared a list and sent 16 pull requests.
 
-[Unreleased]: https://github.com/sxnzs/necronomicon/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/sxnzs/necronomicon/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/sxnzs/necronomicon/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sxnzs/necronomicon/releases/tag/v0.1.0
