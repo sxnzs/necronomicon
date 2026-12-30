@@ -284,8 +284,8 @@ priv fn push_install(mut out: str, mut gid: u64) {
     let get_image = if RELEASE_IS_OUT { "docker pull $image" } else { "docker build -t $image $REPO_URL.git" }
     let docker = "# The same on Linux, Mac and Windows. Docker must be running.\n$get_image\ndocker run --rm $image --help"
     let latest = "$DOWNLOADS_URL/download"
-    let toolchain = "curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh\nsh install.sh\nexport PATH=\"$$HOME/.blood/bin:$$PATH\"\n\n"
-    let build = "git clone $REPO_URL.git\ncd necronomicon\nblood build app.main --release -o necronomicon"
+    let toolchain = "curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh\nsh install.sh --version $BLOOD_VERSION\nexport PATH=\"$$HOME/.blood/bin:$$PATH\"\n\n"
+    let build = "git clone $REPO_URL.git\ncd necronomicon\nblood pkg fetch\nblood build app.main --release -o necronomicon"
     let source: Vec<(str, str)> = []
     if !RELEASE_IS_OUT { source.push(("Docker", docker.clone())) }
     for sample in [

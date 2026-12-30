@@ -56,6 +56,7 @@ We invited [Traves](https://github.com/Traves-Theberge) to join Necronomicon as 
 - Name the filter that hides the matches when a search finds nothing.
 - Keep a project's last count on the website when GitHub fails to send its file list, instead of showing no Blood.
 - Skip GitHub addresses that are not repositories, such as gists, `docs.github.com`, and `github.com/apps`, when reading a text or Discord ([#33](https://github.com/sxnzs/necronomicon/issues/33)).
+- Fetch Blood's packages, and install the Blood version that builds Necronomicon, in the setup page's steps for building from source.
 - Escape names and descriptions from projects in `GRIMOIRE.md` and in the answers to agents, so they cannot add links or HTML.
 
 ## [0.1.0] - 2026-12-25

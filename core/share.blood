@@ -97,6 +97,26 @@ pub fn compute_share_snapshot(
     }
 }
 
+/// `fresh` with the counts GitHub did not send taken from `last`, so one failed request does not lose a language.
+pub fn fill_share_gaps(fresh: BloodShareSnapshot, last: BloodShareSnapshot, projects: Vec<Project>) -> BloodShareSnapshot {
+    let langs: Vec<LanguageCensusEntry> = []
+    for old in last.regular_languages {
+        let kept = old.clone()
+        for new in fresh.regular_languages { if new.language == old.language { kept = new.clone() } }
+        langs.push(kept)
+    }
+    for new in fresh.regular_languages {
+        let known = false
+        for old in last.regular_languages { if new.language == old.language { known = true } }
+        if !known { langs.push(new.clone()) }
+    }
+    let topic_repos = if fresh.blood_topic_repos > 0 { fresh.blood_topic_repos } else { last.blood_topic_repos }
+    compute_share_snapshot(
+        projects, topic_repos, fresh.blood_package_manifests, fresh.blood_source_files, langs,
+        fresh.captured_epoch, fresh.captured_at, fresh.census_partial, fresh.census_note,
+    )
+}
+
 /// Aggregates regular-language byte counts across all tracked projects, sorted descending.
 pub fn compute_catalog_regular_breakdown(projects: Vec<Project>) -> Vec<LangBytes> {
     let totals: Map<str, u64> = Map.new()

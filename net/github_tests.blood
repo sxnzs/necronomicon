@@ -602,3 +602,53 @@ test "a repository with several subfolder libraries or an unsafe folder name get
     assert unsafe_got.package_path.is_empty()
     assert core.add_command(unsafe_got).is_empty()
 }
+
+test "a sync without a token keeps the last scan when GitHub does not send the file list" {
+    let repo = r#"{"full_name":"a/b","name":"b","owner":{"login":"a"},"html_url":"https://github.com/a/b","description":"x","default_branch":"main","stargazers_count":42,"topics":["blood-lang"]}"#
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/a/b" }, 200, repo))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/a/b/languages" }, 200, r#"{"Shell":1000}"#))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/a/b/git/trees/main" }, 502, "Bad gateway"))
+        .with_route(http.StubRoute.text(.Get, .Exact { path: "/repos/a/b/releases" }, 200, "[]"))
+    provide { http.Client.Stub(move cfg) } {
+        let old = core.Project {
+            full_name: "a/b", owner: "a", name: "b", html_url: "https://github.com/a/b", blood_files: 9, blood_bytes: 9000,
+            tree_sha: "aa11", has_package_blood: true, package_name: "b", package_ref: "branch=main", last_synced_epoch: 100, first_seen_epoch: 50,
+        }
+        let p = enrich_repo(GitHubConfig {}, "a/b", .Some(old), 1_798_000_000)?
+        assert p.blood_files == 9 && p.blood_bytes == 9000
+        assert p.package_ref == "branch=main"
+        assert p.stars == 42
+        // No tree, so the next sync scans again.
+        assert p.tree_sha.is_empty()
+        // A project never scanned before has nothing to keep.
+        let first = enrich_repo(GitHubConfig {}, "a/b", .None, 1_798_000_000)?
+        assert first.blood_files == 0
+    }
+}
+
+test "a language that GitHub does not count this time keeps its last count" {
+    let old = core.compute_share_snapshot(
+        [], 190, 0, 0,
+        [
+            core.LanguageCensusEntry { language: "Rust", repo_count: 1_000_000 },
+            core.LanguageCensusEntry { language: "Go", repo_count: 900_000 },
+        ],
+        100, "2026-12-23T00:00:00Z", false, "",
+    )
+    let state = core.GrimoireState { last_census_epoch: 100, latest_share: .Some(old.clone()), share_history: [old] }
+    let opts = SyncOptions { run_discord: false, run_github_discovery: false, run_updates: false, run_census: true, force_census: true }
+    let cfg = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Get, .Target { target: "/search/repositories?q=language:Go&per_page=1" }, 200, r#"{"total_count":950000}"#))
+    provide { http.Client.Stub(move cfg) } {
+        let report = sync_grimoire(mut state, GitHubConfig {}, DiscordConfig {}, opts, 200, "2026-12-23T00:01:00Z")
+        assert report.census_updated
+        let .Some(share) = state.latest_share else { assert false; return }
+        assert share.regular_languages.len() == 2
+        assert share.regular_languages[0].repo_count == 1_000_000
+        assert share.regular_languages[1].repo_count == 950_000
+        assert share.total_regular_repos == 1_950_000
+        assert share.blood_topic_repos == 190
+        assert share.census_partial
+    }
+}

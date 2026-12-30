@@ -130,7 +130,7 @@ test "the reference page covers every operation and model" {
         }
         for name in json_keys(spec.get("components")?.get("schemas")?) { assert page.contains("id=\"model-$name\"") }
         assert page.contains("https://x.test/mcp") == live
-        assert page.contains("blood build app.main") && page.contains("necronomicon.exe") && page.contains("xcode-select") && page.contains("apt install") && page.contains("#searchProjects") == live
+        assert page.contains("blood pkg fetch\nblood build app.main") && page.contains("sh install.sh --version $BLOOD_VERSION") && page.contains("necronomicon.exe") && page.contains("xcode-select") && page.contains("apt install") && page.contains("#searchProjects") == live
         assert page.contains("id=\"install\"") && page.contains("mcp --remote")
         assert page.contains("mcp add --scope user necronomicon") && page.contains("docker run -i --rm ")
         assert !page.contains("</b> </summary>")

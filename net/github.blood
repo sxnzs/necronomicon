@@ -791,6 +791,18 @@ priv fn read_skills(cfg: GitHubConfig, mut snap: RepoSnapshot, scan: TreeScan) -
     fetch_skills(cfg, snap.full_name, snap.commit_sha, paths)
 }
 
+/// The project with fresh metadata and `old`'s scan, for when its files could not be listed. It keeps no tree, so
+/// the next sync scans again.
+priv fn keep_last_scan(move snap: RepoSnapshot, old: core.Project, now_epoch: i64) -> core.Project {
+    snap.commit_sha = old.skills_commit.clone()
+    finish_project(
+        move snap, .Some(old.clone()), old.blood_files, old.blood_bytes, old.vendored_blood_files,
+        old.skipped_cache_files, "", old.has_package_blood,
+        old.package_name, old.package_ref, old.package_path, old.package_runs,
+        old.has_workspace_blood, old.tree_truncated, old.visuals, old.agent_skills, now_epoch,
+    )
+}
+
 /// Enriches a repository from a GraphQL `RepoSnapshot`. Skips `/git/trees` when nothing it depends on changed.
 pub fn enrich_repo_from_snapshot(
     cfg: GitHubConfig, move snap: RepoSnapshot, existing: Option<core.Project>, now_epoch: i64,
@@ -810,14 +822,7 @@ pub fn enrich_repo_from_snapshot(
     let scan = if st == 200 { scan_tree_json(tbody) } else { TreeScan {} }
     let unread = scan.tree_sha.is_empty()
     if unread && !snap.tree_sha.is_empty() && existing is .Some(old) && old.last_synced_epoch > 0 {
-        // The files are there but could not be listed. Keep the old counts, with no tree, so the next sync scans again.
-        snap.commit_sha = old.skills_commit.clone()
-        return finish_project(
-            move snap, existing, old.blood_files, old.blood_bytes, old.vendored_blood_files,
-            old.skipped_cache_files, "", old.has_package_blood,
-            old.package_name, old.package_ref, old.package_path, old.package_runs,
-            old.has_workspace_blood, old.tree_truncated, old.visuals, old.agent_skills, now_epoch,
-        )
+        return keep_last_scan(move snap, old, now_epoch)
     }
     let tree_sha = if unread || snap.tree_sha.is_empty() { scan.tree_sha.clone() } else { snap.tree_sha.clone() }
     let (manifest, package_ref, package_path) = resolve_manifest(
@@ -920,6 +925,9 @@ pub fn enrich_repo(cfg: GitHubConfig, full_name: str, existing: Option<core.Proj
         regular_bytes: reg_bytes,
         languages: langs,
         readme,
+    }
+    if extra[1].is_none() && existing is .Some(old) && old.last_synced_epoch > 0 {
+        return keep_last_scan(move snap, old, now_epoch)
     }
     let (skills, skills_read) = scan_skills(cfg, mut snap, scan, existing)
     finish_project(
