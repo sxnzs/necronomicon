@@ -1,5 +1,7 @@
 # Necronomicon
 
+[![BloodPkg](https://bloodpkg.org/badge/sxnzs/necronomicon.svg)](https://bloodpkg.org/pkg/sxnzs/necronomicon/)
+
 Necronomicon (Kitab al-Azif) finds, ranks, and compares projects written in [Blood](https://blood-lang.org/), and is written in Blood itself: a pure-Blood, zero-JavaScript website and toolchain. Use the website, the terminal, or an AI agent.
 
 [![Necronomicon — live Blood Moon Cathedral index of Blood projects](docs/necronomicon-preview.png)](https://sxnzs.github.io/necronomicon/)
