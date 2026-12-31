@@ -21,11 +21,19 @@ RUN set -eu; \
     tar -xzf blood.tar.gz; rm blood.tar.gz
 ENV PATH=/blood/bin:/blood:$PATH
 WORKDIR /src
-COPY . .
+# Fetch dependencies from manifests alone so source edits reuse this layer.
+COPY workspace.blood package.lock ./
+COPY core/package.blood ./core/
+COPY net/package.blood ./net/
+COPY app/package.blood ./app/
+RUN blood pkg fetch
+# Copy only compiler inputs so site asset edits do not rebuild the binary.
+COPY core ./core
+COPY net ./net
+COPY app ./app
 # x86-64 keeps it running on processors without the newest instructions.
 RUN set -eu; \
     if [ "$(uname -m)" = x86_64 ]; then export BLOOD_CPU=x86-64; fi; \
-    blood pkg fetch; \
     blood build app.main --release --opt 3 --lto thin -o /out/necronomicon
 
 # Only glibc, certificates and a user without rights.
@@ -35,7 +43,7 @@ LABEL org.opencontainers.image.source="https://github.com/sxnzs/necronomicon" \
       org.opencontainers.image.licenses="MIT"
 WORKDIR /app
 COPY --from=build /out/necronomicon ./
-COPY --from=build /src/site ./site
+COPY site ./site
 COPY LICENSE ./
 EXPOSE 8787
 ENTRYPOINT ["/app/necronomicon"]

@@ -3,7 +3,19 @@ name: Site
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "LICENSE"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".claude-plugin/**"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "LICENSE"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".claude-plugin/**"
   schedule:
     - cron: "17 */2 * * *"
   workflow_dispatch:
@@ -27,17 +39,49 @@ jobs:
         with:
           persist-credentials: false
 
+      # Scheduled runs reuse the compiled binary for these sources instead of rebuilding every two hours.
+      - name: Restore compiled binary
+        id: bin-cache
+        if: github.event_name == 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/necronomicon
+          key: necronomicon-bin-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('workspace.blood', 'package.lock', 'core/**/*.blood', 'net/**/*.blood', 'app/**/*.blood') }}
+
+      - name: Restore Blood toolchain
+        id: blood-cache
+        if: github.event_name != 'schedule' || steps.bin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood
+          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-x86_64
+
       - name: Install Blood
+        if: github.event_name != 'schedule' || steps.bin-cache.outputs.cache-hit != 'true'
+        env:
+          BLOOD_CACHE_HIT: ${{ steps.blood-cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/blood.tar.gz"
-          curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
-          echo "$BLOOD_SHA256  $archive" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/blood"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          if [ "$BLOOD_CACHE_HIT" != "true" ]; then
+            archive="$RUNNER_TEMP/blood.tar.gz"
+            curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+            echo "$BLOOD_SHA256  $archive" | sha256sum -c -
+            mkdir -p "$RUNNER_TEMP/blood"
+            tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+            rm -f "$archive"
+          fi
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
 
+      - name: Cache Blood packages
+        if: github.event_name != 'schedule' || steps.bin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/blood/v1/pkgs
+          key: blood-pkgs-${{ runner.os }}-${{ hashFiles('package.lock', 'plugin/skills/recommend-blood/scripts/package.lock') }}
+          restore-keys: blood-pkgs-${{ runner.os }}-
+
       - name: Check, test and build
+        if: github.event_name != 'schedule' || steps.bin-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           blood pkg fetch
@@ -48,10 +92,17 @@ jobs:
           ./out/necronomicon smoke ./out/necronomicon site
           (cd plugin/skills/recommend-blood/scripts && blood pkg fetch && blood check && blood test && blood lint)
 
+      - name: Save compiled binary
+        if: github.event_name != 'pull_request' && steps.bin-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/necronomicon
+          key: necronomicon-bin-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('workspace.blood', 'package.lock', 'core/**/*.blood', 'net/**/*.blood', 'app/**/*.blood') }}
+
       # The catalog carries over between runs, so star changes and new projects add up.
       - name: Restore the catalog
         if: github.event_name != 'pull_request'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: data
           key: catalog-${{ github.run_id }}-${{ github.run_attempt }}
@@ -59,6 +110,7 @@ jobs:
 
       # The workflow token allows 1,000 requests an hour, and each project takes about five.
       - name: Sync and write the site
+        id: sync
         if: github.event_name != 'pull_request'
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -71,7 +123,20 @@ jobs:
             echo "api.github.com is a local address here. Switching to the runner's usual DNS."
             sudo ln -sfn /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
           fi
-          ./out/necronomicon ingest seeds.txt --data data
+          before_state=""
+          if [ -f data/state.json ]; then
+            before_state=$(sha256sum data/state.json | cut -d' ' -f1)
+          fi
+          seeds_sha=$(sha256sum seeds.txt | cut -d' ' -f1)
+          prev_seeds_sha=""
+          if [ -f data/.seeds.sha256 ]; then
+            prev_seeds_sha=$(cat data/.seeds.sha256)
+          fi
+          if [ ! -f data/state.json ] || [ "$seeds_sha" != "$prev_seeds_sha" ]; then
+            mkdir -p data
+            ./out/necronomicon ingest seeds.txt --data data
+            printf '%s\n' "$seeds_sha" > data/.seeds.sha256
+          fi
           ./out/necronomicon sync --limit 160 --data data 2>&1 | tee sync.log
           # A source that was cut short still leaves a good site, so say it where it is seen.
           { grep -E 'warn: (discord|discovery|search) ' sync.log || true; } | sed 's/^ *warn: /::warning::/'
@@ -82,9 +147,25 @@ jobs:
             echo "::warning::No project could be refreshed from GitHub."
             [ "$GITHUB_EVENT_NAME" = push ] || exit 1
           fi
+          after_state=""
+          if [ -f data/state.json ]; then
+            after_state=$(sha256sum data/state.json | cut -d' ' -f1)
+          fi
+          if [ -n "$after_state" ] && [ "$before_state" != "$after_state" ]; then
+            echo "catalog_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "catalog_changed=false" >> "$GITHUB_OUTPUT"
+          fi
           cp -r site _site
           ./out/necronomicon site --data data --out _site --search-action https://necronomicon-search.sainzsantiago-ce1.workers.dev/search#library
           ./out/necronomicon verify --out _site
+
+      - name: Save the catalog
+        if: github.event_name != 'pull_request' && steps.sync.outputs.catalog_changed == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data
+          key: catalog-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload the site
         if: github.event_name != 'pull_request'
