@@ -157,7 +157,16 @@ pub fn plain(text: str, most: u64) -> str {
     "$trimmed..."
 }
 
+priv fn is_ascii(s: str) -> bool {
+    let bytes: [u8] = s
+    for b in bytes {
+        if b >= 0x80 { return false }
+    }
+    true
+}
+
 priv fn char_len(s: str) -> u64 {
+    if is_ascii(s) { return s.len() }
     let n = 0u64
     for _ in s.chars() { n += 1 }
     n
@@ -165,6 +174,7 @@ priv fn char_len(s: str) -> u64 {
 
 pub fn stem(w: str) -> str {
     let cur = w.clone()
+    let n = char_len(cur)
     let ends: [(str, str); 7] = [
         ("ies", "y"),
         ("ing", ""),
@@ -175,13 +185,14 @@ pub fn stem(w: str) -> str {
         ("s", ""),
     ]
     for (end, rep) in ends {
-        if cur.ends_with(end) && char_len(cur) >= end.len() + 3 && !cur.ends_with("ss") {
+        if cur.ends_with(end) && n >= end.len() + 3 && !cur.ends_with("ss") {
             let base = cur[0..cur.len() - end.len()].clone()
             cur = "$base$rep"
+            n = n - end.len() + rep.len()
             break
         }
     }
-    if char_len(cur) > 3 && cur.ends_with("e") {
+    if n > 3 && cur.ends_with("e") {
         cur = cur[0..cur.len() - 1].clone()
     }
     cur
@@ -191,57 +202,81 @@ priv fn is_lower_char(c: std.text.Char) -> bool { c >= 'a' && c <= 'z' }
 priv fn is_upper_char(c: std.text.Char) -> bool { c >= 'A' && c <= 'Z' }
 priv fn is_digit_char(c: std.text.Char) -> bool { c >= '0' && c <= '9' }
 
-priv fn lower_chars(s: str) -> str {
-    let out = ""
-    for ch in s.chars() { out.push_char(std.text.lower_char(ch)) }
-    out
-}
-
 /// Splits `text` into stemmed tokens, also splitting camelCase boundaries and keeping joined camelCase tokens.
 pub fn words(text: str) -> Vec<str> {
-    // First collect raw camelCase tokens (before splitting camelCase) that have [a-z0-9][A-Z].
+    let out: Vec<str> = []
     let raw_camel: Vec<str> = []
+    if is_ascii(text) {
+        let bytes: [u8] = text
+        let n = bytes.len()
+        let raw_start = 0u64
+        let split_start = 0u64
+        let in_tok = false
+        let has_camel = false
+        let prev_lower_digit = false
+        for i in 0..n {
+            let b = bytes[i]
+            if !is_ascii_alnum(b) {
+                if in_tok {
+                    if i > split_start { out.push(stem(ascii_lower(text[split_start..i].clone()))) }
+                    if has_camel { raw_camel.push(ascii_lower(text[raw_start..i].clone())) }
+                    in_tok = false
+                    has_camel = false
+                }
+                prev_lower_digit = false
+                continue
+            }
+            if !in_tok {
+                in_tok = true
+                raw_start = i
+                split_start = i
+            } else if prev_lower_digit && is_ascii_upper(b) {
+                has_camel = true
+                if i > split_start { out.push(stem(ascii_lower(text[split_start..i].clone()))) }
+                split_start = i
+            }
+            prev_lower_digit = is_ascii_lower(b) || is_ascii_digit(b)
+        }
+        if in_tok {
+            if n > split_start { out.push(stem(ascii_lower(text[split_start..n].clone()))) }
+            if has_camel { raw_camel.push(ascii_lower(text[raw_start..n].clone())) }
+        }
+        for tok in raw_camel { out.push(tok.clone()) }
+        return out
+    }
+    // Single-pass Unicode path: track split tokens and joined camelCase tokens together.
     let token = ""
+    let cur = ""
     let has_camel = false
     let prev_lower_digit = false
     for ch in text.chars() {
         if !std.text.is_alphanumeric(ch) {
+            if !cur.is_empty() {
+                out.push(stem(cur))
+                cur = ""
+            }
             if !token.is_empty() {
-                if has_camel { raw_camel.push(lower_chars(token)) }
+                if has_camel { raw_camel.push(token) }
                 token = ""
                 has_camel = false
             }
             prev_lower_digit = false
             continue
         }
-        if prev_lower_digit && is_upper_char(ch) { has_camel = true }
-        token.push_char(ch)
-        prev_lower_digit = is_lower_char(ch) || is_digit_char(ch)
-    }
-    if !token.is_empty() && has_camel { raw_camel.push(lower_chars(token)) }
-    // Split at camelCase boundaries, lowercase, and stem.
-    let out: Vec<str> = []
-    let cur = ""
-    prev_lower_digit = false
-    for ch in text.chars() {
-        if !std.text.is_alphanumeric(ch) {
-            if !cur.is_empty() {
-                out.push(stem(cur))
-                cur = ""
-            }
-            prev_lower_digit = false
-            continue
-        }
+        let low = std.text.lower_char(ch)
         if prev_lower_digit && is_upper_char(ch) {
+            has_camel = true
             if !cur.is_empty() {
                 out.push(stem(cur))
                 cur = ""
             }
         }
-        cur.push_char(std.text.lower_char(ch))
+        cur.push_char(low)
+        token.push_char(low)
         prev_lower_digit = is_lower_char(ch) || is_digit_char(ch)
     }
     if !cur.is_empty() { out.push(stem(cur)) }
+    if !token.is_empty() && has_camel { raw_camel.push(token) }
     for tok in raw_camel { out.push(tok.clone()) }
     out
 }

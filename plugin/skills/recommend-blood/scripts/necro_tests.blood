@@ -371,7 +371,7 @@ test "git leaves the users repository alone" {
 
         let tmp = "/tmp/opencode/necro-test-nogit-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
         std.sys.Fs.make_dir_all(tmp)?
-        let res = run_git("https://github.com/a/b.git", ["rev-parse", "--git-dir"], tmp)
+        let res = run_git_bounded_with_env("https://github.com/a/b.git", ["rev-parse", "--git-dir"], tmp, MOST_GIT_BYTES, env)
         match try std.sys.Fs.remove_tree(tmp) {
             .Ok(_) => {}
             .Err(_) => {}
@@ -382,7 +382,7 @@ test "git leaves the users repository alone" {
 
 test "git gives up on a flood" {
     provide { std.sys.Host } {
-        let res = run_git_bounded("https://github.com/a/b.git", ["help", "-a"], "", 10)
+        let res = run_git_bounded_with_env("https://github.com/a/b.git", ["help", "-a"], "", 10, clean_git_env())
         assert res.is_err()
     }
 }
@@ -410,22 +410,196 @@ test "an older copy is used when the site is down" {
         std.sys.Fs.make_dir_all(tmp)?
 
         let t1 = CacheTarget { dir: tmp.clone(), url: "https://x", name: "f", now_secs: 100 }
-        let r1 = fetch_cached_in(t1, |s: str| s == "good", |_u: str| .Ok((200u16, "good")))
+        let r1 = fetch_cached_parsed_in(t1, |s: str| if s == "good" { .Some(s.clone()) } else { .None }, |_u: str| .Ok((200u16, "good")))
         assert r1 == .Ok("good")
 
         let far_future = (std.sys.Clock.wall().ns / 1_000_000_000) + FRESH_SECONDS + 3600
         let t2 = CacheTarget { dir: tmp.clone(), url: "https://x", name: "f", now_secs: far_future }
-        let r2 = fetch_cached_in(t2, |s: str| s == "good", |_u: str| .Err("down"))
+        let r2 = fetch_cached_parsed_in(t2, |s: str| if s == "good" { .Some(s.clone()) } else { .None }, |_u: str| .Err("down"))
         assert r2 == .Ok("good")
 
         let t3 = CacheTarget { dir: tmp.clone(), url: "https://x", name: "f", now_secs: far_future }
-        let r3 = fetch_cached_in(t3, |s: str| s == "good", |_u: str| .Ok((200u16, "<html>")))
+        let r3 = fetch_cached_parsed_in(t3, |s: str| if s == "good" { .Some(s.clone()) } else { .None }, |_u: str| .Ok((200u16, "<html>")))
         assert r3 == .Ok("good")
 
         let t4 = CacheTarget { dir: tmp.clone(), url: "https://x", name: "other", now_secs: far_future }
-        let r4 = fetch_cached_in(t4, |_s: str| true, |_u: str| .Err("down"))
+        let r4 = fetch_cached_parsed_in(t4, |s: str| .Some(s.clone()), |_u: str| .Err("down"))
         assert r4.is_err()
     }
+}
+
+test "cached parsed fetch parses each text only once" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let tmp = "/cache/necro-once"
+        std.sys.Fs.make_dir_all(tmp)?
+
+        let parse_calls = 0u64
+        let t1 = CacheTarget { dir: tmp.clone(), url: "https://x", name: "idx", now_secs: 100 }
+        let r1 = fetch_cached_parsed_in(
+            t1,
+            |s: str| -> Option<u64> {
+                parse_calls += 1
+                if s == "ok" { .Some(42u64) } else { .None }
+            },
+            |_u: str| .Ok((200u16, "ok")),
+        )
+        assert r1 == .Ok(42u64)
+        assert parse_calls == 1
+
+        let t2 = CacheTarget { dir: tmp.clone(), url: "https://x", name: "idx", now_secs: 100 }
+        let fetched = false
+        let r2 = fetch_cached_parsed_in(
+            t2,
+            |s: str| -> Option<u64> {
+                parse_calls += 1
+                if s == "ok" { .Some(42u64) } else { .None }
+            },
+            |_u: str| {
+                fetched = true
+                .Err("should not fetch")
+            },
+        )
+        assert r2 == .Ok(42u64)
+        assert !fetched
+        assert parse_calls == 2
+    }
+}
+
+test "http fetch retries once on 5xx and transient errors" {
+    let calls = 0u64
+    let pauses = 0u64
+    let r_ok = fetch_with_retry(
+        "https://raw.githubusercontent.com/anomalyco/blood/HEAD/pkg/README.md",
+        |_u: str| {
+            calls += 1
+            if calls == 1 { .Ok((503u16, "Backend.max_conn reached")) } else { .Ok((200u16, "ok")) }
+        },
+        || pauses += 1,
+    )
+    assert r_ok == .Ok((200u16, "ok"))
+    assert calls == 2 && pauses == 1
+
+    calls = 0
+    pauses = 0
+    let r_503 = fetch_with_retry(
+        "https://x",
+        |_u: str| {
+            calls += 1
+            .Ok((503u16, "down"))
+        },
+        || pauses += 1,
+    )
+    assert r_503 == .Ok((503u16, "down"))
+    assert calls == 2 && pauses == 1
+
+    calls = 0
+    pauses = 0
+    let r_net = fetch_with_retry(
+        "https://x",
+        |_u: str| {
+            calls += 1
+            if calls == 1 { .Err((true, "network request failed")) } else { .Ok((200u16, "recovered")) }
+        },
+        || pauses += 1,
+    )
+    assert r_net == .Ok((200u16, "recovered"))
+    assert calls == 2 && pauses == 1
+
+    calls = 0
+    pauses = 0
+    let r_404 = fetch_with_retry(
+        "https://x",
+        |_u: str| {
+            calls += 1
+            .Ok((404u16, "missing"))
+        },
+        || pauses += 1,
+    )
+    assert r_404 == .Ok((404u16, "missing"))
+    assert calls == 1 && pauses == 0
+
+    calls = 0
+    pauses = 0
+    let r_fatal = fetch_with_retry(
+        "https://x",
+        |_u: str| {
+            calls += 1
+            .Err((false, "bad utf-8"))
+        },
+        || pauses += 1,
+    )
+    assert r_fatal == .Err("bad utf-8")
+    assert calls == 1 && pauses == 0
+}
+
+test "look fetches tip into the same bare repo instead of cloning twice" {
+    provide { std.sys.Host } {
+        let tag_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let tip_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let clones = 0u64
+        let fetches = 0u64
+        let saw_fetch_head_skill = false
+        let res = look_with("ann/kit", |_url: str, args: Vec<str>, _cwd: str| {
+            if args.is_empty() { return .Ok("") }
+            if args[0] == "ls-remote" {
+                return .Ok("$tip_sha\tHEAD\n$tag_sha\trefs/tags/v1.0.0\n")
+            }
+            if args[0] == "clone" {
+                clones += 1
+                return .Ok("")
+            }
+            if args[0] == "fetch" {
+                fetches += 1
+                assert args.contains("origin") && args.contains("HEAD")
+                return .Ok("")
+            }
+            if args[0] == "rev-parse" && args.len() >= 2 {
+                return .Ok(if args[1] == "FETCH_HEAD" { "$tip_sha\n" } else { "$tag_sha\n" })
+            }
+            if args[0] == "ls-tree" {
+                if args.contains("FETCH_HEAD") {
+                    return .Ok("package.blood\0README.md\0skills/kit/SKILL.md\0")
+                }
+                return .Ok("package.blood\0README.md\0")
+            }
+            if args[0] == "cat-file" && args.len() >= 3 {
+                if args[2] == "HEAD:package.blood" { return .Ok("Package { name: \"kit\" }") }
+                if args[2] == "HEAD:README.md" { return .Ok("Hello") }
+                if args[2] == "FETCH_HEAD:skills/kit/SKILL.md" {
+                    saw_fetch_head_skill = true
+                    return .Ok("---\nname: kit\ndescription: Helps\n---\nbody")
+                }
+            }
+            if args[0] == "log" { return .Ok("2026-12-20\n") }
+            .Ok("")
+        })
+        let .Ok(got) = res else {
+            assert false
+            return
+        }
+        assert clones == 1
+        assert fetches == 1
+        assert saw_fetch_head_skill
+        assert got.sha == tag_sha
+        assert got.at_ref == "v1.0.0"
+        assert got.skills.len() == 1
+        assert got.skills[0].url == "https://github.com/ann/kit/blob/$tip_sha/skills/kit/SKILL.md"
+    }
+}
+
+test "words handles ascii and unicode camelCase in one pass" {
+    let ascii = words("myHttpServer2Beta")
+    assert ascii.contains("my")
+    assert ascii.contains("http")
+    assert ascii.contains("server2")
+    assert ascii.contains("beta")
+    assert ascii.contains("myhttpserver2beta")
+
+    let uni = words("café myParser")
+    assert uni.contains("café")
+    assert uni.contains("my")
+    assert uni.contains("pars")
+    assert uni.contains("myparser")
 }
 
 // --- Text and manifest tests ---
