@@ -180,70 +180,125 @@ fn chapter_hue(c: Category) -> [u64; 3] {
     }
 }
 
-fn push_rgb(mut out: str, hue: [u64; 3], part: f64) {
-    out.push("rgb(")
+fn push_rgb(mut out: std.bytes.Bytes, hue: [u64; 3], part: f64) {
+    out.push_str("rgb(")
     for i in 0..3 {
-        if i > 0 { out.push(" ") }
-        out.push(format_fixed(hue[i].to_f64() * part, 0))
+        if i > 0 { out.push_byte(' ') }
+        push_fixed(mut out, hue[i].to_f64() * part, 0)
     }
-    out.push(")")
+    out.push_byte(')')
 }
 
 /// The dark around an insect that lifts it off the glass, with some of the chapter's light in it.
-fn push_shade(mut out: str, id: str, hue: [u64; 3], light: f64) {
-    out.push("<radialGradient id=\"$id\">")
+fn push_shade(mut out: std.bytes.Bytes, id: str, hue: [u64; 3], light: f64) {
+    out.push_str("<radialGradient id=\"")
+    out.push_str(id)
+    out.push_str("\">")
     for i in 0..5 {
         let far = i.to_f64() / 4.0
-        out.push("<stop offset=\"${format_fixed(far, 2)}\" stop-color=\"")
+        out.push_str("<stop offset=\"")
+        push_fixed(mut out, far, 2)
+        out.push_str("\" stop-color=\"")
         push_rgb(mut out, hue, light / 0.7)
-        out.push("\" stop-opacity=\"${format_fixed(0.7 * (1.0 - far) * (1.0 - far), 3)}\"/>")
+        out.push_str("\" stop-opacity=\"")
+        push_fixed(mut out, 0.7 * (1.0 - far) * (1.0 - far), 3)
+        out.push_str("\"/>")
     }
-    out.push("</radialGradient>")
+    out.push_str("</radialGradient>")
+}
+
+@derive(Copy)
+struct SwarmRow {
+    idx: u64,
+    love: u64,
+}
+
+fn swarm_cmp_love(a: SwarmRow, b: SwarmRow) -> Ordering {
+    if a.love > b.love { return .Less }
+    if a.love < b.love { return .Greater }
+    if a.idx < b.idx { return .Less }
+    if a.idx > b.idx { return .Greater }
+    .Equal
+}
+
+/// Orders a pre-bucketed chapter's project indices most loved first.
+fn swarm_order_for_bucket(state: GrimoireState, idxs: Vec<u64>) -> Vec<u64> {
+    let rows: Vec<SwarmRow> = Vec.with_capacity(idxs.len())
+    for idx in idxs {
+        rows.push(SwarmRow { idx, love: state.projects[idx].love() })
+    }
+    rows.sort_by(swarm_cmp_love)
+    let order: Vec<u64> = Vec.with_capacity(rows.len())
+    for r in rows { order.push(r.idx) }
+    order
 }
 
 /// Every chapter's projects, most loved first, as the windows seat them.
 fn swarm_order(state: GrimoireState, c: Category) -> Vec<u64> {
-    let rows: Vec<SiteRow> = []
+    let rows: Vec<SwarmRow> = []
     for i in 0..state.projects.len() {
         let p = state.projects[i]
-        if p.category == c && !p.is_gone() { rows.push(SiteRow { idx: i, score: 0.0, love: p.love(), pushed: p.pushed_at.clone() }) }
+        if p.category == c && !p.is_gone() { rows.push(SwarmRow { idx: i, love: p.love() }) }
     }
-    rows.sort_by(site_cmp_love)
-    let order: Vec<u64> = []
+    rows.sort_by(swarm_cmp_love)
+    let order: Vec<u64> = Vec.with_capacity(rows.len())
     for r in rows { order.push(r.idx) }
     order
 }
 
 /// Five pictures, one below the other: the shades, then each half of the swarm with wings open and folded. Each
 /// insect is written once, and `--f` says how far its wings are open.
-fn render_swarm_svg(state: GrimoireState, c: Category, w: SwarmWindow) -> str {
-    let order = swarm_order(state, c)
+fn render_swarm_svg_for_order(state: GrimoireState, c: Category, order: Vec<u64>, w: SwarmWindow) -> str {
     let seats = seat_swarm(w, order.len())
     let hue = chapter_hue(c)
-    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${format_fixed(w.picture_width, 2)} ${format_fixed(w.picture_height * 5.0, 0)}\"><style>path{fill:none;stroke-width:1.12}.a{stroke:#f4e4cf}.b{stroke:"
+    let out = std.bytes.Bytes.with_capacity(2_048 + order.len() * 800)
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ")
+    push_fixed(mut out, w.picture_width, 2)
+    out.push_byte(' ')
+    push_fixed(mut out, w.picture_height * 5.0, 0)
+    out.push_str("\"><style>path{fill:none;stroke-width:1.12}.a{stroke:#f4e4cf}.b{stroke:")
     push_rgb(mut out, hue, 1.0)
-    out.push("}.c{stroke:#ffc46b}.wings{transform-origin:16px 0;transform:scaleX(var(--f))}ellipse{fill:url(#s)}.l{fill:url(#l)}</style><defs>")
+    out.push_str("}.c{stroke:#ffc46b}.wings{transform-origin:16px 0;transform:scaleX(var(--f))}ellipse{fill:url(#s)}.l{fill:url(#l)}</style><defs>")
     push_shade(mut out, "s", hue, 0.12)
     push_shade(mut out, "l", hue, 0.4)
-    let shades = ""
+    let shades = std.bytes.Bytes.with_capacity(order.len() * 64)
     let side = (w.picture_width - w.width) / 2.0
     for flock in 0..2 {
-        out.push("<g id=\"${if flock == 0 { "p" } else { "q" }}\">")
+        out.push_str(if flock == 0 { "<g id=\"p\">" } else { "<g id=\"q\">" })
         for i in 0..seats.len() {
             if i % 2 != flock { continue }
             let s = seats[i]
             let (x, y) = (s.x + side, s.y + GLASS_TOP)
-            out.push("<g transform=\"translate(${format_fixed(x - 16.0 * s.scale, 1)} ${format_fixed(y - 9.5 * s.scale, 1)})scale(${format_fixed(s.scale, 2)})\">${specimen_shapes(state.projects[order[i]].full_name)}</g>")
-            shades.push("<ellipse${if s.scale > 1.5 { " class=\"l\"" } else { "" }} cx=\"${format_fixed(x, 1)}\" cy=\"${format_fixed(y, 1)}\" rx=\"${format_fixed(19.0 * s.scale, 1)}\" ry=\"${format_fixed(14.0 * s.scale, 1)}\"/>")
+            out.push_str("<g transform=\"translate(")
+            push_fixed(mut out, x - 16.0 * s.scale, 1)
+            out.push_byte(' ')
+            push_fixed(mut out, y - 9.5 * s.scale, 1)
+            out.push_str(")scale(")
+            push_fixed(mut out, s.scale, 2)
+            out.push_str(")\">")
+            push_specimen_shapes(mut out, state.projects[order[i]].full_name)
+            out.push_str("</g>")
+            shades.push_str(if s.scale > 1.5 { "<ellipse class=\"l\" cx=\"" } else { "<ellipse cx=\"" })
+            push_fixed(mut shades, x, 1)
+            shades.push_str("\" cy=\"")
+            push_fixed(mut shades, y, 1)
+            shades.push_str("\" rx=\"")
+            push_fixed(mut shades, 19.0 * s.scale, 1)
+            shades.push_str("\" ry=\"")
+            push_fixed(mut shades, 14.0 * s.scale, 1)
+            shades.push_str("\"/>")
         }
-        out.push("</g>")
+        out.push_str("</g>")
     }
-    out.push("</defs>$shades")
+    out.push_str("</defs>")
+    out.push_bytes(shades.view_of())
     for i in 1..5 {
-        out.push("<use href=\"#${if i < 3 { "p" } else { "q" }}\" y=\"${format_fixed(w.picture_height * i.to_f64(), 0)}\" style=\"--f:${if i % 2 == 1 { "1" } else { ".55" }}\"/>")
+        out.push_str(if i < 3 { "<use href=\"#p\" y=\"" } else { "<use href=\"#q\" y=\"" })
+        push_fixed(mut out, w.picture_height * i.to_f64(), 0)
+        out.push_str(if i % 2 == 1 { "\" style=\"--f:1\"/>" } else { "\" style=\"--f:.55\"/>" })
     }
-    out.push("</svg>\n")
-    out
+    out.push_str("</svg>\n")
+    out.into_str_lossy()
 }
 
 /// The drawings the website's style sheet asks for.
@@ -255,13 +310,43 @@ pub fn swarm_paths() -> Vec<str> {
     out
 }
 
-/// Renders the drawing at `path`, one of `swarm_paths`.
-pub fn render_swarm_path(state: GrimoireState, path: str) -> Option<str> {
-    if !path.starts_with("swarm/") { return .None }
-    for c in Category.all() {
-        for w in swarm_windows() {
-            if path == "swarm/${c.slug()}${w.suffix}.svg" { return .Some(render_swarm_svg(state, c, w)) }
+/// Renders all 12 window drawings in one bucketing and one sort per chapter.
+pub fn render_all_swarms(state: GrimoireState) -> Vec<(str, str)> {
+    let buckets = bucket_by_category(state.projects)
+    let cats = Category.all()
+    let windows = swarm_windows()
+    let out: Vec<(str, str)> = Vec.with_capacity(cats.len() * windows.len())
+    for ci in 0..cats.len() {
+        let c = cats[ci]
+        let order = swarm_order_for_bucket(state, buckets[ci])
+        for w in windows {
+            out.push(("swarm/${c.slug()}${w.suffix}.svg", render_swarm_svg_for_order(state, c, order, w)))
         }
     }
-    .None
+    out
+}
+
+priv fn swarm_category_by_slug(slug: str) -> Option<Category> {
+    match slug {
+        "daemons" => .Some(.Daemons),
+        "spells" => .Some(.Spells),
+        "charms" => .Some(.Charms),
+        "gates" => .Some(.Gates),
+        "relics" => .Some(.Relics),
+        "tomes" => .Some(.Tomes),
+        _ => .None,
+    }
+}
+
+/// Renders the drawing at `path`, one of `swarm_paths`.
+pub fn render_swarm_path(state: GrimoireState, path: str) -> Option<str> {
+    if !path.starts_with("swarm/") || !path.ends_with(".svg") { return .None }
+    let stem = path["swarm/".len()..path.len() - 4]
+    let small = stem.ends_with("-small")
+    let slug = if small { stem[0..stem.len() - 6] } else { stem }
+    let .Some(c) = swarm_category_by_slug(slug) else { return .None }
+    let windows = swarm_windows()
+    let w = windows[if small { 1 } else { 0 }]
+    let order = swarm_order(state, c)
+    .Some(render_swarm_svg_for_order(state, c, order, w))
 }

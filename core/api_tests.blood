@@ -196,3 +196,38 @@ test "highlighting keeps every character" {
     assert highlight("\"open", false) == "<span class=\"s\">&quot;open</span>"
     assert highlight("\"\\", true) == "<span class=\"s\">&quot;\\</span>"
 }
+
+test "public_state drops private cursors, strips discord text, and filters projects" {
+    let state = GrimoireState {
+        schema_version: SCHEMA_VERSION,
+        discord_cursors: [ChannelCursor { channel_id: "c1", message_id: "m1" }],
+        last_sync_epoch: 1_700_000_000,
+        last_sync_at: "2026-12-23T18:00:00Z",
+        last_census_epoch: 1_700_000_000,
+        shipped: [ShippedPackage { name: "http", about: "HTTP client" }],
+    }
+    let kept = Project.candidate("Orhun", "Codec", "manual", 1_700_000_000)
+    kept.description = "Parser library"
+    kept.last_synced_epoch = 1_700_000_000
+    kept.blood_bytes = 500
+    kept.discord_mentions.push(DiscordMention {
+        message_id: "1", channel_id: "2", author: "alice", timestamp: "t", excerpt: "secret", url: "u", reactions: 5,
+    })
+    let gone = Project.candidate("ghost", "gone", "manual", 1_700_000_000)
+    gone.description = "Deleted repo"
+    gone.last_synced_epoch = 1_700_000_000
+    gone.times_missing = 3
+    let unsynced = Project.candidate("wait", "unsynced", "manual", 1_700_000_000)
+    state.projects = [kept, gone, unsynced]
+
+    let pub_s = public_state(state)
+    assert pub_s.discord_cursors.is_empty()
+    assert pub_s.last_sync_epoch == 1_700_000_000
+    assert pub_s.last_sync_at == "2026-12-23T18:00:00Z"
+    assert pub_s.shipped.len() == 1
+    assert pub_s.projects.len() == 1
+    assert pub_s.projects[0].full_name == "Orhun/Codec"
+    assert pub_s.projects[0].discord_mentions[0].author.is_empty()
+    assert pub_s.projects[0].discord_mentions[0].excerpt.is_empty()
+    assert pub_s.projects[0].discord_mentions[0].reactions == 5
+}

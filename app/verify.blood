@@ -83,14 +83,57 @@ priv fn find_secret_in_third_party(text: str) -> Option<str> {
     .None
 }
 
+priv fn lower_ascii_byte(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+}
+
+/// Finds `needle_lower` (lowercase ASCII) in `haystack` starting at `from`, case-insensitively with zero allocations.
+priv fn find_ascii_ci_from(haystack: str, needle_lower: str, from: u64) -> Option<u64> {
+    let hb: [u8] = haystack
+    let nb: [u8] = needle_lower
+    let hlen = hb.len()
+    let nlen = nb.len()
+    if nlen == 0 {
+        return if from <= hlen { .Some(from) } else { .None }
+    }
+    if nlen > hlen || from > hlen - nlen { return .None }
+    let first = nb[0]
+    let limit = hlen - nlen + 1
+    let i = from
+    while i < limit {
+        if lower_ascii_byte(hb[i]) == first {
+            let ok = for j in 1..nlen {
+                if lower_ascii_byte(hb[i + j]) != nb[j] { break false }
+            } else { true }
+            if ok { return .Some(i) }
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn contains_ascii_ci(haystack: str, needle_lower: str) -> bool {
+    find_ascii_ci_from(haystack, needle_lower, 0).is_some()
+}
+
+priv fn ends_with_ascii_ci(s: str, suffix_lower: str) -> bool {
+    let sb: [u8] = s
+    let xb: [u8] = suffix_lower
+    if xb.len() > sb.len() { return false }
+    let start = sb.len() - xb.len()
+    for i in 0..xb.len() {
+        if lower_ascii_byte(sb[start + i]) != xb[i] { return false }
+    }
+    true
+}
+
 priv fn is_checked_extension(path: str) -> bool {
     path.ends_with(".html") || path.ends_with(".md") || path.ends_with(".txt")
         || path.ends_with(".json") || path.ends_with(".css")
 }
 
 priv fn is_forbidden_asset(path: str) -> bool {
-    let lower = core.ascii_lower(path)
-    lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".wasm")
+    ends_with_ascii_ci(path, ".js") || ends_with_ascii_ci(path, ".mjs") || ends_with_ascii_ci(path, ".wasm")
 }
 
 priv fn is_path_boundary(b: u8) -> bool {
@@ -119,15 +162,13 @@ priv fn contains_home_prefix(text: str, prefix: str) -> bool {
 }
 
 priv fn contains_tailnet_host(text: str) -> bool {
-    let lower = core.ascii_lower(text)
     let needle = ".ts.net"
     let nlen = needle.len()
     let at = 0u64
     loop {
-        let found: Option<u64> = try lower.find_from(needle, at)
-        let .Some(i) = found else { return false }
+        let .Some(i) = find_ascii_ci_from(text, needle, at) else { return false }
         let end = i + nlen
-        let boundary = end >= lower.len() || !is_name_char(lower.byte(end))
+        let boundary = end >= text.len() || !is_name_char(text.byte(end))
         if boundary { return true }
         at = end
     }
@@ -180,11 +221,7 @@ priv fn collect_files(root: str, rel: str, mut out: Vec<str>) needs { std.sys.Fs
     }
 }
 
-priv fn check_grimoire_privacy(out_dir: str) -> u64 needs { std.sys.Fs } fails { VerifyError } {
-    let path = std.path.join(out_dir, "grimoire.json")
-    let raw = try { std.sys.Fs.read_text(path)? } catch {
-        _ => fail VerifyError { message: "failed to read grimoire.json" }
-    }
+priv fn check_grimoire_privacy_text(raw: str) -> u64 fails { VerifyError } {
     let .Some(state) = core.decode_grimoire_json(raw) else {
         fail VerifyError { message: "grimoire.json is not a valid exported index" }
     }
@@ -200,43 +237,72 @@ priv fn check_grimoire_privacy(out_dir: str) -> u64 needs { std.sys.Fs } fails {
 
 /// Verifies required files, `grimoire.json` privacy, zero-JS pure-Blood assets, and text hygiene across `out_dir`.
 pub fn verify_site(out_dir: str) -> VerifyReport needs { std.sys.Fs } fails { VerifyError } {
-    for req in REQUIRED_FILES {
-        let target = std.path.join(out_dir, req)
-        let text = try { std.sys.Fs.read_text(target)? } catch {
-            _ => fail VerifyError { message: "missing or unreadable required file: $req" }
-        }
-        if std.text.trim(text).is_empty() {
-            fail VerifyError { message: "required file is empty: $req" }
-        }
-    }
-    for path in core.swarm_paths() {
-        let art = try { std.sys.Fs.read_text(std.path.join(out_dir, path))? } catch {
-            _ => fail VerifyError { message: "missing or unreadable window drawing: $path" }
-        }
-        if !art.starts_with("<svg ") || core.ascii_lower(art).contains("<script") {
-            fail VerifyError { message: "not a plain drawing: $path" }
-        }
-    }
-    let projects = check_grimoire_privacy(out_dir)?
+    let required: Set<str> = Set.new()
+    for req in REQUIRED_FILES { required.insert(req.clone()) }
+    let swarm_list = core.swarm_paths()
+    let swarms: Set<str> = Set.new()
+    for path in swarm_list { swarms.insert(path.clone()) }
+
+    let seen_required: Set<str> = Set.new()
+    let seen_swarms: Set<str> = Set.new()
     let files: Vec<str> = []
     collect_files(out_dir, "", mut files)?
     let checked = 0u64
+    let projects = 0u64
+    let grimoire_checked = false
     for rel in files {
         if is_forbidden_asset(rel) {
             fail VerifyError { message: "JavaScript/WASM files are not allowed in pure-Blood site ($rel)" }
         }
-        if !is_checked_extension(rel) { continue }
+        let is_req = required.contains(rel)
+        let is_swarm = swarms.contains(rel)
+        let is_checked = is_checked_extension(rel)
+        if !is_req && !is_swarm && !is_checked { continue }
         let target = std.path.join(out_dir, rel)
         let text = try { std.sys.Fs.read_text(target)? } catch {
-            _ => fail VerifyError { message: "failed to read UTF-8 text from $rel" }
+            _ => {
+                if is_req { fail VerifyError { message: "missing or unreadable required file: $rel" } }
+                if is_swarm { fail VerifyError { message: "missing or unreadable window drawing: $rel" } }
+                fail VerifyError { message: "failed to read UTF-8 text from $rel" }
+            }
         }
-        if rel.ends_with(".html") && core.ascii_lower(text).contains("<script") {
+        if is_req {
+            if std.text.trim(text).is_empty() {
+                fail VerifyError { message: "required file is empty: $rel" }
+            }
+            seen_required.insert(rel.clone())
+        }
+        if is_swarm {
+            if !text.starts_with("<svg ") || contains_ascii_ci(text, "<script") {
+                fail VerifyError { message: "not a plain drawing: $rel" }
+            }
+            seen_swarms.insert(rel.clone())
+        }
+        if !is_checked { continue }
+        if rel == "grimoire.json" {
+            projects = check_grimoire_privacy_text(text)?
+            grimoire_checked = true
+        }
+        if rel.ends_with(".html") && contains_ascii_ci(text, "<script") {
             fail VerifyError { message: "script tag is not allowed in pure-Blood site ($rel)" }
         }
         if find_hygiene_issue(rel, text) is .Some(issue) {
             fail VerifyError { message: "$rel contains $issue" }
         }
         checked += 1
+    }
+    for req in REQUIRED_FILES {
+        if !seen_required.contains(req) {
+            fail VerifyError { message: "missing or unreadable required file: $req" }
+        }
+    }
+    for path in swarm_list {
+        if !seen_swarms.contains(path) {
+            fail VerifyError { message: "missing or unreadable window drawing: $path" }
+        }
+    }
+    if !grimoire_checked {
+        fail VerifyError { message: "missing or unreadable required file: grimoire.json" }
     }
     VerifyReport { files: checked, projects }
 }

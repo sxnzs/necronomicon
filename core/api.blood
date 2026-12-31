@@ -18,21 +18,32 @@ pub const DOWNLOADS_URL: str = "https://github.com/sxnzs/necronomicon/releases/l
 /// The bulk export that `--remote` reads.
 pub const PUBLISHED_INDEX_URL: str = "https://sxnzs.github.io/necronomicon/grimoire.json"
 
-/// Copies `state` for public use: only described Blood projects, without Discord authors or message text.
+/// Copies `state` for public use: only described Blood projects, without Discord cursors, authors or message text.
 pub fn public_state(state: GrimoireState) -> GrimoireState {
-    let out = state.clone()
-    let known: Vec<Project> = []
+    let known: Vec<Project> = Vec.with_capacity(state.projects.len())
     for p in state.projects {
-        if p.last_synced_epoch > 0 && !p.is_gone() && p.belongs() { known.push(p.clone()) }
-    }
-    out.projects = move known
-    for p in mut out.projects {
-        for m in mut p.discord_mentions {
-            m.author = ""
-            m.excerpt = ""
+        if p.last_synced_epoch > 0 && !p.is_gone() && p.belongs() {
+            let copy = p.clone()
+            for m in mut copy.discord_mentions {
+                m.author = ""
+                m.excerpt = ""
+            }
+            known.push(move copy)
         }
     }
-    out
+    GrimoireState {
+        schema_version: state.schema_version,
+        discord_guild_id: state.discord_guild_id.clone(),
+        discord_channel_id: state.discord_channel_id.clone(),
+        discord_cursors: [],
+        last_sync_epoch: state.last_sync_epoch,
+        last_sync_at: state.last_sync_at.clone(),
+        last_census_epoch: state.last_census_epoch,
+        projects: move known,
+        latest_share: state.latest_share.clone(),
+        share_history: state.share_history.clone(),
+        shipped: state.shipped.clone(),
+    }
 }
 
 /// True for one plain path segment: GitHub's name characters, and never `.` or `..`.

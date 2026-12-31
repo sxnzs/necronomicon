@@ -30,7 +30,7 @@ test "verify_site accepts a clean pure-Blood site with HTML, CSS, and SVG" {
         std.sys.Fs.write_atomic("/site/extra.css", std.bytes.of_str("body { color: #111; }\n").view_of())?
         std.sys.Fs.write_atomic("/site/extra.svg", std.bytes.of_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 4 4\"><circle cx=\"2\" cy=\"2\" r=\"2\"/></svg>\n").view_of())?
         let report = verify_site("/site")?
-        assert report.files >= 8
+        assert report.files == 8
         assert report.projects == 1
     }
 }
@@ -40,6 +40,46 @@ test "verify_site rejects missing required files" {
         export_site("/site", sample_exported_state())?
         std.sys.Fs.remove("/site/llms.txt")?
         assert verify_error("/site").contains("llms.txt")
+    }
+    provide { std.sys.MemFs } {
+        export_site("/site", sample_exported_state())?
+        std.sys.Fs.remove("/site/grimoire.json")?
+        assert verify_error("/site").contains("grimoire.json")
+    }
+    provide { std.sys.MemFs } {
+        export_site("/site", sample_exported_state())?
+        std.sys.Fs.write_atomic("/site/llms.txt", std.bytes.of_str("   \n\t ").view_of())?
+        assert verify_error("/site").contains("empty: llms.txt")
+    }
+    provide { std.sys.MemFs } {
+        export_site("/site", sample_exported_state())?
+        std.sys.Fs.remove("/site/swarm/charms.svg")?
+        assert verify_error("/site").contains("swarm/charms.svg")
+    }
+}
+
+test "verify_site detects mixed-case script tags, tailnet hosts, and forbidden extensions" {
+    provide { std.sys.MemFs } {
+        export_site("/site", sample_exported_state())?
+        std.sys.Fs.write_atomic("/site/extra.html", std.bytes.of_str("<div><ScRiPt>1</ScRiPt></div>").view_of())?
+        assert verify_error("/site").contains("script tag is not allowed")
+        std.sys.Fs.remove("/site/extra.html")?
+
+        std.sys.Fs.write_atomic("/site/note.txt", std.bytes.of_str("see box.ts.network ok").view_of())?
+        assert verify_error("/site") == ""
+        std.sys.Fs.write_atomic("/site/note.txt", std.bytes.of_str("see BOX.TS.NET/status").view_of())?
+        assert verify_error("/site").contains("tailnet host")
+        std.sys.Fs.remove("/site/note.txt")?
+
+        std.sys.Fs.write_atomic("/site/BUNDLE.JS", std.bytes.of_str("1").view_of())?
+        assert verify_error("/site").contains("JavaScript/WASM")
+        std.sys.Fs.remove("/site/BUNDLE.JS")?
+
+        let orig_svg = std.sys.Fs.read_text("/site/swarm/charms.svg")?
+        std.sys.Fs.write_atomic("/site/swarm/charms.svg", std.bytes.of_str("<svg ><ScRiPt/></svg>").view_of())?
+        assert verify_error("/site").contains("not a plain drawing: swarm/charms.svg")
+        std.sys.Fs.write_atomic("/site/swarm/charms.svg", std.bytes.of_str(orig_svg).view_of())?
+        assert verify_error("/site") == ""
     }
 }
 
