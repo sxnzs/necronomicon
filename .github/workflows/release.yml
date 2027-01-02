@@ -28,13 +28,10 @@ jobs:
         include:
           - name: linux-x86_64
             runner: ubuntu-24.04
-            sha256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
           - name: linux-arm64
             runner: ubuntu-24.04-arm
-            sha256: 668b100fa33ad18a6ecd06977bf758c0c24eccdcdf2ea8f813d37d83c7f483d9
           - name: macos-arm64
             runner: macos-15
-            sha256: 092cfc0b1a1b47b59e237d0ccf419a0c39ccc57e2f88b348fea947490574fac7
           - name: windows-x86_64
             runner: windows-2025
             sha256: 4ccd1918b849cb54553112a2b00e8241a4e9b2b5f195dd6adef20937a86e1ab2
@@ -50,16 +47,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Blood
+      - name: Install Blood (Unix)
+        if: runner.os != 'Windows'
+        uses: sxnzs/blood-ci/setup-blood@43ed7bf40897d181a08190905e8b8b3b9de3c6b7 # v0.1.1
+
+      - name: Install Blood (Windows)
+        if: runner.os == 'Windows'
         run: |
           set -euo pipefail
-          kind=$([ "$RUNNER_OS" = Windows ] && echo zip || echo tar.gz)
           mkdir -p ../blood && cd ../blood
-          curl -fsSL --retry 3 -o "blood.$kind" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-${{ matrix.name }}.$kind"
-          if command -v sha256sum >/dev/null; then sum=$(sha256sum "blood.$kind"); else sum=$(shasum -a 256 "blood.$kind"); fi
+          curl -fsSL --retry 3 -o blood.zip "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-${{ matrix.name }}.zip"
+          sum=$(sha256sum blood.zip)
           [ "${sum%% *}" = "${{ matrix.sha256 }}" ]
-          if [ "$kind" = zip ]; then 7z x -bso0 blood.zip; else tar -xzf blood.tar.gz; fi
-          here=$([ "$RUNNER_OS" = Windows ] && cygpath -w "$PWD" || pwd)
+          7z x -bso0 blood.zip
+          here=$(cygpath -w "$PWD")
           echo "$here" >> "$GITHUB_PATH"
           if [ -d bin ]; then echo "$here/bin" >> "$GITHUB_PATH"; fi
 

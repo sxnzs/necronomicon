@@ -19,23 +19,13 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    env:
-      BLOOD_VERSION: 0.0.24
-      BLOOD_SHA256: e17a873659d8efbc8b772a50fdfda5d4caa34918f03d69b7bbc519028aceda94
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install Blood
-        run: |
-          set -euo pipefail
-          archive="$RUNNER_TEMP/blood.tar.gz"
-          curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
-          echo "$BLOOD_SHA256  $archive" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/blood"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+        uses: sxnzs/blood-ci/setup-blood@43ed7bf40897d181a08190905e8b8b3b9de3c6b7 # v0.1.1
 
       - name: Check, test and build
         run: |

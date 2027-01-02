@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    uses: sxnzs/blood-ci/.github/workflows/verify.yml@43ed7bf40897d181a08190905e8b8b3b9de3c6b7 # v0.1.1
+    with:
+      binary: app
+      out: out/necronomicon
+      no-caps: core
+      lint-mode: diff
+      fetch-depth: 0
+      lint-diff-base: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
+      smoke-version: true
+      smoke-help: true
+      extra-cmd: "./out/necronomicon smoke ./out/necronomicon site && (cd plugin/skills/recommend-blood/scripts && blood pkg fetch && blood check && blood test && blood lint)"
