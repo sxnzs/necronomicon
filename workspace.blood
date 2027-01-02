@@ -1,5 +1,6 @@
 Workspace {
     members: ["core", "net", "app"]
+    toolchain: "0.0.24"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }
